@@ -72,9 +72,7 @@ impl ConeGeometry {
     }
 
     fn kernels(&self) -> impl Iterator<Item = (Range<usize>, &dyn ConeKernel)> {
-        self.blocks
-            .iter()
-            .map(|block| (block.range.clone(), block.cone.kernel()))
+        self.blocks.iter().map(|block| (block.range.clone(), block.cone.kernel()))
     }
 
     pub(crate) fn dim(&self) -> usize {
@@ -133,22 +131,6 @@ impl ConeGeometry {
                 ScalingShape::Expanded { rank } => Some(DualCoupling::Expanded { rows, rank }),
             })
             .collect()
-    }
-
-    /// Replace the given blocks of a geometry by test cones with a coupled
-    /// scaling of the given shape.
-    #[cfg(test)]
-    pub(crate) fn with_coupled_test_blocks(
-        problem: &Problem,
-        shapes: &[(usize, ScalingShape)],
-    ) -> Self {
-        let mut geometry = Self::new(problem).unwrap();
-        for &(block, shape) in shapes {
-            let dim = geometry.blocks[block].range.len();
-            geometry.blocks[block].cone =
-                SupportedCone::Coupled(super::coupled_test::CoupledTestCone::new(dim, shape));
-        }
-        geometry
     }
 
     /// Test membership in the interior of the dual product cone: every block

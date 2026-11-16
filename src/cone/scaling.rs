@@ -67,26 +67,6 @@ impl<'a> ConeScaling<'a> {
         }
     }
 
-    /// A scaling with explicitly given diagonal and block data.
-    #[cfg(test)]
-    pub(crate) fn from_parts(
-        geometry: &'a ConeGeometry,
-        diagonal: Vec<f64>,
-        data: Vec<f64>,
-    ) -> Self {
-        assert_eq!(diagonal.len(), geometry.dim());
-        assert_eq!(data.len(), geometry.scaling_len());
-        let coupled = geometry
-            .scaling_layout()
-            .any(|(_, shape)| shape.is_coupled());
-        Self {
-            geometry,
-            diagonal,
-            data,
-            coupled,
-        }
-    }
-
     pub(crate) fn geometry(&self) -> &'a ConeGeometry {
         self.geometry
     }

@@ -8,10 +8,12 @@
 //! `x o y = (x'y, x_0 y_1 + y_0 x_1)` and `x^{-1} = J x / (x' J x)`.
 
 use super::{BlockScaling, ConeGeometryError, ConeKernel, ConeSide, ScalingShape};
+use crate::{linear_algebra::dot, math_utils::norm};
 
 /// Blocks of at most this dimension store `H` densely in the KKT matrix, as
 /// in Clarabel; larger ones use a rank-2 sparse expansion.
 const DENSE_MAX_DIM: usize = 4;
+const ROOT_2: f64 = std::f64::consts::SQRT_2;
 
 /// A second-order cone block of dimension at least 2.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,9 +43,7 @@ impl SecondOrderCone {
         let eta2 = eta * eta;
         if self.is_dense() {
             // diag(eta^2 (2 w w' - J)); 2 w_0^2 - 1 is factored to avoid cancellation.
-            diagonal[0] = eta2
-                * ((std::f64::consts::SQRT_2 * w[0] - 1.0)
-                    * (std::f64::consts::SQRT_2 * w[0] + 1.0));
+            diagonal[0] = eta2 * ((ROOT_2 * w[0] - 1.0) * (ROOT_2 * w[0] + 1.0));
             for (d, &w) in diagonal[1..].iter_mut().zip(&w[1..]) {
                 *d = eta2 * (2.0 * w * w + 1.0);
             }
@@ -98,23 +98,6 @@ impl<'a> Nt<'a> {
 }
 
 /// The vectors `u` and `v` of `H = eta^2 (I + u u' - v v')`.
-///
-/// Clarabel instead writes `H = eta^2 (D + u u' - v v')` with
-/// `D = diag(d, 1, ..., 1)`, which keeps `D - v v'` positive definite only
-/// for a corner `d < 1 / ||w||^2`. Near the cone boundary `||w||^2` grows
-/// like `1 / mu`, and an unpivoted LDL' that eliminates that tiny corner
-/// before the expansion columns loses all accuracy; Clarabel relies on
-/// static regularization and refinement of the expanded system instead.
-///
-/// Here, with `r = ||w_1||` and `w_hat = (0, w_1 / r)`, `-J = I - 2 e e'`
-/// gives `H / eta^2 - I = 2 w w' - 2 e e'`, which acts on
-/// `span{e, w_hat}` as `2 r [r, w_0; w_0, r]` with eigenvalues `2r(r + w_0)`
-/// on `e + w_hat` and `-2r / (w_0 + r)` on `e - w_hat`, using
-/// `w_0^2 - 1 = r^2`. So `u = sqrt(r (r + w_0)) (e + w_hat)` and
-/// `v = sqrt(r / (w_0 + r)) (e - w_hat)`. Every stored diagonal is `eta^2`,
-/// and `I - v v'` stays positive definite since
-/// `||v||^2 = 2r / (w_0 + r) < 1`; the system's small eigenvalue
-/// `1 / (w_0 + r)^2` appears only in the final pivot, as for a dense block.
 fn expansion_vectors(w: &[f64], u: &mut [f64], v: &mut [f64]) {
     let r = norm(&w[1..]);
     if r == 0.0 {
@@ -133,13 +116,6 @@ fn expansion_vectors(w: &[f64], u: &mut [f64], v: &mut [f64]) {
     }
 }
 
-fn dot(x: &[f64], y: &[f64]) -> f64 {
-    x.iter().zip(y).map(|(x, y)| x * y).sum()
-}
-
-fn norm(x: &[f64]) -> f64 {
-    faer::ColRef::from_slice(x).norm_l2()
-}
 
 /// `x_0^2 - ||x_1||^2`, factored to avoid cancellation.
 fn residual(x: &[f64]) -> f64 {
@@ -152,8 +128,9 @@ fn sqrt_residual(x: &[f64]) -> f64 {
     if r > 0.0 { r.sqrt() } else { 0.0 }
 }
 
+// Check that `v` is strictly interior, i.e. `v_0 > ||v_1||` and finite.
 fn is_interior(v: &[f64]) -> bool {
-    v.iter().all(|value| value.is_finite()) && v[0] > 0.0 && residual(v) > 0.0
+    v.iter().all(|x| x.is_finite()) && v[0] > norm(&v[1..])
 }
 
 /// Project `v` onto the second-order cone in place.
@@ -236,7 +213,7 @@ impl ConeKernel for SecondOrderCone {
     }
 
     fn max_step_fraction(&self) -> f64 {
-        // Clarabel's step fraction. Stepping closer to the boundary shrinks
+        // Stepping closer to the boundary shrinks
         // one eigenvalue of s or y, and the cone's whole NT scaling, by the
         // same factor: the next scaling is badly centred and later steps
         // stay short (67 iterations against 14 on a medium random SOCP).
@@ -371,7 +348,7 @@ impl ConeKernel for SecondOrderCone {
             }
             return;
         }
-        // As in Clarabel's layout: the first column holds -eta^2 v with
+        // The first column holds -eta^2 v with
         // diagonal -eta^2, the second -eta^2 u with diagonal eta^2, so
         // eliminating them adds eta^2 (u u' - v v') to the stored eta^2 I.
         let (v, u) = off_diagonal.split_at_mut(self.dim);

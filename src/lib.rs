@@ -52,6 +52,7 @@ mod equality;
 mod io;
 mod linear_algebra;
 mod linear_solvers;
+mod math_utils;
 mod presolve;
 mod problem;
 mod recovery;

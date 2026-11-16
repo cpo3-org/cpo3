@@ -8,6 +8,7 @@ use crate::{
         dot, matrix_mul_into, matrix_products_into, matrix_transpose_mul,
         matrix_transpose_mul_into, symmetric_mul_into,
     },
+    math_utils::norm,
     presolve::{self, Presolved},
     ruiz::EquilibratedProblem,
 };
@@ -296,7 +297,7 @@ impl CertificateWorkspace {
         if ray.bty < -settings.tol_infeas_abs {
             matrix_transpose_mul_into(problem.a(), &ray.y, &mut self.products.aty);
             let aty = &self.products.aty;
-            let pinfeas = two_norm(aty) / ray.bty.abs().max(two_norm(&ray.y)).max(RECOVERY_EPS);
+            let pinfeas = norm(aty) / ray.bty.abs().max(norm(&ray.y)).max(RECOVERY_EPS);
             if pinfeas < settings.tol_infeas_rel {
                 return Some(Certificate::Primal(std::mem::take(&mut self.ray)));
             }
@@ -311,16 +312,11 @@ impl CertificateWorkspace {
             }
             let ax = &mut self.products.ax;
             let px = &self.products.px;
-            let norm_x = two_norm(&ray.x);
+            let norm_x = norm(&ray.x);
             crate::linear_algebra::add_assign(ax, &ray.s);
-            let violation = two_norm(ax);
-            let dinfeas = (violation
-                / ray
-                    .ctx
-                    .abs()
-                    .max(norm_x + two_norm(&ray.s))
-                    .max(RECOVERY_EPS))
-            .max(two_norm(px) / ray.ctx.abs().max(norm_x).max(RECOVERY_EPS));
+            let violation = norm(ax);
+            let dinfeas = (violation / ray.ctx.abs().max(norm_x + norm(&ray.s)).max(RECOVERY_EPS))
+                .max(norm(px) / ray.ctx.abs().max(norm_x).max(RECOVERY_EPS));
             if dinfeas < settings.tol_infeas_rel {
                 return Some(Certificate::Dual(std::mem::take(&mut self.ray)));
             }
@@ -439,10 +435,6 @@ impl<'a> Recovery<'a> {
 
 fn infinity_norm(vector: &[f64]) -> f64 {
     faer::ColRef::from_slice(vector).norm_max()
-}
-
-fn two_norm(vector: &[f64]) -> f64 {
-    faer::ColRef::from_slice(vector).norm_l2()
 }
 
 #[cfg(test)]

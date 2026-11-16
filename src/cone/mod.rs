@@ -292,8 +292,6 @@ enum SupportedCone {
     Zero(ZeroCone),
     Nonnegative(NonnegativeCone),
     SecondOrder(SecondOrderCone),
-    #[cfg(test)]
-    Coupled(coupled_test::CoupledTestCone),
 }
 
 impl SupportedCone {
@@ -312,14 +310,9 @@ impl SupportedCone {
             Self::Zero(cone) => cone,
             Self::Nonnegative(cone) => cone,
             Self::SecondOrder(cone) => cone,
-            #[cfg(test)]
-            Self::Coupled(cone) => cone,
         }
     }
 }
-
-#[cfg(test)]
-pub(crate) mod coupled_test;
 
 #[cfg(test)]
 pub(crate) fn test_geometry(cones: Vec<Cone>) -> ConeGeometry {
