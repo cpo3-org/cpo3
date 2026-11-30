@@ -46,6 +46,11 @@ impl MehrotraError {
 /// One accepted outer iterate and the scalars that produced it.
 pub(crate) struct Step {
     pub(crate) state: State,
+    pub(crate) parameters: StepParameters,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StepParameters {
     pub(crate) sigma: f64,
     pub(crate) alpha_affine: f64,
     pub(crate) alpha: f64,
@@ -165,9 +170,11 @@ fn step_attempt(
 
     Ok(Step {
         state: next,
-        sigma,
-        alpha_affine,
-        alpha,
+        parameters: StepParameters {
+            sigma,
+            alpha_affine,
+            alpha,
+        },
     })
 }
 
@@ -540,7 +547,8 @@ mod tests {
         .unwrap();
         assert_eq!(cache.stats().factorizations, 1);
         assert_eq!(cache.stats().primary_solves, 3);
-        assert_eq!(result.sigma, (1.0 - result.alpha_affine).powi(3));
+        let parameters = result.parameters;
+        assert_eq!(parameters.sigma, (1.0 - parameters.alpha_affine).powi(3));
     }
 
     #[test]
@@ -710,9 +718,10 @@ mod tests {
                     &mut cache,
                 )
                 .unwrap();
-                assert!(result.alpha > 0.0 && result.alpha <= 1.0);
-                assert!(result.alpha_affine > 0.0 && result.alpha_affine <= 1.0);
-                assert!((0.0..=1.0).contains(&result.sigma));
+                let parameters = result.parameters;
+                assert!(parameters.alpha > 0.0 && parameters.alpha <= 1.0);
+                assert!(parameters.alpha_affine > 0.0 && parameters.alpha_affine <= 1.0);
+                assert!((0.0..=1.0).contains(&parameters.sigma));
                 result.state.validate(&problem, &geometry).unwrap();
                 assert!(geometry.is_dual_interior(result.state.y()).unwrap());
                 assert!(result.state.tau() > 0.0);

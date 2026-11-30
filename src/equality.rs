@@ -41,8 +41,8 @@ pub(crate) fn solve(
 
     let mut check_optimal_or_timeout = |point: &[f64]| {
         let (x, y) = point.split_at(n);
-        let recovered = recovery.update_coordinates(x, y, &zero_slack, 1.0, 0.0);
-        if recovered.is_solved(settings) {
+        let metrics = recovery.update_coordinates(x, y, &zero_slack, 1.0, 0.0);
+        if metrics.is_solved(settings) {
             return Some(Termination::Point(SolverStatus::Solved));
         }
         time_limit_reached(started, settings.time_limit)

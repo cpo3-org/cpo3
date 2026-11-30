@@ -8,7 +8,7 @@ use crate::{
     central_path::{
         init::{self, WarmStart},
         kkt_solver::KktCache,
-        mehrotra::{self, MehrotraError},
+        mehrotra::{self, MehrotraError, StepParameters},
         state::{State, StateError},
     },
     cone::{CompositeCone, CompositeConeError},
@@ -16,9 +16,9 @@ use crate::{
     linear_algebra::{dot, matrix_mul},
     linear_solvers::KktSettings,
     presolve::{self, PresolveOutcome, Presolved},
-    recovery::{Measures, Ray, RecoveredSolution, Recovery, Termination},
+    recovery::{ConvergenceMetrics, Measures, Recovery, Termination},
     ruiz::EquilibratedProblem,
-    solution::{Point, build_certificate, build_solution, expand_solution},
+    solution::{Point, build_solution},
 };
 
 /// Exceptional failures that prevent a solution object from being returned.
@@ -152,19 +152,12 @@ impl Context<'_> {
             problem: presolved.problem(),
             ..*self
         };
-        let reduced = reduced_ctx.solve_core(
+        reduced_ctx.solve_core(
             warm_start,
             Some((presolved.rows_removed(), presolved.columns_removed())),
             Some((self.problem, presolved, &cone_layout)),
             log,
-        )?;
-        Ok(expand_solution(
-            self.problem,
-            &cone_layout,
-            presolved,
-            reduced,
-            self.started,
-        ))
+        )
     }
 
     /// Build the solution and report zero solver iterations when presolve determines the result.
@@ -230,8 +223,21 @@ impl Context<'_> {
         let problem = self.problem;
         let settings = self.settings;
         let started = self.started;
+
         let cone_layout = &CompositeCone::new(problem)?;
         let equilibrated = EquilibratedProblem::new(problem, cone_layout, settings)?;
+        let mut recovery = Recovery::new(problem, &equilibrated, cone_layout, original);
+
+        if cone_layout.barrier_parameter() == 0 {
+            return self.solve_equality_only(
+                &equilibrated,
+                recovery,
+                warm_start,
+                presolve_summary,
+                log,
+            );
+        }
+
         let reduced_warm_start = match (original, warm_start) {
             (Some((_, presolved, _)), Some(warm)) => {
                 Some(presolved.reduce_warm_start(cone_layout, warm))
@@ -239,58 +245,25 @@ impl Context<'_> {
             _ => None,
         };
         let warm_start = reduced_warm_start.as_ref().or(warm_start);
-        let mut recovery = Recovery::new(problem, &equilibrated, cone_layout, original);
-        if cone_layout.barrier_parameter() == 0 {
-            let settings = Settings {
-                linear_solver: crate::LinearSolver::Faer,
-                ..settings.clone()
-            };
-            log.header(problem, &settings, presolve_summary);
-            let mut info = SolutionInfo::new(&settings, None, self.presolve_time);
-            info.warm_start_used = warm_start.map(|_| false);
-            let termination = crate::equality::solve(
-                problem,
-                &equilibrated,
-                &settings,
-                &mut recovery,
-                started,
-                &mut info,
-            )
-            .inspect_err(|error| log.failure(info.iters, &error.to_string()))?;
-            info.solve_time = started.elapsed();
-            let solution = match termination {
-                Termination::Certificate(certificate) => build_certificate(certificate, info),
-                Termination::Point(status) => build_solution(status, recovery.into_point(), info),
-            };
-            log.finish(
-                solution.status(),
-                solution.info.iters,
-                solution.info.solve_time,
-                solution.info.pobj,
-            );
-            return Ok(solution);
-        }
-        let kkt = KktSettings::from(settings);
-        let mut cache = KktCache::new();
-        let scaled_problem = equilibrated.problem();
+
+        let kkt_settings = KktSettings::from(settings);
+        let mut kkt_cache = KktCache::new();
         let (mut state, init_report) = init::initial_state(
             cone_layout,
             &equilibrated,
             warm_start,
             settings,
-            &kkt,
-            &mut cache,
+            &kkt_settings,
+            &mut kkt_cache,
         )?;
-        let mut diagnostics = StepDiagnostics::new(cone_layout, &state);
-        let mut recovered = recovery.update(&state, diagnostics.sy);
-        log.header(problem, settings, presolve_summary);
-        log.iteration(
-            recovered.iteration_record(0, started.elapsed(), diagnostics),
-            true,
-        );
-
         let mut iteration = 0;
-        let termination = if recovered.is_solved(settings) {
+        let diagnostics = StepDiagnostics::new(cone_layout, &state, None);
+        let metrics = recovery.update(&state, diagnostics.sy);
+
+        log.header(problem, settings, presolve_summary);
+        log.iteration(metrics.iteration_record(iteration, started.elapsed(), diagnostics));
+
+        let termination = if metrics.is_solved(settings) {
             Termination::Point(SolverStatus::Solved)
         } else {
             loop {
@@ -301,67 +274,79 @@ impl Context<'_> {
                     break Termination::Point(SolverStatus::TimeLimit);
                 }
 
+                let mut report_failure = |error: &SolveError| {
+                    log.failure(iteration + 1, &error.to_string());
+                };
+
                 // Restore ||(x, y, tau)|| = sqrt(nu + 1) before evaluating
                 // complementarity, scaling s by the same factor.
-                state.normalize_sphere(cone_layout)?;
-                let step = match mehrotra::step(
-                    scaled_problem,
+                state
+                    .normalize_sphere(cone_layout)
+                    .map_err(SolveError::from)
+                    .inspect_err(&mut report_failure)?;
+
+                let step = mehrotra::step(
+                    equilibrated.problem(),
                     cone_layout,
                     &state,
-                    &kkt,
+                    &kkt_settings,
                     settings,
-                    &mut cache,
-                ) {
-                    Ok(step) => step,
-                    Err(error) => {
-                        let error = SolveError::from(error);
-                        log.iteration(
-                            recovered.iteration_record(iteration, started.elapsed(), diagnostics),
-                            true,
-                        );
-                        log.failure(iteration + 1, &error.to_string());
-                        return Err(error);
-                    }
-                };
-                diagnostics = StepDiagnostics {
-                    sigma: Some(step.sigma),
-                    alpha_aff: Some(step.alpha_affine),
-                    alpha: Some(step.alpha),
-                    ..StepDiagnostics::new(cone_layout, &step.state)
-                };
+                    &mut kkt_cache,
+                )
+                .map_err(SolveError::from)
+                .inspect_err(report_failure)?;
+
                 state = step.state;
                 iteration += 1;
-                recovered = recovery.update(&state, diagnostics.sy);
-                // The ray is only examined past the kappa / tau gate.
-                let certificate = (recovered.ktratio > settings.certificate_ktratio)
-                    .then(|| Ray::new(problem, &equilibrated, state.x(), state.y(), state.s()))
-                    .and_then(|ray| ray.into_certificate(problem, settings, recovered.ktratio));
-                if let Some(termination) = recovered.termination(settings, certificate) {
+
+                let diagnostics = StepDiagnostics::new(cone_layout, &state, Some(step.parameters));
+                let metrics = recovery.update(&state, diagnostics.sy);
+                log.iteration(metrics.iteration_record(iteration, started.elapsed(), diagnostics));
+
+                if let Some(termination) =
+                    metrics.termination_after_step(problem, &equilibrated, &state, settings)
+                {
                     break termination;
                 }
-                log.iteration(
-                    recovered.iteration_record(iteration, started.elapsed(), diagnostics),
-                    false,
-                );
             }
         };
 
-        let elapsed = started.elapsed();
-        log.iteration(
-            recovered.iteration_record(iteration, elapsed, diagnostics),
-            true,
-        );
         let info = SolutionInfo {
-            solve_time: elapsed,
             iters: iteration,
-            linear_algebra: cache.stats(),
+            linear_algebra: kkt_cache.stats(),
             ..SolutionInfo::new(settings, Some(init_report), self.presolve_time)
         };
-        let solution = match termination {
-            Termination::Certificate(certificate) => build_certificate(certificate, info),
-            Termination::Point(status) => build_solution(status, recovery.into_point(), info),
+        let solution = build_solution(termination, recovery, info, self.started);
+        log.finish(&solution);
+        Ok(solution)
+    }
+
+    fn solve_equality_only(
+        &self,
+        equilibrated: &EquilibratedProblem<'_>,
+        mut recovery: Recovery<'_>,
+        warm_start: Option<&WarmStart>,
+        presolve_summary: Option<(usize, usize)>,
+        mut log: ProgressReporter,
+    ) -> Result<Solution, SolveError> {
+        let settings = Settings {
+            linear_solver: crate::LinearSolver::Faer,
+            ..self.settings.clone()
         };
-        log.finish(solution.status(), iteration, elapsed, solution.info.pobj);
+        log.header(self.problem, &settings, presolve_summary);
+        let mut info = SolutionInfo::new(&settings, None, self.presolve_time);
+        info.warm_start_used = warm_start.map(|_| false);
+        let termination = crate::equality::solve(
+            self.problem,
+            equilibrated,
+            &settings,
+            &mut recovery,
+            self.started,
+            &mut info,
+        )
+        .inspect_err(|error| log.failure(info.iters, &error.to_string()))?;
+        let solution = build_solution(termination, recovery, info, self.started);
+        log.finish(&solution);
         Ok(solution)
     }
 }
@@ -372,13 +357,11 @@ struct StepDiagnostics {
     sy: f64,
     mu: f64,
     tau: f64,
-    sigma: Option<f64>,
-    alpha_aff: Option<f64>,
-    alpha: Option<f64>,
+    parameters: Option<StepParameters>,
 }
 
 impl StepDiagnostics {
-    fn new(geometry: &CompositeCone, state: &State) -> Self {
+    fn new(geometry: &CompositeCone, state: &State, parameters: Option<StepParameters>) -> Self {
         let nu = geometry.barrier_parameter();
         let sy = if nu == 0 {
             0.0
@@ -389,14 +372,12 @@ impl StepDiagnostics {
             sy,
             mu: if nu == 0 { 0.0 } else { sy / nu as f64 },
             tau: state.tau(),
-            sigma: None,
-            alpha_aff: None,
-            alpha: None,
+            parameters,
         }
     }
 }
 
-impl RecoveredSolution {
+impl ConvergenceMetrics {
     fn iteration_record(
         &self,
         iteration: usize,
@@ -408,9 +389,9 @@ impl RecoveredSolution {
             elapsed,
             mu: diagnostics.mu,
             tau: diagnostics.tau,
-            sigma: diagnostics.sigma,
-            alpha_aff: diagnostics.alpha_aff,
-            alpha: diagnostics.alpha,
+            sigma: diagnostics.parameters.map(|p| p.sigma),
+            alpha_aff: diagnostics.parameters.map(|p| p.alpha_affine),
+            alpha: diagnostics.parameters.map(|p| p.alpha),
             pobj: self.measures.pobj,
             dobj: self.measures.dobj,
             pres: self.measures.pres,
