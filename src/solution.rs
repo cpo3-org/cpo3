@@ -103,6 +103,12 @@ impl SolutionInfo {
     }
 }
 
+pub(crate) struct Point {
+    pub(crate) x: Vec<f64>,
+    pub(crate) y: Vec<f64>,
+    pub(crate) s: Vec<f64>,
+}
+
 /// Solver result vectors and termination information.
 #[derive(Clone, Debug)]
 pub struct Solution {
@@ -116,7 +122,7 @@ pub struct Solution {
 impl Solution {
     fn new(
         status: SolverStatus,
-        (x, y, s): (Vec<f64>, Vec<f64>, Vec<f64>),
+        Point { x, y, s }: Point,
         measures: Measures,
         mut info: SolutionInfo,
     ) -> Self {
@@ -195,16 +201,16 @@ pub(crate) fn expand_solution(
 pub(crate) fn direct_solution(
     problem: &Problem,
     status: SolverStatus,
-    (x, y, s): (Vec<f64>, Vec<f64>, Vec<f64>),
+    point: Point,
     info: SolutionInfo,
 ) -> Solution {
     let measures = if status == SolverStatus::Solved {
-        let ax = matrix_mul(problem.a(), &x);
-        Measures::new(problem, &x, &y, &s, ax)
+        let ax = matrix_mul(problem.a(), &point.x);
+        Measures::new(problem, &point.x, &point.y, &point.s, ax)
     } else {
         Measures::nan()
     };
-    Solution::new(status, (x, y, s), measures, info)
+    Solution::new(status, point, measures, info)
 }
 
 pub(crate) fn build_solution(
@@ -214,7 +220,11 @@ pub(crate) fn build_solution(
 ) -> Solution {
     Solution::new(
         status,
-        (recovered.x, recovered.y, recovered.s),
+        Point {
+            x: recovered.x,
+            y: recovered.y,
+            s: recovered.s,
+        },
         recovered.measures,
         info,
     )
@@ -227,15 +237,19 @@ pub(crate) fn build_certificate(certificate: Certificate, info: SolutionInfo) ->
     let (status, point) = match certificate {
         Certificate::Primal(ray) => (
             SolverStatus::PrimalInfeasible,
-            (nan(ray.x.len()), scaled(&ray.y, ray.bty), nan(ray.s.len())),
+            Point {
+                x: nan(ray.x.len()),
+                y: scaled(&ray.y, ray.bty),
+                s: nan(ray.s.len()),
+            },
         ),
         Certificate::Dual(ray) => (
             SolverStatus::DualInfeasible,
-            (
-                scaled(&ray.x, ray.ctx),
-                nan(ray.y.len()),
-                scaled(&ray.s, ray.ctx),
-            ),
+            Point {
+                x: scaled(&ray.x, ray.ctx),
+                y: nan(ray.y.len()),
+                s: scaled(&ray.s, ray.ctx),
+            },
         ),
     };
     Solution::new(status, point, Measures::nan(), info)

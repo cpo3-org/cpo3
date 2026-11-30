@@ -18,7 +18,7 @@ use crate::{
     presolve::{self, PresolveOutcome, Presolved},
     recovery::{Ray, RecoveredSolution, Recovery, Termination},
     ruiz::EquilibratedProblem,
-    solution::{build_certificate, build_solution, direct_solution, expand_solution},
+    solution::{Point, build_certificate, build_solution, direct_solution, expand_solution},
 };
 
 /// Exceptional failures that prevent a solution object from being returned.
@@ -69,92 +69,113 @@ pub fn solve_from(
 ) -> Result<Solution, SolveError> {
     settings.validate()?;
     validate_warm_start(problem, warm_start)?;
-    // Establish the supported layout before presolve can return a solution.
-    let geometry = CompositeCone::new(problem)?;
+
     let started = Instant::now();
     if !settings.presolve {
-        return solve_core(
-            problem, &geometry, settings, warm_start, None, None, started,
-        );
+        return solve_core(problem, settings, warm_start, None, None, started);
     }
-    let outcome = presolve::presolve(problem, settings.time_limit)
+
+    let presolve_outcome = presolve::presolve(problem, settings.time_limit)
         .map_err(|error| SolveError::Numerical(error.to_string()))?;
     let presolve_time = started.elapsed();
-    let direct = |status, point| {
-        let elapsed = started.elapsed();
-        let info = SolutionInfo {
-            solve_time: elapsed,
-            presolve_rows_removed: problem.constraint_count(),
-            presolve_columns_removed: problem.variable_count(),
-            ..SolutionInfo::new(settings, None)
-        };
-        let solution = direct_solution(problem, status, point, info);
-        let reporter = ProgressReporter::new(settings.verbose);
-        reporter.header(
-            problem,
-            settings,
-            Some((problem.constraint_count(), problem.variable_count())),
-        );
-        reporter.finish(status, 0, elapsed, solution.info.pobj);
-        solution
-    };
-    let mut solution = match outcome {
+
+    let mut solution = match presolve_outcome {
         PresolveOutcome::Solved(x, y) => {
             let ax = matrix_mul(problem.a(), &x);
             let mut s = Vec::new();
-            geometry.reconstruct_slack(problem.b(), &ax, &mut s);
-            direct(SolverStatus::Solved, (x, y, s))
+            let cone_layout = CompositeCone::new(problem)?;
+            cone_layout.reconstruct_slack(problem.b(), &ax, &mut s);
+            finish_from_presolve(
+                problem,
+                settings,
+                started,
+                SolverStatus::Solved,
+                Point { x, y, s },
+            )
         }
-        PresolveOutcome::PrimalInfeasible(y) => direct(
+        PresolveOutcome::PrimalInfeasible(y) => finish_from_presolve(
+            problem,
+            settings,
+            started,
             SolverStatus::PrimalInfeasible,
-            (
-                vec![f64::NAN; problem.variable_count()],
+            Point {
+                x: vec![f64::NAN; problem.variable_count()],
                 y,
-                vec![f64::NAN; problem.constraint_count()],
-            ),
+                s: vec![f64::NAN; problem.constraint_count()],
+            },
         ),
         PresolveOutcome::DualInfeasible(x) => {
             let s = matrix_mul(problem.a(), &x).iter().map(|v| -v).collect();
-            direct(
+            finish_from_presolve(
+                problem,
+                settings,
+                started,
                 SolverStatus::DualInfeasible,
-                (x, vec![f64::NAN; problem.constraint_count()], s),
+                Point {
+                    x,
+                    y: vec![f64::NAN; problem.constraint_count()],
+                    s,
+                },
             )
         }
-        PresolveOutcome::Unchanged => solve_core(
-            problem,
-            &geometry,
-            settings,
-            warm_start,
-            Some((0, 0)),
-            None,
-            started,
-        )?,
+        PresolveOutcome::Unchanged => {
+            solve_core(problem, settings, warm_start, Some((0, 0)), None, started)?
+        }
         PresolveOutcome::Reduced(presolved) => {
+            let cone_layout = CompositeCone::new(problem)?;
             if presolved.problem().variable_count() == 0 {
                 let (x, y) = presolved.expand_point(&[], &[]);
                 let ax = matrix_mul(problem.a(), &x);
-                let s = presolved.expand_s_from_ax(problem, &geometry, &[], &ax);
-                direct(SolverStatus::Solved, (x, y, s))
+                let s = presolved.expand_s_from_ax(problem, &cone_layout, &[], &ax);
+                finish_from_presolve(
+                    problem,
+                    settings,
+                    started,
+                    SolverStatus::Solved,
+                    Point { x, y, s },
+                )
             } else {
-                let reduced_geometry = CompositeCone::new(presolved.problem())?;
-                let warm =
-                    warm_start.map(|warm| presolved.reduce_warm_start(&reduced_geometry, warm));
                 let reduced = solve_core(
                     presolved.problem(),
-                    &reduced_geometry,
                     settings,
-                    warm.as_ref(),
+                    warm_start,
                     Some((presolved.rows_removed(), presolved.columns_removed())),
-                    Some((problem, &presolved, &geometry)),
+                    Some((problem, &presolved, &cone_layout)),
                     started,
                 )?;
-                expand_solution(problem, &geometry, &presolved, reduced)
+                expand_solution(problem, &cone_layout, &presolved, reduced)
             }
         }
     };
     solution.info.presolve_time = presolve_time;
     solution.info.solve_time = started.elapsed();
     Ok(solution)
+}
+
+/// Build the solution and report zero solver iterations when presolve determines the result.
+fn finish_from_presolve(
+    problem: &Problem,
+    settings: &Settings,
+    started: Instant,
+    status: SolverStatus,
+    point: Point,
+) -> Solution {
+    let elapsed = started.elapsed();
+    let info = SolutionInfo {
+        solve_time: elapsed,
+        presolve_rows_removed: problem.constraint_count(),
+        presolve_columns_removed: problem.variable_count(),
+        ..SolutionInfo::new(settings, None)
+    };
+    let solution = direct_solution(problem, status, point, info);
+    let reporter = ProgressReporter::new(settings.verbose);
+    reporter.header(
+        problem,
+        settings,
+        Some((problem.constraint_count(), problem.variable_count())),
+    );
+    reporter.finish(status, 0, elapsed, solution.info.pobj);
+    solution
 }
 
 fn validate_warm_start(
@@ -186,16 +207,23 @@ fn validate_warm_start(
 /// Solve `problem` as given, without presolve.
 fn solve_core(
     problem: &Problem,
-    geometry: &CompositeCone,
     settings: &Settings,
     warm_start: Option<&WarmStart>,
     presolve_summary: Option<(usize, usize)>,
     original: Option<(&Problem, &Presolved, &CompositeCone)>,
     started: Instant,
 ) -> Result<Solution, SolveError> {
-    let equilibrated = EquilibratedProblem::new(problem, geometry, settings)?;
-    let mut recovery = Recovery::new(problem, &equilibrated, geometry, original);
-    if geometry.barrier_parameter() == 0 {
+    let cone_layout = &CompositeCone::new(problem)?;
+    let equilibrated = EquilibratedProblem::new(problem, cone_layout, settings)?;
+    let reduced_warm_start = match (original, warm_start) {
+        (Some((_, presolved, _)), Some(warm)) => {
+            Some(presolved.reduce_warm_start(cone_layout, warm))
+        }
+        _ => None,
+    };
+    let warm_start = reduced_warm_start.as_ref().or(warm_start);
+    let mut recovery = Recovery::new(problem, &equilibrated, cone_layout, original);
+    if cone_layout.barrier_parameter() == 0 {
         let settings = Settings {
             linear_solver: crate::LinearSolver::Faer,
             ..settings.clone()
@@ -230,14 +258,14 @@ fn solve_core(
     let mut cache = KktCache::new();
     let scaled_problem = equilibrated.problem();
     let (mut state, init_report) = init::initial_state(
-        geometry,
+        cone_layout,
         &equilibrated,
         warm_start,
         settings,
         &kkt,
         &mut cache,
     )?;
-    let mut diagnostics = StepDiagnostics::new(geometry, &state);
+    let mut diagnostics = StepDiagnostics::new(cone_layout, &state);
     let mut recovered = recovery.update(&state, diagnostics.sy);
     let mut reporter = ProgressReporter::new(settings.verbose);
     reporter.header(problem, settings, presolve_summary);
@@ -260,10 +288,10 @@ fn solve_core(
 
             // Restore ||(x, y, tau)|| = sqrt(nu + 1) before evaluating
             // complementarity, scaling s by the same factor.
-            state.normalize_sphere(geometry)?;
+            state.normalize_sphere(cone_layout)?;
             let step = match mehrotra::step(
                 scaled_problem,
-                geometry,
+                cone_layout,
                 &state,
                 &kkt,
                 settings,
@@ -284,7 +312,7 @@ fn solve_core(
                 sigma: Some(step.sigma),
                 alpha_aff: Some(step.alpha_affine),
                 alpha: Some(step.alpha),
-                ..StepDiagnostics::new(geometry, &step.state)
+                ..StepDiagnostics::new(cone_layout, &step.state)
             };
             state = step.state;
             iteration += 1;
@@ -393,17 +421,7 @@ mod tests {
             ..Settings::default()
         };
         let started = Instant::now() - Duration::from_secs(2);
-        let geometry = CompositeCone::new(&problem).unwrap();
-        let result = solve_core(
-            &problem,
-            &geometry,
-            &settings,
-            None,
-            Some((0, 0)),
-            None,
-            started,
-        )
-        .unwrap();
+        let result = solve_core(&problem, &settings, None, Some((0, 0)), None, started).unwrap();
         assert_eq!(result.status(), SolverStatus::TimeLimit);
         assert_eq!(result.info().iters, 0);
         assert!(result.info().solve_time >= Duration::from_secs(2));
