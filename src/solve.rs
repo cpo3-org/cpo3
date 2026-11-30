@@ -70,112 +70,119 @@ pub fn solve_from(
     settings.validate()?;
     validate_warm_start(problem, warm_start)?;
 
+    let log = ProgressReporter::new(settings.verbose);
     let started = Instant::now();
+    let mut ctx = Context {
+        problem,
+        settings,
+        started,
+        presolve_time: Duration::ZERO,
+    };
     if !settings.presolve {
-        return solve_core(problem, settings, warm_start, None, None, started);
+        return ctx.solve_core(warm_start, None, None, log);
     }
 
     let presolve_outcome = presolve::presolve(problem, settings.time_limit)
         .map_err(|error| SolveError::Numerical(error.to_string()))?;
-    let presolve_time = started.elapsed();
+    ctx.presolve_time = started.elapsed();
 
-    let mut solution = match presolve_outcome {
-        PresolveOutcome::Solved(x, y) => {
-            let ax = matrix_mul(problem.a(), &x);
-            let mut s = Vec::new();
-            let cone_layout = CompositeCone::new(problem)?;
-            cone_layout.reconstruct_slack(problem.b(), &ax, &mut s);
-            finish_from_presolve(
-                problem,
-                settings,
-                started,
-                SolverStatus::Solved,
-                Point { x, y, s },
-            )
-        }
-        PresolveOutcome::PrimalInfeasible(y) => finish_from_presolve(
-            problem,
-            settings,
-            started,
-            SolverStatus::PrimalInfeasible,
-            Point {
-                x: vec![f64::NAN; problem.variable_count()],
-                y,
-                s: vec![f64::NAN; problem.constraint_count()],
-            },
-        ),
-        PresolveOutcome::DualInfeasible(x) => {
-            let s = matrix_mul(problem.a(), &x).iter().map(|v| -v).collect();
-            finish_from_presolve(
-                problem,
-                settings,
-                started,
-                SolverStatus::DualInfeasible,
-                Point {
-                    x,
-                    y: vec![f64::NAN; problem.constraint_count()],
-                    s,
-                },
-            )
-        }
-        PresolveOutcome::Unchanged => {
-            solve_core(problem, settings, warm_start, Some((0, 0)), None, started)?
-        }
-        PresolveOutcome::Reduced(presolved) => {
-            let cone_layout = CompositeCone::new(problem)?;
-            if presolved.problem().variable_count() == 0 {
-                let (x, y) = presolved.expand_point(&[], &[]);
-                let ax = matrix_mul(problem.a(), &x);
-                let s = presolved.expand_s_from_ax(problem, &cone_layout, &[], &ax);
-                finish_from_presolve(
-                    problem,
-                    settings,
-                    started,
-                    SolverStatus::Solved,
-                    Point { x, y, s },
-                )
-            } else {
-                let reduced = solve_core(
-                    presolved.problem(),
-                    settings,
-                    warm_start,
-                    Some((presolved.rows_removed(), presolved.columns_removed())),
-                    Some((problem, &presolved, &cone_layout)),
-                    started,
-                )?;
-                expand_solution(problem, &cone_layout, &presolved, reduced)
-            }
-        }
-    };
-    solution.info.presolve_time = presolve_time;
-    solution.info.solve_time = started.elapsed();
-    Ok(solution)
+    match presolve_outcome {
+        PresolveOutcome::Solved(x, y) => ctx.on_solved(x, y, log),
+        PresolveOutcome::PrimalInfeasible(y) => Ok(ctx.on_primal_infeasible(y, log)),
+        PresolveOutcome::DualInfeasible(x) => Ok(ctx.on_dual_infeasible(x, log)),
+        PresolveOutcome::Unchanged => ctx.on_unchanged(warm_start, log),
+        PresolveOutcome::Reduced(r) => ctx.on_reduced(&r, warm_start, log),
+    }
 }
 
-/// Build the solution and report zero solver iterations when presolve determines the result.
-fn finish_from_presolve(
-    problem: &Problem,
-    settings: &Settings,
+struct Context<'a> {
+    problem: &'a Problem,
+    settings: &'a Settings,
     started: Instant,
-    status: SolverStatus,
-    point: Point,
-) -> Solution {
-    let elapsed = started.elapsed();
-    let info = SolutionInfo {
-        solve_time: elapsed,
-        presolve_rows_removed: problem.constraint_count(),
-        presolve_columns_removed: problem.variable_count(),
-        ..SolutionInfo::new(settings, None)
-    };
-    let solution = direct_solution(problem, status, point, info);
-    let reporter = ProgressReporter::new(settings.verbose);
-    reporter.header(
-        problem,
-        settings,
-        Some((problem.constraint_count(), problem.variable_count())),
-    );
-    reporter.finish(status, 0, elapsed, solution.info.pobj);
-    solution
+    presolve_time: Duration,
+}
+
+impl Context<'_> {
+    fn on_solved(
+        &self,
+        x: Vec<f64>,
+        y: Vec<f64>,
+        log: ProgressReporter,
+    ) -> Result<Solution, SolveError> {
+        let ax = matrix_mul(self.problem.a(), &x);
+        let mut s = Vec::new();
+        let cone_layout = CompositeCone::new(self.problem)?;
+        cone_layout.reconstruct_slack(self.problem.b(), &ax, &mut s);
+        Ok(self.solution_from_presolve(SolverStatus::Solved, Point { x, y, s }, log))
+    }
+
+    fn on_primal_infeasible(&self, y: Vec<f64>, log: ProgressReporter) -> Solution {
+        let cert = Point::primal_infeasibility_certificate(self.problem, y);
+        self.solution_from_presolve(SolverStatus::PrimalInfeasible, cert, log)
+    }
+
+    fn on_dual_infeasible(&self, x: Vec<f64>, log: ProgressReporter) -> Solution {
+        let cert = Point::dual_infeasibility_certificate(self.problem, x);
+        self.solution_from_presolve(SolverStatus::DualInfeasible, cert, log)
+    }
+
+    fn on_unchanged(
+        &self,
+        warm_start: Option<&WarmStart>,
+        log: ProgressReporter,
+    ) -> Result<Solution, SolveError> {
+        self.solve_core(warm_start, Some((0, 0)), None, log)
+    }
+
+    fn on_reduced(
+        &self,
+        presolved: &Presolved,
+        warm_start: Option<&WarmStart>,
+        log: ProgressReporter,
+    ) -> Result<Solution, SolveError> {
+        let cone_layout = CompositeCone::new(self.problem)?;
+        if presolved.problem().variable_count() == 0 {
+            let (x, y) = presolved.expand_point(&[], &[]);
+            let ax = matrix_mul(self.problem.a(), &x);
+            let s = presolved.expand_s_from_ax(self.problem, &cone_layout, &[], &ax);
+            return Ok(self.solution_from_presolve(SolverStatus::Solved, Point { x, y, s }, log));
+        }
+
+        let reduced_ctx = Context {
+            problem: presolved.problem(),
+            ..*self
+        };
+        let reduced = reduced_ctx.solve_core(
+            warm_start,
+            Some((presolved.rows_removed(), presolved.columns_removed())),
+            Some((self.problem, presolved, &cone_layout)),
+            log,
+        )?;
+        Ok(expand_solution(
+            self.problem,
+            &cone_layout,
+            presolved,
+            reduced,
+            self.started,
+        ))
+    }
+
+    /// Build the solution and report zero solver iterations when presolve determines the result.
+    fn solution_from_presolve(
+        &self,
+        status: SolverStatus,
+        point: Point,
+        log: ProgressReporter,
+    ) -> Solution {
+        let info = SolutionInfo {
+            presolve_rows_removed: self.problem.constraint_count(),
+            presolve_columns_removed: self.problem.variable_count(),
+            ..SolutionInfo::new(self.settings, None, self.presolve_time)
+        };
+        let solution = direct_solution(self.problem, status, point, info, self.started);
+        log.report_presolve_result(self.problem, self.settings, &solution);
+        solution
+    }
 }
 
 fn validate_warm_start(
@@ -204,150 +211,152 @@ fn validate_warm_start(
     Ok(())
 }
 
-/// Solve `problem` as given, without presolve.
-fn solve_core(
-    problem: &Problem,
-    settings: &Settings,
-    warm_start: Option<&WarmStart>,
-    presolve_summary: Option<(usize, usize)>,
-    original: Option<(&Problem, &Presolved, &CompositeCone)>,
-    started: Instant,
-) -> Result<Solution, SolveError> {
-    let cone_layout = &CompositeCone::new(problem)?;
-    let equilibrated = EquilibratedProblem::new(problem, cone_layout, settings)?;
-    let reduced_warm_start = match (original, warm_start) {
-        (Some((_, presolved, _)), Some(warm)) => {
-            Some(presolved.reduce_warm_start(cone_layout, warm))
-        }
-        _ => None,
-    };
-    let warm_start = reduced_warm_start.as_ref().or(warm_start);
-    let mut recovery = Recovery::new(problem, &equilibrated, cone_layout, original);
-    if cone_layout.barrier_parameter() == 0 {
-        let settings = Settings {
-            linear_solver: crate::LinearSolver::Faer,
-            ..settings.clone()
+impl Context<'_> {
+    /// Solve the context's problem as given, without presolve.
+    fn solve_core(
+        &self,
+        warm_start: Option<&WarmStart>,
+        presolve_summary: Option<(usize, usize)>,
+        original: Option<(&Problem, &Presolved, &CompositeCone)>,
+        mut log: ProgressReporter,
+    ) -> Result<Solution, SolveError> {
+        let problem = self.problem;
+        let settings = self.settings;
+        let started = self.started;
+        let cone_layout = &CompositeCone::new(problem)?;
+        let equilibrated = EquilibratedProblem::new(problem, cone_layout, settings)?;
+        let reduced_warm_start = match (original, warm_start) {
+            (Some((_, presolved, _)), Some(warm)) => {
+                Some(presolved.reduce_warm_start(cone_layout, warm))
+            }
+            _ => None,
         };
-        let reporter = ProgressReporter::new(settings.verbose);
-        reporter.header(problem, &settings, presolve_summary);
-        let mut info = SolutionInfo::new(&settings, None);
-        info.warm_start_used = warm_start.map(|_| false);
-        let termination = crate::equality::solve(
-            problem,
+        let warm_start = reduced_warm_start.as_ref().or(warm_start);
+        let mut recovery = Recovery::new(problem, &equilibrated, cone_layout, original);
+        if cone_layout.barrier_parameter() == 0 {
+            let settings = Settings {
+                linear_solver: crate::LinearSolver::Faer,
+                ..settings.clone()
+            };
+            log.header(problem, &settings, presolve_summary);
+            let mut info = SolutionInfo::new(&settings, None, self.presolve_time);
+            info.warm_start_used = warm_start.map(|_| false);
+            let termination = crate::equality::solve(
+                problem,
+                &equilibrated,
+                &settings,
+                &mut recovery,
+                started,
+                &mut info,
+            )
+            .inspect_err(|error| log.failure(info.iters, &error.to_string()))?;
+            info.solve_time = started.elapsed();
+            let solution = match termination {
+                Termination::Certificate(certificate) => build_certificate(certificate, info),
+                Termination::Point(status) => build_solution(status, recovery.into_point(), info),
+            };
+            log.finish(
+                solution.status(),
+                solution.info.iters,
+                solution.info.solve_time,
+                solution.info.pobj,
+            );
+            return Ok(solution);
+        }
+        let kkt = KktSettings::from(settings);
+        let mut cache = KktCache::new();
+        let scaled_problem = equilibrated.problem();
+        let (mut state, init_report) = init::initial_state(
+            cone_layout,
             &equilibrated,
-            &settings,
-            &mut recovery,
-            started,
-            &mut info,
-        )
-        .inspect_err(|error| reporter.failure(info.iters, &error.to_string()))?;
-        info.solve_time = started.elapsed();
+            warm_start,
+            settings,
+            &kkt,
+            &mut cache,
+        )?;
+        let mut diagnostics = StepDiagnostics::new(cone_layout, &state);
+        let mut recovered = recovery.update(&state, diagnostics.sy);
+        log.header(problem, settings, presolve_summary);
+        log.iteration(
+            recovered.iteration_record(0, started.elapsed(), diagnostics),
+            true,
+        );
+
+        let mut iteration = 0;
+        let termination = if recovered.is_solved(settings) {
+            Termination::Point(SolverStatus::Solved)
+        } else {
+            loop {
+                if iteration == settings.max_iters {
+                    break Termination::Point(SolverStatus::MaxIterations);
+                }
+                if time_limit_reached(started, settings.time_limit) {
+                    break Termination::Point(SolverStatus::TimeLimit);
+                }
+
+                // Restore ||(x, y, tau)|| = sqrt(nu + 1) before evaluating
+                // complementarity, scaling s by the same factor.
+                state.normalize_sphere(cone_layout)?;
+                let step = match mehrotra::step(
+                    scaled_problem,
+                    cone_layout,
+                    &state,
+                    &kkt,
+                    settings,
+                    &mut cache,
+                ) {
+                    Ok(step) => step,
+                    Err(error) => {
+                        let error = SolveError::from(error);
+                        log.iteration(
+                            recovered.iteration_record(iteration, started.elapsed(), diagnostics),
+                            true,
+                        );
+                        log.failure(iteration + 1, &error.to_string());
+                        return Err(error);
+                    }
+                };
+                diagnostics = StepDiagnostics {
+                    sigma: Some(step.sigma),
+                    alpha_aff: Some(step.alpha_affine),
+                    alpha: Some(step.alpha),
+                    ..StepDiagnostics::new(cone_layout, &step.state)
+                };
+                state = step.state;
+                iteration += 1;
+                recovered = recovery.update(&state, diagnostics.sy);
+                // The ray is only examined past the kappa / tau gate.
+                let certificate = (recovered.ktratio > settings.certificate_ktratio)
+                    .then(|| Ray::new(problem, &equilibrated, state.x(), state.y(), state.s()))
+                    .and_then(|ray| ray.into_certificate(problem, settings, recovered.ktratio));
+                if let Some(termination) = recovered.termination(settings, certificate) {
+                    break termination;
+                }
+                log.iteration(
+                    recovered.iteration_record(iteration, started.elapsed(), diagnostics),
+                    false,
+                );
+            }
+        };
+
+        let elapsed = started.elapsed();
+        log.iteration(
+            recovered.iteration_record(iteration, elapsed, diagnostics),
+            true,
+        );
+        let info = SolutionInfo {
+            solve_time: elapsed,
+            iters: iteration,
+            linear_algebra: cache.stats(),
+            ..SolutionInfo::new(settings, Some(init_report), self.presolve_time)
+        };
         let solution = match termination {
             Termination::Certificate(certificate) => build_certificate(certificate, info),
             Termination::Point(status) => build_solution(status, recovery.into_point(), info),
         };
-        reporter.finish(
-            solution.status(),
-            solution.info.iters,
-            solution.info.solve_time,
-            solution.info.pobj,
-        );
-        return Ok(solution);
+        log.finish(solution.status(), iteration, elapsed, solution.info.pobj);
+        Ok(solution)
     }
-    let kkt = KktSettings::from(settings);
-    let mut cache = KktCache::new();
-    let scaled_problem = equilibrated.problem();
-    let (mut state, init_report) = init::initial_state(
-        cone_layout,
-        &equilibrated,
-        warm_start,
-        settings,
-        &kkt,
-        &mut cache,
-    )?;
-    let mut diagnostics = StepDiagnostics::new(cone_layout, &state);
-    let mut recovered = recovery.update(&state, diagnostics.sy);
-    let mut reporter = ProgressReporter::new(settings.verbose);
-    reporter.header(problem, settings, presolve_summary);
-    reporter.iteration(
-        recovered.iteration_record(0, started.elapsed(), diagnostics),
-        true,
-    );
-
-    let mut iteration = 0;
-    let termination = if recovered.is_solved(settings) {
-        Termination::Point(SolverStatus::Solved)
-    } else {
-        loop {
-            if iteration == settings.max_iters {
-                break Termination::Point(SolverStatus::MaxIterations);
-            }
-            if time_limit_reached(started, settings.time_limit) {
-                break Termination::Point(SolverStatus::TimeLimit);
-            }
-
-            // Restore ||(x, y, tau)|| = sqrt(nu + 1) before evaluating
-            // complementarity, scaling s by the same factor.
-            state.normalize_sphere(cone_layout)?;
-            let step = match mehrotra::step(
-                scaled_problem,
-                cone_layout,
-                &state,
-                &kkt,
-                settings,
-                &mut cache,
-            ) {
-                Ok(step) => step,
-                Err(error) => {
-                    let error = SolveError::from(error);
-                    reporter.iteration(
-                        recovered.iteration_record(iteration, started.elapsed(), diagnostics),
-                        true,
-                    );
-                    reporter.failure(iteration + 1, &error.to_string());
-                    return Err(error);
-                }
-            };
-            diagnostics = StepDiagnostics {
-                sigma: Some(step.sigma),
-                alpha_aff: Some(step.alpha_affine),
-                alpha: Some(step.alpha),
-                ..StepDiagnostics::new(cone_layout, &step.state)
-            };
-            state = step.state;
-            iteration += 1;
-            recovered = recovery.update(&state, diagnostics.sy);
-            // The ray is only examined past the kappa / tau gate.
-            let certificate = (recovered.ktratio > settings.certificate_ktratio)
-                .then(|| Ray::new(problem, &equilibrated, state.x(), state.y(), state.s()))
-                .and_then(|ray| ray.into_certificate(problem, settings, recovered.ktratio));
-            if let Some(termination) = recovered.termination(settings, certificate) {
-                break termination;
-            }
-            reporter.iteration(
-                recovered.iteration_record(iteration, started.elapsed(), diagnostics),
-                false,
-            );
-        }
-    };
-
-    let elapsed = started.elapsed();
-    reporter.iteration(
-        recovered.iteration_record(iteration, elapsed, diagnostics),
-        true,
-    );
-    let info = SolutionInfo {
-        solve_time: elapsed,
-        iters: iteration,
-        linear_algebra: cache.stats(),
-        ..SolutionInfo::new(settings, Some(init_report))
-    };
-    let solution = match termination {
-        Termination::Certificate(certificate) => build_certificate(certificate, info),
-        Termination::Point(status) => build_solution(status, recovery.into_point(), info),
-    };
-    reporter.finish(solution.status(), iteration, elapsed, solution.info.pobj);
-    Ok(solution)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -420,11 +429,20 @@ mod tests {
             time_limit: Some(Duration::from_secs(1)),
             ..Settings::default()
         };
-        let started = Instant::now() - Duration::from_secs(2);
-        let result = solve_core(&problem, &settings, None, Some((0, 0)), None, started).unwrap();
+        let presolve_time = Duration::from_secs(2);
+        let started = Instant::now() - presolve_time;
+        let ctx = Context {
+            problem: &problem,
+            settings: &settings,
+            started,
+            presolve_time,
+        };
+        let reporter = ProgressReporter::new(settings.verbose);
+        let result = ctx.solve_core(None, Some((0, 0)), None, reporter).unwrap();
         assert_eq!(result.status(), SolverStatus::TimeLimit);
         assert_eq!(result.info().iters, 0);
-        assert!(result.info().solve_time >= Duration::from_secs(2));
+        assert_eq!(result.info().presolve_time, presolve_time);
+        assert!(result.info().solve_time >= presolve_time);
     }
 
     /// min -sum(x) subject to ||x|| <= 1, with optimum x = 1 / sqrt(dim).

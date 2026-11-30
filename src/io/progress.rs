@@ -5,7 +5,7 @@ use tabled::{
     tables::CompactTable,
 };
 
-use crate::{Problem, Settings, SolverStatus};
+use crate::{Problem, Settings, Solution, SolverStatus};
 
 const TABLE_LABELS: [&str; 12] = [
     "iter",
@@ -117,6 +117,21 @@ impl ProgressReporter {
             ),
             None => eprintln!("Limits    {} iterations", settings.max_iters),
         }
+    }
+
+    pub(crate) fn report_presolve_result(
+        &self,
+        problem: &Problem,
+        settings: &Settings,
+        solution: &Solution,
+    ) {
+        let info = solution.info();
+        self.header(
+            problem,
+            settings,
+            Some((info.presolve_rows_removed, info.presolve_columns_removed)),
+        );
+        self.finish(solution.status(), info.iters, info.solve_time, info.pobj);
     }
 
     pub(crate) fn wants_iteration(&self, iteration: usize) -> bool {
