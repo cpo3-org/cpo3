@@ -980,6 +980,7 @@ dependencies = [
 [[package]]
 name = "presolve"
 version = "0.1.0"
+source = "git+https://github.com/matteosantama/presolve.git?rev=0d3e0bc99b4704a2771768023a13678e766223e7#0d3e0bc99b4704a2771768023a13678e766223e7"
 dependencies = [
  "rayon",
  "thiserror 2.0.21",
