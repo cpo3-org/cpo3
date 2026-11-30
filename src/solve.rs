@@ -285,7 +285,7 @@ impl Context<'_> {
                     .map_err(SolveError::from)
                     .inspect_err(&mut report_failure)?;
 
-                let step = mehrotra::step(
+                let step = mehrotra::predictor_corrector_step(
                     equilibrated.problem(),
                     cone_layout,
                     &state,

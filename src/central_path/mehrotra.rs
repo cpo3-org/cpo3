@@ -57,7 +57,7 @@ pub(crate) struct StepParameters {
 }
 
 /// One outer iteration, sharing a factorization unless a numerical retry is needed.
-pub(crate) fn step(
+pub(crate) fn predictor_corrector_step(
     problem: &Problem,
     geometry: &CompositeCone,
     state: &State,
@@ -76,7 +76,55 @@ pub(crate) fn step(
     debug_assert!(state.validate(problem, geometry).is_ok());
     let scaling = geometry.scaling(state.s(), state.y())?;
     with_clamp_retries(kkt, mu, cache, |trial, cache| {
-        step_attempt(problem, state, trial, &scaling, mu, settings, cache)
+        let (mut resolvent, predictor_increment) =
+            Resolvent::new(problem, state, &scaling, mu, trial, cache)?;
+        let first = predictor(state, &scaling, mu, predictor_increment, &mut resolvent)?;
+        let sigma = first.sigma;
+        let alpha_affine = first.alpha_affine;
+        let second = corrector(state, &scaling, mu, first, &mut resolvent)?;
+        // Per block: `soc_step_fraction` for second-order cones, `step_fraction`
+        // for the rest. With equal fractions, the same as that fraction times the
+        // overall boundary step.
+        let fractions = StepFractions {
+            default: settings.step_fraction,
+            second_order: settings.soc_step_fraction,
+        };
+        let alpha = geometry.damped_step_toward(
+            state.s(),
+            &second.s_centered,
+            state.y(),
+            second.centered.y(),
+            fractions,
+        )?;
+        let mut centered = second.centered;
+        let mut slack = second.s_centered;
+
+        // `base + alpha (target - base)`, overwriting the corrector's buffers.
+        let step_toward = |base: &[f64], target: &mut [f64]| {
+            crate::linear_algebra::update(target, base, |target, base| {
+                alpha.mul_add(target - base, base)
+            });
+        };
+        let (x, y) = centered.xy.split_at_mut(centered.x_len);
+        step_toward(state.x(), x);
+        step_toward(state.s(), &mut slack);
+        step_toward(state.y(), y);
+        let next = State::from_stacked(
+            centered.xy,
+            centered.x_len,
+            slack,
+            accepted_tau(state.tau(), centered.tau, alpha)?,
+            geometry,
+        )?;
+
+        Ok(Step {
+            state: next,
+            parameters: StepParameters {
+                sigma,
+                alpha_affine,
+                alpha,
+            },
+        })
     })
 }
 
@@ -115,67 +163,6 @@ fn with_clamp_retries<T>(
             Err(error) => return Err(error),
         }
     }
-}
-
-fn step_attempt(
-    problem: &Problem,
-    state: &State,
-    kkt: &KktSettings,
-    scaling: &ConeScaling<'_>,
-    mu: f64,
-    settings: &Settings,
-    cache: &mut KktCache,
-) -> Result<Step, MehrotraError> {
-    let geometry = scaling.geometry();
-    let (mut resolvent, predictor_increment) =
-        Resolvent::new(problem, state, scaling, mu, kkt, cache)?;
-    let first = predictor(state, scaling, mu, predictor_increment, &mut resolvent)?;
-    let sigma = first.sigma;
-    let alpha_affine = first.alpha_affine;
-    let second = corrector(state, scaling, mu, first, &mut resolvent)?;
-    // Per block: `soc_step_fraction` for second-order cones, `step_fraction`
-    // for the rest. With equal fractions, the same as that fraction times the
-    // overall boundary step.
-    let fractions = StepFractions {
-        default: settings.step_fraction,
-        second_order: settings.soc_step_fraction,
-    };
-    let alpha = geometry.damped_step_toward(
-        state.s(),
-        &second.s_centered,
-        state.y(),
-        second.centered.y(),
-        fractions,
-    )?;
-    let mut centered = second.centered;
-    let mut slack = second.s_centered;
-
-    // `base + alpha (target - base)`, overwriting the corrector's buffers.
-    let step_toward = |base: &[f64], target: &mut [f64]| {
-        crate::linear_algebra::update(target, base, |target, base| {
-            alpha.mul_add(target - base, base)
-        });
-    };
-    let (x, y) = centered.xy.split_at_mut(centered.x_len);
-    step_toward(state.x(), x);
-    step_toward(state.s(), &mut slack);
-    step_toward(state.y(), y);
-    let next = State::from_stacked(
-        centered.xy,
-        centered.x_len,
-        slack,
-        accepted_tau(state.tau(), centered.tau, alpha)?,
-        geometry,
-    )?;
-
-    Ok(Step {
-        state: next,
-        parameters: StepParameters {
-            sigma,
-            alpha_affine,
-            alpha,
-        },
-    })
 }
 
 /// Keep zero subproblem roots admissible while the updated iterate stays
@@ -536,7 +523,7 @@ mod tests {
         let mut state = interior_state(&problem);
         state.normalize_sphere(&geometry).unwrap();
         let mut cache = KktCache::new();
-        let result = step(
+        let result = predictor_corrector_step(
             &problem,
             &geometry,
             &state,
@@ -709,7 +696,7 @@ mod tests {
             let mut cache = KktCache::new();
             for _ in 0..5 {
                 state.normalize_sphere(&geometry).unwrap();
-                let result = step(
+                let result = predictor_corrector_step(
                     &problem,
                     &geometry,
                     &state,
