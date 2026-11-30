@@ -146,7 +146,7 @@ pub struct Solution {
 }
 
 impl Solution {
-    fn new(
+    pub(crate) fn new(
         status: SolverStatus,
         Point { x, y, s }: Point,
         measures: Measures,
@@ -222,27 +222,6 @@ pub(crate) fn expand_solution(
             ..info
         },
     }
-}
-
-/// A solution decided by presolve alone.
-pub(crate) fn direct_solution(
-    problem: &Problem,
-    status: SolverStatus,
-    point: Point,
-    info: SolutionInfo,
-    started: Instant,
-) -> Solution {
-    let measures = if status == SolverStatus::Solved {
-        let ax = matrix_mul(problem.a(), &point.x);
-        Measures::new(problem, &point.x, &point.y, &point.s, ax)
-    } else {
-        Measures::nan()
-    };
-    let info = SolutionInfo {
-        solve_time: started.elapsed(),
-        ..info
-    };
-    Solution::new(status, point, measures, info)
 }
 
 pub(crate) fn build_solution(

@@ -16,9 +16,9 @@ use crate::{
     linear_algebra::{dot, matrix_mul},
     linear_solvers::KktSettings,
     presolve::{self, PresolveOutcome, Presolved},
-    recovery::{Ray, RecoveredSolution, Recovery, Termination},
+    recovery::{Measures, Ray, RecoveredSolution, Recovery, Termination},
     ruiz::EquilibratedProblem,
-    solution::{Point, build_certificate, build_solution, direct_solution, expand_solution},
+    solution::{Point, build_certificate, build_solution, expand_solution},
 };
 
 /// Exceptional failures that prevent a solution object from being returned.
@@ -174,12 +174,19 @@ impl Context<'_> {
         point: Point,
         log: ProgressReporter,
     ) -> Solution {
+        let measures = if status == SolverStatus::Solved {
+            let ax = matrix_mul(self.problem.a(), &point.x);
+            Measures::new(self.problem, &point.x, &point.y, &point.s, ax)
+        } else {
+            Measures::nan()
+        };
         let info = SolutionInfo {
+            solve_time: self.started.elapsed(),
             presolve_rows_removed: self.problem.constraint_count(),
             presolve_columns_removed: self.problem.variable_count(),
             ..SolutionInfo::new(self.settings, None, self.presolve_time)
         };
-        let solution = direct_solution(self.problem, status, point, info, self.started);
+        let solution = Solution::new(status, point, measures, info);
         log.report_presolve_result(self.problem, self.settings, &solution);
         solution
     }
