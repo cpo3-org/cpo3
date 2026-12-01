@@ -35,8 +35,7 @@ impl<'a> ConeScaling<'a> {
         }))
     }
 
-    /// The scaling of the CVXOPT-style start: the identity on cone rows and
-    /// zero on equality rows.
+    /// Computes H for H e = e, where e is the jordan identity of the composite cone.
     pub(super) fn identity(geometry: &'a CompositeCone) -> Self {
         Self::build(geometry, |kernel, _, diagonal, data| {
             kernel.identity_scaling(diagonal, data);
