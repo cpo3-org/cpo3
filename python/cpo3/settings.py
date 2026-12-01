@@ -35,7 +35,8 @@ class Settings:
         Print solver settings, iteration progress, and the final summary.
     presolve : bool, default=True
         Simplify the problem before solving and recover the solution in the
-        original coordinates.
+        original coordinates. Ignored for problems with a second-order cone,
+        which are never presolved.
     tol_feas : float, default=1e-8
         Positive primal and dual feasibility tolerance. Each residual infinity
         norm must be less than this value times one plus the largest infinity

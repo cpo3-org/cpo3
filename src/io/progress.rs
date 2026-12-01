@@ -99,7 +99,7 @@ impl ProgressReporter {
         eprintln!(
             "Solver    {} {separator} presolve {} {separator} {} Ruiz passes",
             settings.linear_solver,
-            if settings.presolve { "on" } else { "off" },
+            if presolve.is_some() { "on" } else { "off" },
             settings.ruiz_iters,
         );
         if let Some((rows, columns)) = presolve {
