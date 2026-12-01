@@ -72,7 +72,9 @@ impl ConeGeometry {
     }
 
     fn kernels(&self) -> impl Iterator<Item = (Range<usize>, &dyn ConeKernel)> {
-        self.blocks.iter().map(|block| (block.range.clone(), block.cone.kernel()))
+        self.blocks
+            .iter()
+            .map(|block| (block.range.clone(), block.cone.kernel()))
     }
 
     pub(crate) fn dim(&self) -> usize {

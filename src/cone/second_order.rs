@@ -116,7 +116,6 @@ fn expansion_vectors(w: &[f64], u: &mut [f64], v: &mut [f64]) {
     }
 }
 
-
 /// `x_0^2 - ||x_1||^2`, factored to avoid cancellation.
 fn residual(x: &[f64]) -> f64 {
     let n = norm(&x[1..]);
