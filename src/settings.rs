@@ -12,8 +12,6 @@ pub struct Settings {
     pub verbose: bool,
     /// Reduce the problem before solving (empty, singleton, and parallel
     /// rows; columns constrained only by bounds) and map the solution back.
-    /// Ignored for problems with a second-order cone, which are never
-    /// presolved.
     pub presolve: bool,
 
     // Termination and certificates.

@@ -42,20 +42,6 @@ impl From<&Problem> for native::Problem {
         }
     }
 }
-/// Whether presolve may run on `problem`: problems with a second-order cone
-/// are never presolved.
-pub(crate) fn supports(problem: &Problem) -> bool {
-    problem
-        .cones()
-        .iter()
-        .all(|cone| cone.presolve_form().is_some())
-}
-
-fn presolve_form(cone: &Cone) -> PresolveForm {
-    cone.presolve_form()
-        .expect("presolve is only run on problems it supports")
-}
-
 pub(crate) fn domains(
     b: &[f64],
     input_cones: &[Cone],
@@ -65,7 +51,7 @@ pub(crate) fn domains(
     let mut offset = 0;
     for cone in input_cones {
         let n = cone.vector_dim();
-        match presolve_form(cone) {
+        match cone.presolve_form() {
             PresolveForm::Equality => {
                 rows.extend(b[offset..offset + n].iter().map(|&b| {
                     native::problem::Constraint::Linear(native::problem::Bounds::fixed(b))
@@ -126,7 +112,7 @@ fn original_dual(original: &Problem, y: &[f64], w: &[f64]) -> Vec<f64> {
     let mut out = Vec::with_capacity(original.constraint_count());
     for cone in original.cones() {
         let n = cone.vector_dim();
-        match presolve_form(cone) {
+        match cone.presolve_form() {
             PresolveForm::Equality | PresolveForm::UpperBound => {
                 out.extend(y.by_ref().take(n).map(|v| -v));
             }
@@ -139,7 +125,6 @@ pub(crate) fn presolve(
     original: &Problem,
     time_limit: Option<Duration>,
 ) -> Result<PresolveOutcome, native::InitError> {
-    debug_assert!(supports(original));
     let linear = original.p().is_none();
     // Global reduction searches must amortize their setup and matrix scans.
     // Keep small models on the existing inexpensive presolve path.
@@ -368,6 +353,13 @@ mod tests {
     #[test]
     fn native_presolve_converts_cpo3_cones_and_recovers_original_coordinates() {
         let cases = [
+            (
+                Cone::SecondOrder(3),
+                vec![0],
+                vec![-1.0],
+                vec![0., 1., 0.],
+                1.0,
+            ),
             (
                 Cone::PositiveSemidefinite(2),
                 vec![0],

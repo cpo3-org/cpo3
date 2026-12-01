@@ -72,7 +72,7 @@ pub fn solve_from(
     // Establish the supported layout before presolve can return a solution.
     let geometry = CompositeCone::new(problem)?;
     let started = Instant::now();
-    if !settings.presolve || !presolve::supports(problem) {
+    if !settings.presolve {
         return solve_core(
             problem, &geometry, settings, warm_start, None, None, started,
         );
@@ -426,55 +426,23 @@ mod tests {
     #[test]
     fn second_order_cones_solve_in_dense_and_expanded_layouts() {
         for dim in [1, 2, 3, 5, 12] {
-            for cvxopt_init in [false, true] {
-                let settings = Settings {
-                    cvxopt_init,
-                    ..Settings::default()
-                };
-                let solution = solve(&ball(dim), &settings).unwrap();
-                assert_eq!(solution.status(), SolverStatus::Solved, "{dim}");
-                let root = (dim as f64).sqrt();
-                for x in solution.x() {
-                    assert!((x - 1.0 / root).abs() < 1e-6, "{dim}: {:?}", solution.x());
+            for presolve in [false, true] {
+                for cvxopt_init in [false, true] {
+                    let settings = Settings {
+                        presolve,
+                        cvxopt_init,
+                        ..Settings::default()
+                    };
+                    let solution = solve(&ball(dim), &settings).unwrap();
+                    assert_eq!(solution.status(), SolverStatus::Solved, "{dim}");
+                    let root = (dim as f64).sqrt();
+                    for x in solution.x() {
+                        assert!((x - 1.0 / root).abs() < 1e-6, "{dim}: {:?}", solution.x());
+                    }
+                    assert!((solution.info().pobj + root).abs() < 1e-6);
+                    assert!((solution.y()[0] - root).abs() < 1e-5);
                 }
-                assert!((solution.info().pobj + root).abs() < 1e-6);
-                assert!((solution.y()[0] - root).abs() < 1e-5);
             }
-        }
-    }
-
-    #[test]
-    fn presolve_never_runs_with_second_order_cones() {
-        // min x subject to x >= 0, optionally with the constant block
-        // (1, 0.5) in a second-order cone. Presolve solves both outright.
-        let problem = |second_order: bool| {
-            let rows = usize::from(second_order) * 2;
-            let mut b = vec![0.0; rows + 1];
-            let mut cones = vec![Cone::Nonnegative(1)];
-            if second_order {
-                b[..2].copy_from_slice(&[1.0, 0.5]);
-                cones.insert(0, Cone::SecondOrder(2));
-            }
-            let a = CscMatrix::from_triplets(rows + 1, 1, vec![rows], vec![0], vec![-1.0]);
-            Problem::new(None, vec![1.0], a.unwrap(), b, cones).unwrap()
-        };
-        for (second_order, presolve, presolved) in [
-            (false, true, true),
-            (false, false, false),
-            (true, true, false),
-        ] {
-            let settings = Settings {
-                presolve,
-                ..Settings::default()
-            };
-            let solution = solve(&problem(second_order), &settings).unwrap();
-            assert_eq!(solution.status(), SolverStatus::Solved);
-            assert_eq!(
-                solution.info().iters == 0,
-                presolved,
-                "{second_order} {presolve}"
-            );
-            assert_eq!(solution.info().presolve_rows_removed > 0, presolved);
         }
     }
 
@@ -582,14 +550,20 @@ mod tests {
                 cones,
             )
             .unwrap();
-            let solution = solve(&problem, &Settings::default()).unwrap();
-            assert_eq!(solution.status(), SolverStatus::Solved, "seed {seed}");
-            let error = (solution.info().pobj - objective).abs() / (1.0 + objective.abs());
-            assert!(
-                error < 1e-6,
-                "seed {seed}: {} vs {objective}",
-                solution.info().pobj
-            );
+            for presolve in [false, true] {
+                let settings = Settings {
+                    presolve,
+                    ..Settings::default()
+                };
+                let solution = solve(&problem, &settings).unwrap();
+                assert_eq!(solution.status(), SolverStatus::Solved, "seed {seed}");
+                let error = (solution.info().pobj - objective).abs() / (1.0 + objective.abs());
+                assert!(
+                    error < 1e-6,
+                    "seed {seed}: {} vs {objective}",
+                    solution.info().pobj
+                );
+            }
         }
     }
 

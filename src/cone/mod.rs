@@ -80,17 +80,16 @@ impl Cone {
         })
     }
 
-    /// How this block is expressed to the native presolver, or `None` if
-    /// problems containing it are never presolved.
-    pub(crate) fn presolve_form(&self) -> Option<PresolveForm> {
-        Some(match *self {
+    /// How this block is expressed to the native presolver.
+    pub(crate) fn presolve_form(&self) -> PresolveForm {
+        match *self {
             Self::Zero(_) => PresolveForm::Equality,
             Self::Nonnegative(_) => PresolveForm::UpperBound,
-            Self::SecondOrder(_) => return None,
+            Self::SecondOrder(dim) => PresolveForm::Conic(native::problem::Cone::SecondOrder(dim)),
             Self::PositiveSemidefinite(order) => {
                 PresolveForm::Conic(native::problem::Cone::PositiveSemidefinite { order })
             }
-        })
+        }
     }
 
     /// Convert a cone block emitted by the native presolver.
@@ -98,6 +97,7 @@ impl Cone {
         Some(match cone {
             native::problem::Cone::Zero(dim) => Self::Zero(dim),
             native::problem::Cone::Nonnegative(dim) => Self::Nonnegative(dim),
+            native::problem::Cone::SecondOrder(dim) => Self::SecondOrder(dim),
             native::problem::Cone::PositiveSemidefinite { order } => {
                 Self::PositiveSemidefinite(order)
             }
