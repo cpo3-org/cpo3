@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use crate::{
     Problem,
-    cone::{ConeGeometry, ConeGeometryError, INTERIOR_FLOOR},
+    cone::{CompositeCone, CompositeConeError, INTERIOR_FLOOR},
 };
 
 #[derive(Clone, Debug, Error, PartialEq)]
@@ -25,7 +25,7 @@ pub(crate) enum StateError {
     #[error("mu must be finite and strictly positive")]
     InvalidMu,
     #[error(transparent)]
-    ConeGeometry(#[from] ConeGeometryError),
+    CompositeCone(#[from] CompositeConeError),
     #[error("an embedding calculation produced a non-finite value")]
     NonFiniteResult,
 }
@@ -53,7 +53,7 @@ impl State {
         x_len: usize,
         s: Vec<f64>,
         tau: f64,
-        geometry: &ConeGeometry,
+        geometry: &CompositeCone,
     ) -> Result<Self, StateError> {
         let mut state = Self::from_parts(xy, x_len, s, tau)?;
         geometry.floor_interior(&mut state.s, &mut state.xy[x_len..]);
@@ -89,7 +89,7 @@ impl State {
     /// Normalize all homogeneous coordinates using the floored sphere norm.
     /// Validate the scale before mutating so failure leaves the state intact.
     // Paper: eq:iterate_normalisation; scale s along with u = (x, y, tau).
-    pub(crate) fn normalize_sphere(&mut self, cg: &ConeGeometry) -> Result<(), StateError> {
+    pub(crate) fn normalize_sphere(&mut self, cg: &CompositeCone) -> Result<(), StateError> {
         let nu = cg.barrier_parameter();
         let norm = faer::ColRef::from_slice(&self.xy).norm_l2().hypot(self.tau);
         let scale = if norm.is_infinite() {
@@ -122,7 +122,7 @@ impl State {
     }
 
     /// Duality measure `mu = <s, y> / nu`, zero when the cone has no barrier.
-    pub(crate) fn duality_measure(&self, geometry: &ConeGeometry) -> f64 {
+    pub(crate) fn duality_measure(&self, geometry: &CompositeCone) -> f64 {
         let nu = geometry.barrier_parameter();
         if nu == 0 {
             return 0.0;
@@ -133,7 +133,7 @@ impl State {
     pub(crate) fn validate(
         &self,
         problem: &Problem,
-        geometry: &ConeGeometry,
+        geometry: &CompositeCone,
     ) -> Result<(), StateError> {
         if self.x().len() != problem.variable_count() {
             return Err(StateError::IncorrectLength {
@@ -201,7 +201,7 @@ mod tests {
     #[test]
     fn sphere_projection_preserves_the_projective_solution_and_cone_geometry() {
         let problem = test_problem();
-        let geometry = ConeGeometry::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
         let original = State::new(vec![3.0, -4.0], vec![0.0, 7.0], vec![-2.0, 5.0], 0.5).unwrap();
         let mut state = original.clone();
         state.normalize_sphere(&geometry).unwrap();

@@ -2,7 +2,7 @@
 //! [`ScalingShape`] of its block in the KKT system, and the [`BlockScaling`]
 //! view through which it reads its part of a [`ConeScaling`](super::ConeScaling).
 
-use super::ConeGeometryError;
+use super::CompositeConeError;
 
 /// Which member of the primal–dual pair a vector belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +66,7 @@ pub(super) struct BlockScaling<'a> {
 /// The operations the interior-point method needs from one cone block.
 ///
 /// Every slice argument covers exactly this block's rows;
-/// [`ConeGeometry`](super::ConeGeometry) checks lengths and splits
+/// [`CompositeCone`](super::CompositeCone) checks lengths and splits
 /// product-cone vectors before calling these.
 /// `F` is the cone's barrier and `F*` the barrier of its dual cone.
 pub(super) trait ConeKernel: std::fmt::Debug {
@@ -174,11 +174,9 @@ pub(super) trait ConeKernel: std::fmt::Debug {
 
     /// The largest step in `[0, 1]` from the interior point `v` along `dv`
     /// that stays in the cone. Non-finite displacements are an error.
-    fn step_length(&self, v: &[f64], dv: &[f64]) -> Result<f64, ConeGeometryError>;
+    fn step_length(&self, v: &[f64], dv: &[f64]) -> Result<f64, CompositeConeError>;
 
     /// Complete the warm-start dual residual `r <- r + mu ∇F*(y)` and add
     /// `r' (mu (I + ∇²F*(y)))^{-1} r` to `sum`.
     fn accumulate_local_score(&self, y: &[f64], mu: f64, residual: &mut [f64], sum: &mut f64);
 }
-
-

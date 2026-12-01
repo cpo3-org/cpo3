@@ -3,7 +3,7 @@
 use crate::{
     Problem, Settings, SolverStatus,
     central_path::state::State,
-    cone::ConeGeometry,
+    cone::CompositeCone,
     linear_algebra::{
         dot, matrix_mul_into, matrix_products_into, matrix_transpose_mul,
         matrix_transpose_mul_into, symmetric_mul_into,
@@ -340,7 +340,7 @@ pub(crate) struct Recovery<'a> {
 struct PresolveRecovery<'a> {
     problem: &'a Problem,
     presolved: &'a Presolved,
-    geometry: &'a ConeGeometry,
+    geometry: &'a CompositeCone,
     workspace: presolve::RecoveryWorkspace,
     slack: Vec<f64>,
 }
@@ -349,8 +349,8 @@ impl<'a> Recovery<'a> {
     pub(crate) fn new(
         problem: &'a Problem,
         equilibrated: &'a EquilibratedProblem<'a>,
-        geometry: &ConeGeometry,
-        original: Option<(&'a Problem, &'a Presolved, &'a ConeGeometry)>,
+        geometry: &CompositeCone,
+        original: Option<(&'a Problem, &'a Presolved, &'a CompositeCone)>,
     ) -> Self {
         Self {
             problem,
@@ -538,7 +538,7 @@ mod tests {
             panic!("expected singleton substitution");
         };
         assert_eq!(presolved.problem().variable_count(), 2);
-        let geometry = ConeGeometry::new(presolved.problem()).unwrap();
+        let geometry = CompositeCone::new(presolved.problem()).unwrap();
         let WarmStart { x, y, s } = presolved.reduce_warm_start(
             &geometry,
             &WarmStart {
@@ -553,7 +553,7 @@ mod tests {
         };
         let equilibrated = EquilibratedProblem::new(
             presolved.problem(),
-            &crate::cone::ConeGeometry::new(presolved.problem()).unwrap(),
+            &crate::cone::CompositeCone::new(presolved.problem()).unwrap(),
             &settings,
         )
         .unwrap();
@@ -562,7 +562,7 @@ mod tests {
         let mut reduced = Recovery::new(presolved.problem(), &equilibrated, &geometry, None);
         assert!(reduced.update(&state, sy).is_solved(&settings));
 
-        let original_geometry = ConeGeometry::new(&problem).unwrap();
+        let original_geometry = CompositeCone::new(&problem).unwrap();
         let mut recovery = Recovery::new(
             presolved.problem(),
             &equilibrated,
@@ -645,7 +645,7 @@ mod tests {
             };
             let equilibrated = EquilibratedProblem::new(
                 &problem,
-                &crate::cone::ConeGeometry::new(&problem).unwrap(),
+                &crate::cone::CompositeCone::new(&problem).unwrap(),
                 &settings,
             )
             .unwrap();
@@ -692,7 +692,7 @@ mod tests {
         let problem = lp(vec![-1.0], 1, vec![0.0], vec![-1.0]);
         let equilibrated = EquilibratedProblem::new(
             &problem,
-            &crate::cone::ConeGeometry::new(&problem).unwrap(),
+            &crate::cone::CompositeCone::new(&problem).unwrap(),
             &crate::Settings {
                 ruiz_iters: 0,
                 ..crate::Settings::default()
@@ -742,7 +742,7 @@ mod tests {
         .unwrap();
         let equilibrated = EquilibratedProblem::new(
             &problem,
-            &crate::cone::ConeGeometry::new(&problem).unwrap(),
+            &crate::cone::CompositeCone::new(&problem).unwrap(),
             &crate::Settings {
                 ruiz_iters: 0,
                 ..crate::Settings::default()
@@ -751,7 +751,7 @@ mod tests {
         .unwrap();
         let state = State::new(vec![0.25], vec![0.5], vec![1.0], 1.0).unwrap();
 
-        let geometry = ConeGeometry::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
         let mut recovery = Recovery::new(&problem, &equilibrated, &geometry, None);
         let recovered = recovery.update(&state, dot(state.s(), state.y()));
 

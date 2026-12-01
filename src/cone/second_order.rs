@@ -7,7 +7,7 @@
 //! `J = diag(1, -I)`. In the Jordan algebra with identity `e = (1, 0)`,
 //! `x o y = (x'y, x_0 y_1 + y_0 x_1)` and `x^{-1} = J x / (x' J x)`.
 
-use super::{BlockScaling, ConeGeometryError, ConeKernel, ConeSide, ScalingShape};
+use super::{BlockScaling, CompositeConeError, ConeKernel, ConeSide, ScalingShape};
 use crate::{linear_algebra::dot, math_utils::norm};
 
 /// Blocks of at most this dimension store `H` densely in the KKT matrix, as
@@ -403,9 +403,9 @@ impl ConeKernel for SecondOrderCone {
         }
     }
 
-    fn step_length(&self, v: &[f64], dv: &[f64]) -> Result<f64, ConeGeometryError> {
+    fn step_length(&self, v: &[f64], dv: &[f64]) -> Result<f64, CompositeConeError> {
         if !dv.iter().all(|value| value.is_finite()) {
-            return Err(ConeGeometryError::NonFiniteInput { argument: "dv" });
+            return Err(CompositeConeError::NonFiniteInput { argument: "dv" });
         }
         Ok(step_length(v, dv))
     }

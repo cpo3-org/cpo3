@@ -11,7 +11,7 @@ use crate::{
         mehrotra::{self, MehrotraError},
         state::{State, StateError},
     },
-    cone::{ConeGeometry, ConeGeometryError},
+    cone::{CompositeCone, CompositeConeError},
     io::progress::{IterationRecord, ProgressReporter},
     linear_algebra::{dot, matrix_mul},
     linear_solvers::KktSettings,
@@ -39,10 +39,10 @@ impl From<StateError> for SolveError {
     }
 }
 
-impl From<ConeGeometryError> for SolveError {
-    fn from(error: ConeGeometryError) -> Self {
+impl From<CompositeConeError> for SolveError {
+    fn from(error: CompositeConeError) -> Self {
         match error {
-            ConeGeometryError::UnsupportedCone { block, name } => {
+            CompositeConeError::UnsupportedCone { block, name } => {
                 Self::Unimplemented(format!("{name} cone in block {block}"))
             }
             error => Self::Numerical(error.to_string()),
@@ -70,7 +70,7 @@ pub fn solve_from(
     settings.validate()?;
     validate_warm_start(problem, warm_start)?;
     // Establish the supported layout before presolve can return a solution.
-    let geometry = ConeGeometry::new(problem)?;
+    let geometry = CompositeCone::new(problem)?;
     let started = Instant::now();
     if !settings.presolve {
         return solve_core(
@@ -136,7 +136,7 @@ pub fn solve_from(
                 let s = presolved.expand_s_from_ax(problem, &geometry, &[], &ax);
                 direct(SolverStatus::Solved, (x, y, s))
             } else {
-                let reduced_geometry = ConeGeometry::new(presolved.problem())?;
+                let reduced_geometry = CompositeCone::new(presolved.problem())?;
                 let warm =
                     warm_start.map(|warm| presolved.reduce_warm_start(&reduced_geometry, warm));
                 let reduced = solve_core(
@@ -186,11 +186,11 @@ fn validate_warm_start(
 /// Solve `problem` as given, without presolve.
 fn solve_core(
     problem: &Problem,
-    geometry: &ConeGeometry,
+    geometry: &CompositeCone,
     settings: &Settings,
     warm_start: Option<&WarmStart>,
     presolve_summary: Option<(usize, usize)>,
-    original: Option<(&Problem, &Presolved, &ConeGeometry)>,
+    original: Option<(&Problem, &Presolved, &CompositeCone)>,
     started: Instant,
 ) -> Result<Solution, SolveError> {
     let equilibrated = EquilibratedProblem::new(problem, geometry, settings)?;
@@ -334,7 +334,7 @@ struct StepDiagnostics {
 }
 
 impl StepDiagnostics {
-    fn new(geometry: &ConeGeometry, state: &State) -> Self {
+    fn new(geometry: &CompositeCone, state: &State) -> Self {
         let nu = geometry.barrier_parameter();
         let sy = if nu == 0 {
             0.0
@@ -393,7 +393,7 @@ mod tests {
             ..Settings::default()
         };
         let started = Instant::now() - Duration::from_secs(2);
-        let geometry = ConeGeometry::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
         let result = solve_core(
             &problem,
             &geometry,

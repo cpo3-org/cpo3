@@ -16,7 +16,7 @@ use super::{
 
 use crate::{
     Problem,
-    cone::{ConeGeometry, ConeGeometryError, ConeScaling, INTERIOR_FLOOR},
+    cone::{CompositeCone, CompositeConeError, ConeScaling, INTERIOR_FLOOR},
     linear_solvers::KktSettings,
     settings::Settings,
 };
@@ -26,7 +26,7 @@ pub(crate) enum MehrotraError {
     #[error(transparent)]
     State(#[from] StateError),
     #[error(transparent)]
-    ConeGeometry(#[from] ConeGeometryError),
+    CompositeCone(#[from] CompositeConeError),
     #[error(transparent)]
     Resolvent(#[from] ResolventError),
     #[error("the duality measure {0} must be finite and strictly positive")]
@@ -38,7 +38,7 @@ impl MehrotraError {
     fn is_numerical(&self) -> bool {
         match self {
             Self::Resolvent(error) => error.is_numerical(),
-            Self::State(_) | Self::ConeGeometry(_) | Self::InvalidDualityMeasure(_) => false,
+            Self::State(_) | Self::CompositeCone(_) | Self::InvalidDualityMeasure(_) => false,
         }
     }
 }
@@ -54,7 +54,7 @@ pub(crate) struct Step {
 /// One outer iteration, sharing a factorization unless a numerical retry is needed.
 pub(crate) fn step(
     problem: &Problem,
-    geometry: &ConeGeometry,
+    geometry: &CompositeCone,
     state: &State,
     kkt: &KktSettings,
     settings: &Settings,
@@ -414,7 +414,7 @@ mod tests {
         )
         .unwrap();
         let state = State::new(vec![0.0], vec![1.0], vec![1.0], 1.0).unwrap();
-        let geometry = ConeGeometry::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
         // The unit scaling H = 1 of the single nonnegative row.
         let scaling = geometry.identity_scaling();
         let settings = KktSettings {
@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn corrector_satisfies_point_equations_for_affine_and_centering_anchors() {
         for (problem, pure_centering) in [(quadratic_problem(), false), (linear_problem(), true)] {
-            let geometry = ConeGeometry::new(&problem).unwrap();
+            let geometry = CompositeCone::new(&problem).unwrap();
             let state = interior_state(&problem);
             let mu = state.duality_measure(&geometry);
             let scaling = geometry.scaling(state.s(), state.y()).unwrap();
@@ -520,7 +520,7 @@ mod tests {
     #[test]
     fn predictor_corrector_share_one_factorization_and_three_solves() {
         let problem = quadratic_problem();
-        let geometry = ConeGeometry::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
         let mut state = interior_state(&problem);
         state.normalize_sphere(&geometry).unwrap();
         let mut cache = KktCache::new();
@@ -604,7 +604,7 @@ mod tests {
     #[test]
     fn predictor_correction_and_boundary_follow_affine_complementarity() {
         for problem in [quadratic_problem(), linear_problem()] {
-            let geometry = ConeGeometry::new(&problem).unwrap();
+            let geometry = CompositeCone::new(&problem).unwrap();
             let state = interior_state(&problem);
             let mu = state.duality_measure(&geometry);
             let scaling = geometry.scaling(state.s(), state.y()).unwrap();
@@ -648,7 +648,7 @@ mod tests {
     #[test]
     fn corrector_slack_carries_the_second_order_correction() {
         for problem in [quadratic_problem(), linear_problem()] {
-            let geometry = ConeGeometry::new(&problem).unwrap();
+            let geometry = CompositeCone::new(&problem).unwrap();
             let state = interior_state(&problem);
             let mu = state.duality_measure(&geometry);
             let scaling = geometry.scaling(state.s(), state.y()).unwrap();
@@ -691,7 +691,7 @@ mod tests {
     #[test]
     fn steps_stay_interior() {
         for problem in [quadratic_problem(), linear_problem()] {
-            let geometry = ConeGeometry::new(&problem).unwrap();
+            let geometry = CompositeCone::new(&problem).unwrap();
             let mut state = interior_state(&problem);
             let mut cache = KktCache::new();
             for _ in 0..5 {
@@ -719,7 +719,7 @@ mod tests {
     #[test]
     fn resolvent_rejects_invalid_shifts() {
         let problem = linear_problem();
-        let geometry = ConeGeometry::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
         let state = interior_state(&problem);
         let scaling = geometry.scaling(state.s(), state.y()).unwrap();
         for shift in [0.0, -1.0, f64::NAN, f64::INFINITY] {

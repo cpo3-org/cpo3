@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::{
     LinearSolver, Problem, Settings,
     central_path::init,
-    cone::ConeGeometry,
+    cone::CompositeCone,
     linear_algebra::matrix_mul,
     linear_solvers::LinearAlgebraStats,
     presolve::Presolved,
@@ -154,7 +154,7 @@ impl Solution {
 /// Map a solution of the presolved problem back to `problem`.
 pub(crate) fn expand_solution(
     problem: &Problem,
-    geometry: &ConeGeometry,
+    geometry: &CompositeCone,
     presolved: &Presolved,
     reduced: Solution,
 ) -> Solution {

@@ -8,7 +8,7 @@ use super::{
 
 use crate::{
     Problem, Settings,
-    cone::{ConeGeometry, ConeScaling, ConeSide},
+    cone::{CompositeCone, ConeScaling, ConeSide},
     linear_algebra::{dot, matrix_mul, matrix_transpose_mul, stable_norm},
     linear_solvers::KktSettings,
     ruiz::EquilibratedProblem,
@@ -52,7 +52,7 @@ const INTERIOR_MARGIN: f64 = 1.0;
 /// The supplied vectors are in original units; every candidate is formed in
 /// the solver's operating scale and projected onto the embedding sphere.
 fn warm_state(
-    geometry: &ConeGeometry,
+    geometry: &CompositeCone,
     equilibrated: &EquilibratedProblem<'_>,
     warm: &WarmStart,
 ) -> Option<(State, f64)> {
@@ -89,7 +89,7 @@ fn warm_state(
 /// cpo3's guarded local residual metric divided by the square root of the candidate's own `mu`.
 fn local_score(
     problem: &Problem,
-    geometry: &ConeGeometry,
+    geometry: &CompositeCone,
     state: &State,
     ax: &[f64],
     px: &[f64],
@@ -134,7 +134,7 @@ fn local_score(
 /// warm starts. The canonical point already
 /// lies on the sphere, so cold starts of either strategy enter the loop at
 /// the same radius.
-fn sphere_factor(geometry: &ConeGeometry, x: &[f64], y: &[f64]) -> f64 {
+fn sphere_factor(geometry: &CompositeCone, x: &[f64], y: &[f64]) -> f64 {
     let norm = stable_norm(x.iter().chain(y).copied().chain(std::iter::once(1.0)));
     (geometry.barrier_parameter() as f64 + 1.0).sqrt() / norm
 }
@@ -142,7 +142,7 @@ fn sphere_factor(geometry: &ConeGeometry, x: &[f64], y: &[f64]) -> f64 {
 /// A point on the embedding sphere with inequality complementarity beta.
 fn canonical_state(
     problem: &Problem,
-    geometry: &ConeGeometry,
+    geometry: &CompositeCone,
     beta: f64,
 ) -> Result<State, StateError> {
     let mut point = vec![0.0; geometry.dim()];
@@ -176,7 +176,7 @@ fn canonical_state(
 /// starts, so both cold strategies begin at the same radius.
 fn cvxopt_state(
     problem: &Problem,
-    geometry: &ConeGeometry,
+    geometry: &CompositeCone,
     kkt: &KktSettings,
     cache: &mut KktCache,
 ) -> Result<State, String> {
@@ -266,7 +266,7 @@ fn cvxopt_solve(
 /// CVXOPT solve fails.
 fn cold_state(
     problem: &Problem,
-    geometry: &ConeGeometry,
+    geometry: &CompositeCone,
     settings: &Settings,
     kkt: &KktSettings,
     cache: &mut KktCache,
@@ -289,7 +289,7 @@ fn cold_state(
 
 /// Choose and prepare the starting point according to the settings.
 pub(crate) fn initial_state(
-    geometry: &ConeGeometry,
+    geometry: &CompositeCone,
     equilibrated: &EquilibratedProblem<'_>,
     warm: Option<&WarmStart>,
     settings: &Settings,
@@ -363,11 +363,11 @@ mod tests {
         let settings = cvxopt_settings();
         let equilibrated = EquilibratedProblem::new(
             problem,
-            &crate::cone::ConeGeometry::new(problem).unwrap(),
+            &crate::cone::CompositeCone::new(problem).unwrap(),
             &settings,
         )
         .unwrap();
-        let geometry = ConeGeometry::new(problem).unwrap();
+        let geometry = CompositeCone::new(problem).unwrap();
         initial_state(
             &geometry,
             &equilibrated,
@@ -391,11 +391,11 @@ mod tests {
         .unwrap();
         let scaled = EquilibratedProblem::new(
             &problem,
-            &crate::cone::ConeGeometry::new(&problem).unwrap(),
+            &crate::cone::CompositeCone::new(&problem).unwrap(),
             &crate::Settings::default(),
         )
         .unwrap();
-        let geometry = ConeGeometry::new(scaled.problem()).unwrap();
+        let geometry = CompositeCone::new(scaled.problem()).unwrap();
         for beta in [0.25, 1.0] {
             let settings = Settings {
                 initial_mu: beta,
@@ -529,7 +529,7 @@ mod tests {
             vec![Cone::Zero(1), Cone::Nonnegative(1)],
         )
         .unwrap();
-        let geometry = ConeGeometry::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
         let state = State::new(vec![1.0], vec![0.0, 3.0], vec![-1.0, 2.0], 2.0).unwrap();
         // Here mu=6, residuals are (17, [1,17], -1), and the metric
         // weights are (6, [6,7.5], 7.5). The squared local norm is 87,
@@ -551,14 +551,14 @@ mod tests {
             .unwrap();
             let equilibrated = EquilibratedProblem::new(
                 &problem,
-                &crate::cone::ConeGeometry::new(&problem).unwrap(),
+                &crate::cone::CompositeCone::new(&problem).unwrap(),
                 &crate::Settings {
                     ruiz_iters: 0,
                     ..crate::Settings::default()
                 },
             )
             .unwrap();
-            let geometry = ConeGeometry::new(&problem).unwrap();
+            let geometry = CompositeCone::new(&problem).unwrap();
             let warm = WarmStart {
                 x: vec![0.0],
                 y: vec![0.0],
@@ -609,11 +609,11 @@ mod tests {
         };
         let equilibrated = EquilibratedProblem::new(
             &problem,
-            &crate::cone::ConeGeometry::new(&problem).unwrap(),
+            &crate::cone::CompositeCone::new(&problem).unwrap(),
             &settings,
         )
         .unwrap();
-        let geometry = ConeGeometry::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
         let warm = WarmStart {
             x: vec![0.0],
             y: vec![-3.0, -2.0, 0.0, 4.0, 7.0],

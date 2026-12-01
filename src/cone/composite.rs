@@ -7,7 +7,7 @@ use crate::{Problem, linear_algebra::DualCoupling};
 
 /// Failures while laying out or evaluating product-cone geometry.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
-pub(crate) enum ConeGeometryError {
+pub(crate) enum CompositeConeError {
     #[error("cone block {block} of type {name} is not implemented by the barrier geometry")]
     UnsupportedCone { block: usize, name: &'static str },
     #[error("{argument} has length {actual}, but cone geometry requires {expected}")]
@@ -33,15 +33,15 @@ struct Block {
 /// [`ConeKernel`]. A zero-cone block contributes no barrier parameter; its
 /// dual block is unrestricted.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ConeGeometry {
+pub(crate) struct CompositeCone {
     blocks: Vec<Block>,
     dim: usize,
     barrier_parameter: usize,
 }
 
-impl ConeGeometry {
+impl CompositeCone {
     /// Build the supported cone layout from an already validated problem.
-    pub(crate) fn new(problem: &Problem) -> Result<Self, ConeGeometryError> {
+    pub(crate) fn new(problem: &Problem) -> Result<Self, CompositeConeError> {
         let cones = problem.cones();
         let mut blocks = Vec::with_capacity(cones.len());
         let mut offset = 0usize;
@@ -50,7 +50,7 @@ impl ConeGeometry {
         for (block, cone) in cones.iter().enumerate() {
             let end = offset.strict_add(cone.vector_dim());
             let Some(implementation) = SupportedCone::new(cone) else {
-                return Err(ConeGeometryError::UnsupportedCone {
+                return Err(CompositeConeError::UnsupportedCone {
                     block,
                     name: cone.name(),
                 });
@@ -102,7 +102,7 @@ impl ConeGeometry {
     /// Test membership in the relative interior of the primal product cone:
     /// every block in the relative interior of its own cone, so equality
     /// rows must be exactly zero.
-    pub(crate) fn is_primal_interior(&self, s: &[f64]) -> Result<bool, ConeGeometryError> {
+    pub(crate) fn is_primal_interior(&self, s: &[f64]) -> Result<bool, CompositeConeError> {
         self.ensure_length("s", s)?;
         Ok(self
             .kernels()
@@ -110,7 +110,7 @@ impl ConeGeometry {
     }
 
     /// Write the unit point `e` of the product cone.
-    pub(crate) fn canonical_identity(&self, out: &mut [f64]) -> Result<(), ConeGeometryError> {
+    pub(crate) fn canonical_identity(&self, out: &mut [f64]) -> Result<(), CompositeConeError> {
         self.ensure_length("out", out)?;
         for (range, kernel) in self.kernels() {
             kernel.unit_point(&mut out[range]);
@@ -138,7 +138,7 @@ impl ConeGeometry {
     /// Test membership in the interior of the dual product cone: every block
     /// in the interior of its own dual cone, so equality rows only need to be
     /// finite.
-    pub(crate) fn is_dual_interior(&self, y: &[f64]) -> Result<bool, ConeGeometryError> {
+    pub(crate) fn is_dual_interior(&self, y: &[f64]) -> Result<bool, CompositeConeError> {
         self.ensure_length("y", y)?;
         Ok(self
             .kernels()
@@ -201,7 +201,7 @@ impl ConeGeometry {
         &self,
         s: &[f64],
         y: &[f64],
-    ) -> Result<ConeScaling<'_>, ConeGeometryError> {
+    ) -> Result<ConeScaling<'_>, CompositeConeError> {
         ConeScaling::new(self, s, y)
     }
 
@@ -223,7 +223,7 @@ impl ConeGeometry {
 
     /// The largest step in `[0, 1]` from an accepted interior base `v` along
     /// `dv` that stays in the cone.
-    pub(crate) fn step_length(&self, v: &[f64], dv: &[f64]) -> Result<f64, ConeGeometryError> {
+    pub(crate) fn step_length(&self, v: &[f64], dv: &[f64]) -> Result<f64, CompositeConeError> {
         debug_assert!(self.is_dual_interior(v).unwrap_or(false));
         self.ensure_length("dv", dv)?;
         let mut alpha: f64 = 1.0;
@@ -239,7 +239,7 @@ impl ConeGeometry {
         &self,
         v: &[f64],
         target: &[f64],
-    ) -> Result<f64, ConeGeometryError> {
+    ) -> Result<f64, CompositeConeError> {
         self.ensure_length("dv", target)?;
         let dv = target
             .iter()
@@ -259,7 +259,7 @@ impl ConeGeometry {
         y: &[f64],
         y_target: &[f64],
         fraction: f64,
-    ) -> Result<f64, ConeGeometryError> {
+    ) -> Result<f64, CompositeConeError> {
         debug_assert!(self.is_dual_interior(y).unwrap_or(false));
         self.ensure_length("dv", s_target)?;
         self.ensure_length("dv", y_target)?;
@@ -299,9 +299,9 @@ impl ConeGeometry {
         &self,
         argument: &'static str,
         vector: &[f64],
-    ) -> Result<(), ConeGeometryError> {
+    ) -> Result<(), CompositeConeError> {
         if vector.len() != self.dim {
-            return Err(ConeGeometryError::LengthMismatch {
+            return Err(CompositeConeError::LengthMismatch {
                 argument,
                 expected: self.dim,
                 actual: vector.len(),
@@ -408,8 +408,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            ConeGeometry::new(&problem),
-            Err(ConeGeometryError::UnsupportedCone {
+            CompositeCone::new(&problem),
+            Err(CompositeConeError::UnsupportedCone {
                 block: 0,
                 name: "positive_semidefinite"
             })
@@ -418,7 +418,7 @@ mod tests {
         let geometry = crate::cone::test_geometry(vec![Cone::Nonnegative(2)]);
         assert_eq!(
             geometry.is_primal_interior(&[1.0]),
-            Err(ConeGeometryError::LengthMismatch {
+            Err(CompositeConeError::LengthMismatch {
                 argument: "s",
                 expected: 2,
                 actual: 1
@@ -428,7 +428,7 @@ mod tests {
         assert!(!geometry.is_dual_interior(&[1.0, 0.0]).unwrap());
         assert_eq!(
             geometry.step_to_boundary_toward(&[1.0, 1.0], &[1.0, f64::NAN]),
-            Err(ConeGeometryError::NonFiniteInput { argument: "dv" })
+            Err(CompositeConeError::NonFiniteInput { argument: "dv" })
         );
     }
 
@@ -474,7 +474,7 @@ mod tests {
         assert_eq!(geometry.step_length(&v, &[-100.0, 0.0, 1.0]).unwrap(), 1.0);
         assert_eq!(
             geometry.step_length(&v, &[f64::INFINITY, 0.0, 1.0]),
-            Err(ConeGeometryError::NonFiniteInput { argument: "dv" })
+            Err(CompositeConeError::NonFiniteInput { argument: "dv" })
         );
     }
 

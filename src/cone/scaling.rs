@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::{BlockScaling, ConeGeometry, ConeGeometryError};
+use super::{BlockScaling, CompositeCone, CompositeConeError};
 
 /// The scaling `H`, with `H y = s` and `H s^{-1} = y^{-1}`, of every cone
 /// block at one interior iterate.
@@ -12,7 +12,7 @@ use super::{BlockScaling, ConeGeometry, ConeGeometryError};
 /// alongside.
 #[derive(Debug)]
 pub(crate) struct ConeScaling<'a> {
-    geometry: &'a ConeGeometry,
+    geometry: &'a CompositeCone,
     diagonal: Vec<f64>,
     data: Vec<f64>,
     /// Whether any block stores KKT entries off the diagonal.
@@ -22,10 +22,10 @@ pub(crate) struct ConeScaling<'a> {
 impl<'a> ConeScaling<'a> {
     /// Compute the scaling at an interior pair `(s, y)`.
     pub(super) fn new(
-        geometry: &'a ConeGeometry,
+        geometry: &'a CompositeCone,
         s: &[f64],
         y: &[f64],
-    ) -> Result<Self, ConeGeometryError> {
+    ) -> Result<Self, CompositeConeError> {
         geometry.ensure_length("s", s)?;
         geometry.ensure_length("y", y)?;
         debug_assert!(geometry.is_primal_interior(s).unwrap_or(false));
@@ -37,14 +37,14 @@ impl<'a> ConeScaling<'a> {
 
     /// The scaling of the CVXOPT-style start: the identity on cone rows and
     /// zero on equality rows.
-    pub(super) fn identity(geometry: &'a ConeGeometry) -> Self {
+    pub(super) fn identity(geometry: &'a CompositeCone) -> Self {
         Self::build(geometry, |kernel, _, diagonal, data| {
             kernel.identity_scaling(diagonal, data);
         })
     }
 
     fn build(
-        geometry: &'a ConeGeometry,
+        geometry: &'a CompositeCone,
         mut write: impl FnMut(&dyn super::ConeKernel, Range<usize>, &mut [f64], &mut [f64]),
     ) -> Self {
         let mut diagonal = vec![0.0; geometry.dim()];
@@ -67,7 +67,7 @@ impl<'a> ConeScaling<'a> {
         }
     }
 
-    pub(crate) fn geometry(&self) -> &'a ConeGeometry {
+    pub(crate) fn geometry(&self) -> &'a CompositeCone {
         self.geometry
     }
 
@@ -107,7 +107,7 @@ impl<'a> ConeScaling<'a> {
     }
 
     /// Write the KKT entries of every coupled block beyond its diagonal, in
-    /// block order, as laid out by [`ConeGeometry::kkt_couplings`].
+    /// block order, as laid out by [`CompositeCone::kkt_couplings`].
     pub(crate) fn write_kkt_coupling(
         &self,
         off_diagonal: &mut Vec<f64>,

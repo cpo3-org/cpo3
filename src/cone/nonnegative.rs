@@ -1,7 +1,7 @@
 //! The nonnegative orthant `{s : s >= 0}`, which is self-dual, with barrier
 //! `F(s) = -sum(log s_i)`.
 
-use super::{BlockScaling, ConeGeometryError, ConeKernel, ConeSide, ScalingShape};
+use super::{BlockScaling, CompositeConeError, ConeKernel, ConeSide, ScalingShape};
 
 /// Inequality rows `(Ax)_i <= b_i`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,11 +97,11 @@ impl ConeKernel for NonnegativeCone {
         }
     }
 
-    fn step_length(&self, v: &[f64], dv: &[f64]) -> Result<f64, ConeGeometryError> {
+    fn step_length(&self, v: &[f64], dv: &[f64]) -> Result<f64, CompositeConeError> {
         let mut alpha: f64 = 1.0;
         for (&value, &direction) in v.iter().zip(dv) {
             if !direction.is_finite() {
-                return Err(ConeGeometryError::NonFiniteInput { argument: "dv" });
+                return Err(CompositeConeError::NonFiniteInput { argument: "dv" });
             }
             if direction < 0.0 {
                 alpha = alpha.min(-value / direction);

@@ -1,7 +1,7 @@
 //! cpo3's Ax+s=b convention at the standalone presolve boundary.
 use crate::{
     Cone, Problem, WarmStart,
-    cone::{ConeGeometry, PresolveForm},
+    cone::{CompositeCone, PresolveForm},
 };
 use ::presolve as native;
 use std::time::Duration;
@@ -272,7 +272,7 @@ impl Presolved {
     pub(crate) fn expand_s_from_ax(
         &self,
         original: &Problem,
-        geometry: &ConeGeometry,
+        geometry: &CompositeCone,
         s: &[f64],
         ax: &[f64],
     ) -> Vec<f64> {
@@ -284,7 +284,7 @@ impl Presolved {
     pub(crate) fn expand_s_into(
         &self,
         original: &Problem,
-        geometry: &ConeGeometry,
+        geometry: &CompositeCone,
         s: &[f64],
         ax: &[f64],
         full: &mut Vec<f64>,
@@ -304,7 +304,11 @@ impl Presolved {
             geometry.project_primal(full);
         }
     }
-    pub(crate) fn reduce_warm_start(&self, geometry: &ConeGeometry, warm: &WarmStart) -> WarmStart {
+    pub(crate) fn reduce_warm_start(
+        &self,
+        geometry: &CompositeCone,
+        warm: &WarmStart,
+    ) -> WarmStart {
         let y: Vec<_> = self
             .postsolve
             .original_linear_rows()

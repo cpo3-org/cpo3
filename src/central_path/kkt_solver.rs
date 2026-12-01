@@ -6,7 +6,7 @@
 
 use crate::{
     CscMatrix, MatrixError, Problem,
-    cone::{ConeGeometry, ConeScaling, ScalingShape},
+    cone::{CompositeCone, ConeScaling, ScalingShape},
     linear_algebra::{KktLayout, KktOperator, assemble_kkt_pattern},
     linear_solvers::{
         Factorization, KktSettings, LinearAlgebraStats, LinearSystemError, RefinementWorkspace,
@@ -200,7 +200,7 @@ impl BoundRows {
         }
     }
 
-    fn detect(problem: &Problem, geometry: &ConeGeometry) -> Self {
+    fn detect(problem: &Problem, geometry: &CompositeCone) -> Self {
         let m = problem.constraint_count();
         let mut singleton = vec![None; m];
         let mut counts = vec![0usize; m];
@@ -450,7 +450,7 @@ pub(crate) fn solve_shifted_systems(
 /// Subsequent factorization updates use `KktPattern::write_values` directly.
 fn assemble_preconditioner(
     problem: &Problem,
-    geometry: &ConeGeometry,
+    geometry: &CompositeCone,
     shift: f64,
     d_diagonal: &[f64],
     coupling: &Coupling,
@@ -809,7 +809,7 @@ mod cache_tests {
             vec![Cone::Zero(1), Cone::Nonnegative(2)],
         )
         .unwrap();
-        let geometry = ConeGeometry::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
         let scaling = geometry.identity_scaling();
         for solver in [
             LinearSolver::Faer,
@@ -889,7 +889,7 @@ mod cache_tests {
             vec![Cone::Zero(1)],
         )
         .unwrap();
-        let geometry = ConeGeometry::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
         let scaling = geometry.identity_scaling();
         // Faer rejects zero pivots here; PARDISO may perturb them and succeed.
         let settings = KktSettings {
@@ -927,7 +927,7 @@ mod cache_tests {
             vec![Cone::Zero(1)],
         )
         .unwrap();
-        let geometry = ConeGeometry::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
         let scaling = geometry.identity_scaling();
         let settings = KktSettings::new(LinearSolver::Faer);
         let mut cache = KktCache::new();
@@ -962,7 +962,7 @@ mod cache_tests {
             vec![Cone::Zero(1), Cone::Nonnegative(2)],
         )
         .unwrap();
-        let geometry = ConeGeometry::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
         let scaling = geometry.identity_scaling();
         let rhs = [1.0, -2.0, 3.0, -4.0, 5.0];
         for solver in [
@@ -1037,7 +1037,7 @@ mod cache_tests {
             vec![Cone::Nonnegative(1)],
         )
         .unwrap();
-        let geometry = ConeGeometry::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
         let scaling = geometry.identity_scaling();
         let settings = KktSettings::from(&crate::Settings {
             eliminate_bounds: false,
@@ -1074,7 +1074,7 @@ mod cache_tests {
             vec![Cone::Nonnegative(1)],
         )
         .unwrap();
-        let geometry = ConeGeometry::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
         let scaling = geometry.identity_scaling();
         let shift = 0.1;
         let target = [0.15_f64];

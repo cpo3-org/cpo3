@@ -1,12 +1,12 @@
 //! Cone blocks: the public descriptors and one implementation file per cone.
 //!
-//! The interior-point method reaches cones only through [`ConeGeometry`], which
+//! The interior-point method reaches cones only through [`CompositeCone`], which
 //! forwards each operation to the [`ConeKernel`] of every block. To add a cone,
 //! implement [`ConeKernel`] in its own file, then register it in this file: a
 //! [`Cone`] variant with its name and dimensions, a [`SupportedCone`] variant,
 //! and its presolve conversions.
 
-mod geometry;
+mod composite;
 mod kernel;
 mod nonnegative;
 mod scaling;
@@ -15,7 +15,7 @@ mod zero;
 
 use ::presolve as native;
 
-pub(crate) use geometry::{ConeGeometry, ConeGeometryError};
+pub(crate) use composite::{CompositeCone, CompositeConeError};
 use kernel::{BlockScaling, ConeKernel};
 pub(crate) use kernel::{ConeSide, ScalingShape};
 use nonnegative::NonnegativeCone;
@@ -145,7 +145,7 @@ impl SupportedCone {
 }
 
 #[cfg(test)]
-pub(crate) fn test_geometry(cones: Vec<Cone>) -> ConeGeometry {
+pub(crate) fn test_geometry(cones: Vec<Cone>) -> CompositeCone {
     let dim = cones.iter().map(Cone::vector_dim).sum();
     let problem = crate::Problem::new(
         None,
@@ -155,5 +155,5 @@ pub(crate) fn test_geometry(cones: Vec<Cone>) -> ConeGeometry {
         cones,
     )
     .unwrap();
-    ConeGeometry::new(&problem).unwrap()
+    CompositeCone::new(&problem).unwrap()
 }

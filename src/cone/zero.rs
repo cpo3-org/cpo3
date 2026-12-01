@@ -1,6 +1,6 @@
 //! The zero cone `{0}` of equality rows. Its dual cone is the whole space.
 
-use super::{BlockScaling, ConeGeometryError, ConeKernel, ConeSide, ScalingShape};
+use super::{BlockScaling, CompositeConeError, ConeKernel, ConeSide, ScalingShape};
 
 /// Equality rows: the slack is exactly zero and the multiplier is free.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,11 +69,11 @@ impl ConeKernel for ZeroCone {
     ) {
     }
 
-    fn step_length(&self, _v: &[f64], dv: &[f64]) -> Result<f64, ConeGeometryError> {
+    fn step_length(&self, _v: &[f64], dv: &[f64]) -> Result<f64, CompositeConeError> {
         if dv.iter().all(|value| value.is_finite()) {
             Ok(1.0)
         } else {
-            Err(ConeGeometryError::NonFiniteInput { argument: "dv" })
+            Err(CompositeConeError::NonFiniteInput { argument: "dv" })
         }
     }
 

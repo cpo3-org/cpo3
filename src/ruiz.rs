@@ -3,7 +3,7 @@
 use faer::{Col, ColRef};
 use std::borrow::Cow;
 
-use crate::{CscMatrix, Problem, Settings, SolveError, cone::ConeGeometry};
+use crate::{CscMatrix, Problem, Settings, SolveError, cone::CompositeCone};
 
 struct Scales {
     dx: Vec<f64>,
@@ -139,7 +139,7 @@ impl<'a> EquilibratedProblem<'a> {
     /// under the row scaling.
     pub(crate) fn new(
         problem: &'a Problem,
-        geometry: &ConeGeometry,
+        geometry: &CompositeCone,
         settings: &Settings,
     ) -> Result<Self, SolveError> {
         if settings.ruiz_iters == 0 {

@@ -628,7 +628,7 @@ mod tests {
             let problem =
                 Problem::from_upper_triangle(p, vec![0.0; 2], a, vec![0.0], vec![Cone::Zero(1)])
                     .unwrap();
-            let geometry = crate::cone::ConeGeometry::new(&problem).unwrap();
+            let geometry = crate::cone::CompositeCone::new(&problem).unwrap();
             let scaling = geometry.identity_scaling();
             for shift in [0.0, 2.0] {
                 for d in [0.0, 3.0] {
