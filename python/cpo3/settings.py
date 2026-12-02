@@ -114,7 +114,12 @@ class Settings:
         Zero skips corrections and goes from the direct solve to LSMR if needed.
     step_fraction : float, default=0.999
         Fraction of the step to the cone boundary to take. Must be strictly
-        between zero and one to retain an interior margin.
+        between zero and one to retain an interior margin. Applies to every
+        cone except second-order cones, which use soc_step_fraction.
+    soc_step_fraction : float, default=0.99
+        Fraction of each second-order cone's own boundary step to take. Must
+        be strictly between zero and one. Stepping closer to the boundary
+        leaves the next scaling badly centred and later steps short.
 
     Notes
     -----
@@ -150,7 +155,8 @@ class Settings:
     eq_lsmr_iters: int | None = None
     eq_refine_iters: int = 10
 
-    step_fraction: float = 0.999
+    step_fraction: float = 0.99
+    soc_step_fraction: float = 0.99
 
     def __post_init__(self) -> None:
         bindings._validate_settings(self)

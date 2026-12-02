@@ -5,8 +5,14 @@ pub(crate) mod lsmr;
 pub use ::presolve::matrix::MatrixError;
 pub use csc::CscMatrix;
 pub(crate) use kkt::{
-    KktLayout, KktOperator, KktPreconditioner, assemble_kkt_pattern, assemble_unshifted_kkt,
+    DualCoupling, KktLayout, KktOperator, KktPreconditioner, assemble_kkt_pattern,
+    assemble_unshifted_kkt,
 };
+
+/// Euclidean (L2) norm of `x`.
+pub(crate) fn norm(x: &[f64]) -> f64 {
+    faer::ColRef::from_slice(x).norm_l2()
+}
 
 use faer::sparse::linalg::matmul::sparse_dense_matmul;
 use faer::{Accum, ColMut, ColRef, Conj, Par, RowRef};

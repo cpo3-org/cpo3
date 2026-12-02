@@ -3,10 +3,10 @@
 use crate::{
     Problem, Settings, SolverStatus,
     central_path::state::State,
-    cone::ConeGeometry,
+    cone::CompositeCone,
     linear_algebra::{
         dot, matrix_mul_into, matrix_products_into, matrix_transpose_mul,
-        matrix_transpose_mul_into, symmetric_mul_into,
+        matrix_transpose_mul_into, symmetric_mul_into, norm,
     },
     presolve::{self, Presolved},
     ruiz::EquilibratedProblem,
@@ -296,7 +296,7 @@ impl CertificateWorkspace {
         if ray.bty < -settings.tol_infeas_abs {
             matrix_transpose_mul_into(problem.a(), &ray.y, &mut self.products.aty);
             let aty = &self.products.aty;
-            let pinfeas = two_norm(aty) / ray.bty.abs().max(two_norm(&ray.y)).max(RECOVERY_EPS);
+            let pinfeas = norm(aty) / ray.bty.abs().max(norm(&ray.y)).max(RECOVERY_EPS);
             if pinfeas < settings.tol_infeas_rel {
                 return Some(Certificate::Primal(std::mem::take(&mut self.ray)));
             }
@@ -311,16 +311,11 @@ impl CertificateWorkspace {
             }
             let ax = &mut self.products.ax;
             let px = &self.products.px;
-            let norm_x = two_norm(&ray.x);
+            let norm_x = norm(&ray.x);
             crate::linear_algebra::add_assign(ax, &ray.s);
-            let violation = two_norm(ax);
-            let dinfeas = (violation
-                / ray
-                    .ctx
-                    .abs()
-                    .max(norm_x + two_norm(&ray.s))
-                    .max(RECOVERY_EPS))
-            .max(two_norm(px) / ray.ctx.abs().max(norm_x).max(RECOVERY_EPS));
+            let violation = norm(ax);
+            let dinfeas = (violation / ray.ctx.abs().max(norm_x + norm(&ray.s)).max(RECOVERY_EPS))
+                .max(norm(px) / ray.ctx.abs().max(norm_x).max(RECOVERY_EPS));
             if dinfeas < settings.tol_infeas_rel {
                 return Some(Certificate::Dual(std::mem::take(&mut self.ray)));
             }
@@ -344,7 +339,7 @@ pub(crate) struct Recovery<'a> {
 struct PresolveRecovery<'a> {
     problem: &'a Problem,
     presolved: &'a Presolved,
-    geometry: &'a ConeGeometry,
+    geometry: &'a CompositeCone,
     workspace: presolve::RecoveryWorkspace,
     slack: Vec<f64>,
 }
@@ -353,8 +348,8 @@ impl<'a> Recovery<'a> {
     pub(crate) fn new(
         problem: &'a Problem,
         equilibrated: &'a EquilibratedProblem<'a>,
-        geometry: &ConeGeometry,
-        original: Option<(&'a Problem, &'a Presolved, &'a ConeGeometry)>,
+        geometry: &CompositeCone,
+        original: Option<(&'a Problem, &'a Presolved, &'a CompositeCone)>,
     ) -> Self {
         Self {
             problem,
@@ -439,10 +434,6 @@ impl<'a> Recovery<'a> {
 
 fn infinity_norm(vector: &[f64]) -> f64 {
     faer::ColRef::from_slice(vector).norm_max()
-}
-
-fn two_norm(vector: &[f64]) -> f64 {
-    faer::ColRef::from_slice(vector).norm_l2()
 }
 
 #[cfg(test)]
@@ -546,7 +537,7 @@ mod tests {
             panic!("expected singleton substitution");
         };
         assert_eq!(presolved.problem().variable_count(), 2);
-        let geometry = ConeGeometry::new(presolved.problem()).unwrap();
+        let geometry = CompositeCone::new(presolved.problem()).unwrap();
         let WarmStart { x, y, s } = presolved.reduce_warm_start(
             &geometry,
             &WarmStart {
@@ -559,13 +550,18 @@ mod tests {
             ruiz_iters: 0,
             ..Settings::default()
         };
-        let equilibrated = EquilibratedProblem::new(presolved.problem(), &settings).unwrap();
+        let equilibrated = EquilibratedProblem::new(
+            presolved.problem(),
+            &crate::cone::CompositeCone::new(presolved.problem()).unwrap(),
+            &settings,
+        )
+        .unwrap();
         let state = State::new(x, s, y, 1.0).unwrap();
         let sy = dot(state.s(), state.y());
         let mut reduced = Recovery::new(presolved.problem(), &equilibrated, &geometry, None);
         assert!(reduced.update(&state, sy).is_solved(&settings));
 
-        let original_geometry = ConeGeometry::new(&problem).unwrap();
+        let original_geometry = CompositeCone::new(&problem).unwrap();
         let mut recovery = Recovery::new(
             presolved.problem(),
             &equilibrated,
@@ -646,7 +642,12 @@ mod tests {
                 ruiz_iters,
                 ..Settings::default()
             };
-            let equilibrated = EquilibratedProblem::new(&problem, &settings).unwrap();
+            let equilibrated = EquilibratedProblem::new(
+                &problem,
+                &crate::cone::CompositeCone::new(&problem).unwrap(),
+                &settings,
+            )
+            .unwrap();
             let mut workspace = CertificateWorkspace::default();
             for residual in [[-1.0, -2.0], [-3.0, -1.0]] {
                 assert!(
@@ -690,6 +691,7 @@ mod tests {
         let problem = lp(vec![-1.0], 1, vec![0.0], vec![-1.0]);
         let equilibrated = EquilibratedProblem::new(
             &problem,
+            &crate::cone::CompositeCone::new(&problem).unwrap(),
             &crate::Settings {
                 ruiz_iters: 0,
                 ..crate::Settings::default()
@@ -739,6 +741,7 @@ mod tests {
         .unwrap();
         let equilibrated = EquilibratedProblem::new(
             &problem,
+            &crate::cone::CompositeCone::new(&problem).unwrap(),
             &crate::Settings {
                 ruiz_iters: 0,
                 ..crate::Settings::default()
@@ -747,7 +750,7 @@ mod tests {
         .unwrap();
         let state = State::new(vec![0.25], vec![0.5], vec![1.0], 1.0).unwrap();
 
-        let geometry = ConeGeometry::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
         let mut recovery = Recovery::new(&problem, &equilibrated, &geometry, None);
         let recovered = recovery.update(&state, dot(state.s(), state.y()));
 
