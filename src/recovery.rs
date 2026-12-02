@@ -6,7 +6,7 @@ use crate::{
     cone::CompositeCone,
     linear_algebra::{
         dot, matrix_mul_into, matrix_products_into, matrix_transpose_mul,
-        matrix_transpose_mul_into, symmetric_mul_into, norm,
+        matrix_transpose_mul_into, norm, symmetric_mul_into,
     },
     presolve::{self, Presolved},
     ruiz::EquilibratedProblem,

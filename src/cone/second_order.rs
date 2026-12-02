@@ -7,9 +7,7 @@
 //! `J = diag(1, -I)`. In the Jordan algebra with identity `e = (1, 0)`,
 //! `x o y = (x'y, x_0 y_1 + y_0 x_1)` and `x^{-1} = J x / (x' J x)`.
 
-use super::{
-    BlockScaling, CompositeConeError, ConeKernel, ConeSide, ScalingShape, StepFractions,
-};
+use super::{BlockScaling, CompositeConeError, ConeKernel, ConeSide, ScalingShape, StepFractions};
 use crate::linear_algebra::{dot, norm};
 
 /// Blocks of at most this dimension store `H` densely in the KKT matrix, as
