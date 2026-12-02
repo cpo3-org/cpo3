@@ -7,7 +7,9 @@
 //! `J = diag(1, -I)`. In the Jordan algebra with identity `e = (1, 0)`,
 //! `x o y = (x'y, x_0 y_1 + y_0 x_1)` and `x^{-1} = J x / (x' J x)`.
 
-use super::{BlockScaling, CompositeConeError, ConeKernel, ConeSide, ScalingShape};
+use super::{
+    BlockScaling, CompositeConeError, ConeKernel, ConeSide, ScalingShape, StepFractions,
+};
 use crate::linear_algebra::{dot, norm};
 
 /// Blocks of at most this dimension store `H` densely in the KKT matrix, as
@@ -182,13 +184,13 @@ fn step_length(x: &[f64], dx: &[f64]) -> f64 {
     let a = residual(dx);
     let b = 2.0 * (x[0] * dx[0] - dot(&x[1..], &dx[1..]));
     let c = residual(x).max(0.0);
-    if a == 0.0 {  
-        return if b < 0.0 {  
-            alpha_max.min(-c / b)  
-        } else {  
-            alpha_max  
-        };  
-    }  
+    if a == 0.0 {
+        return if b < 0.0 {
+            alpha_max.min(-c / b)
+        } else {
+            alpha_max
+        };
+    }
     let d = b * b - 4.0 * a * c;
     if (a > 0.0 && b > 0.0) || d < 0.0 || a == 0.0 {
         return alpha_max;
@@ -218,12 +220,12 @@ impl ConeKernel for SecondOrderCone {
         }
     }
 
-    fn max_step_fraction(&self) -> f64 {
-        // Stepping closer to the boundary shrinks
-        // one eigenvalue of s or y, and the cone's whole NT scaling, by the
-        // same factor: the next scaling is badly centred and later steps
-        // stay short (67 iterations against 14 on a medium random SOCP).
-        0.99
+    fn step_fraction(&self, fractions: StepFractions) -> f64 {
+        // Stepping closer to the boundary shrinks one eigenvalue of s or y,
+        // and the cone's whole NT scaling, by the same factor: the next
+        // scaling is badly centred and later steps stay short (67 iterations
+        // against 14 on a medium random SOCP at 0.999 instead of 0.99).
+        fractions.second_order
     }
 
     fn rectify_row_scaling(&self, scales: &mut [f64]) {

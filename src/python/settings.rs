@@ -50,6 +50,7 @@ pub(super) fn from_python(values: &Bound<'_, PyAny>) -> PyResult<Settings> {
         eq_refine_iters: values.getattr("eq_refine_iters")?.extract()?,
 
         step_fraction: values.getattr("step_fraction")?.extract()?,
+        soc_step_fraction: values.getattr("soc_step_fraction")?.extract()?,
     };
     Ok(settings)
 }

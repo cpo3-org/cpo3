@@ -16,7 +16,7 @@ use super::{
 
 use crate::{
     Problem,
-    cone::{CompositeCone, CompositeConeError, ConeScaling, INTERIOR_FLOOR},
+    cone::{CompositeCone, CompositeConeError, ConeScaling, INTERIOR_FLOOR, StepFractions},
     linear_solvers::KktSettings,
     settings::Settings,
 };
@@ -128,14 +128,19 @@ fn step_attempt(
     let sigma = first.sigma;
     let alpha_affine = first.alpha_affine;
     let second = corrector(state, scaling, mu, first, &mut resolvent)?;
-    // Per block, the same as `step_fraction` times the overall boundary step
-    // when no block caps its fraction.
+    // Per block: `soc_step_fraction` for second-order cones, `step_fraction`
+    // for the rest. With equal fractions, the same as that fraction times the
+    // overall boundary step.
+    let fractions = StepFractions {
+        default: settings.step_fraction,
+        second_order: settings.soc_step_fraction,
+    };
     let alpha = geometry.damped_step_toward(
         state.s(),
         &second.s_centered,
         state.y(),
         second.centered.y(),
-        settings.step_fraction,
+        fractions,
     )?;
     let mut centered = second.centered;
     let mut slack = second.s_centered;

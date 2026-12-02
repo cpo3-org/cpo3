@@ -85,9 +85,13 @@ pub struct Settings {
 
     // Outer iterations.
     /// Fraction of the cone-boundary step to take, strictly between zero and one.
-    /// The default is 0.999, leaving a relative margin of 1e-3. Second-order
-    /// cones take at most 0.99 of their own boundary step.
+    /// The default is 0.999, leaving a relative margin of 1e-3. Applies to
+    /// every block except second-order cones, which use `soc_step_fraction`.
     pub step_fraction: f64,
+    /// Fraction of each second-order cone's own boundary step to take,
+    /// strictly between zero and one. The default is 0.99: stepping closer
+    /// leaves the next NT scaling badly centred.
+    pub soc_step_fraction: f64,
 }
 
 impl Default for Settings {
@@ -121,7 +125,8 @@ impl Default for Settings {
             eq_lsmr_iters: None,
             eq_refine_iters: 10,
 
-            step_fraction: 0.999,
+            step_fraction: 0.99,
+            soc_step_fraction: 0.99,
         }
     }
 }
@@ -150,6 +155,14 @@ impl Settings {
         {
             return Err(SolveError::InvalidSetting(
                 "step_fraction must be finite and strictly between zero and one",
+            ));
+        }
+        if !self.soc_step_fraction.is_finite()
+            || self.soc_step_fraction <= 0.0
+            || self.soc_step_fraction >= 1.0
+        {
+            return Err(SolveError::InvalidSetting(
+                "soc_step_fraction must be finite and strictly between zero and one",
             ));
         }
 

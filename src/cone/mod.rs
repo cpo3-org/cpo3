@@ -17,7 +17,7 @@ use ::presolve as native;
 
 pub(crate) use composite::{CompositeCone, CompositeConeError};
 use kernel::{BlockScaling, ConeKernel};
-pub(crate) use kernel::{ConeSide, ScalingShape};
+pub(crate) use kernel::{ConeSide, ScalingShape, StepFractions};
 use nonnegative::NonnegativeCone;
 pub(crate) use scaling::ConeScaling;
 use second_order::SecondOrderCone;

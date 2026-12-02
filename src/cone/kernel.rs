@@ -4,6 +4,15 @@
 
 use super::CompositeConeError;
 
+/// Fractions of the step to each block's boundary that an iteration takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StepFractions {
+    /// For blocks without their own fraction, such as the nonnegative cone.
+    pub(crate) default: f64,
+    /// For second-order cone blocks.
+    pub(crate) second_order: f64,
+}
+
 /// Which member of the primal–dual pair a vector belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConeSide {
@@ -166,10 +175,10 @@ pub(super) trait ConeKernel: std::fmt::Debug {
         out: &mut [f64],
     );
 
-    /// The largest fraction of the step to this block's boundary that an
-    /// iteration takes, whatever the configured step fraction.
-    fn max_step_fraction(&self) -> f64 {
-        1.0
+    /// The fraction of the step to this block's boundary that an iteration
+    /// takes, chosen from the configured `fractions`.
+    fn step_fraction(&self, fractions: StepFractions) -> f64 {
+        fractions.default
     }
 
     /// The largest step in `[0, 1]` from the interior point `v` along `dv`
