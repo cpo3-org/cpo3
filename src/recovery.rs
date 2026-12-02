@@ -154,12 +154,18 @@ impl Measures {
     }
 }
 
-/// Unscaled solve coordinates, with stopping measures evaluated on original data.
+/// Unscaled point and its metrics. `Recovery::into_point` supplies original coordinates.
 #[derive(Debug)]
 pub(crate) struct RecoveredSolution {
     pub(crate) x: Vec<f64>,
     pub(crate) y: Vec<f64>,
     pub(crate) s: Vec<f64>,
+    pub(crate) metrics: ConvergenceMetrics,
+}
+
+/// Original-problem stopping measures and the homogeneous ratio for one iterate.
+#[derive(Debug)]
+pub(crate) struct ConvergenceMetrics {
     pub(crate) ktratio: f64,
     pub(crate) measures: Measures,
 }
@@ -170,11 +176,15 @@ impl RecoveredSolution {
             x: Vec::new(),
             y: Vec::new(),
             s: Vec::new(),
-            ktratio: 0.0,
-            measures: Measures::nan(),
+            metrics: ConvergenceMetrics {
+                ktratio: 0.0,
+                measures: Measures::nan(),
+            },
         }
     }
+}
 
+impl ConvergenceMetrics {
     fn stopping_score(&self, settings: &Settings) -> f64 {
         self.measures.score(
             settings.tol_feas,
@@ -187,8 +197,21 @@ impl RecoveredSolution {
         self.stopping_score(settings) < 1.0
     }
 
+    pub(crate) fn termination_after_step(
+        &self,
+        problem: &Problem,
+        equilibrated: &EquilibratedProblem<'_>,
+        state: &State,
+        settings: &Settings,
+    ) -> Option<Termination> {
+        let certificate = (self.ktratio > settings.certificate_ktratio)
+            .then(|| Ray::new(problem, equilibrated, state.x(), state.y(), state.s()))
+            .and_then(|ray| ray.into_certificate(problem, settings, self.ktratio));
+        self.termination(settings, certificate)
+    }
+
     /// Preserve certificate-first precedence if approximate tests overlap.
-    pub(crate) fn termination(
+    fn termination(
         &self,
         settings: &Settings,
         certificate: Option<Certificate>,
@@ -368,7 +391,7 @@ impl<'a> Recovery<'a> {
         }
     }
 
-    pub(crate) fn update(&mut self, state: &State, sy: f64) -> &RecoveredSolution {
+    pub(crate) fn update(&mut self, state: &State, sy: f64) -> &ConvergenceMetrics {
         self.update_coordinates(state.x(), state.y(), state.s(), state.tau(), sy)
     }
 
@@ -380,10 +403,10 @@ impl<'a> Recovery<'a> {
         s: &[f64],
         tau: f64,
         sy: f64,
-    ) -> &RecoveredSolution {
+    ) -> &ConvergenceMetrics {
         let point = &mut self.point;
         // Keep the original denominator evaluation order.
-        point.ktratio = if self.nu == 0 {
+        let ktratio = if self.nu == 0 {
             0.0
         } else {
             sy / (self.nu as f64 * tau * tau)
@@ -423,11 +446,23 @@ impl<'a> Recovery<'a> {
                 )
             }
         };
-        point.measures = Measures::from_products(problem, x, y, s, &self.products, self.norms);
-        point
+        point.metrics = ConvergenceMetrics {
+            measures: Measures::from_products(problem, x, y, s, &self.products, self.norms),
+            ktratio,
+        };
+        &point.metrics
     }
 
-    pub(crate) fn into_point(self) -> RecoveredSolution {
+    pub(crate) fn presolve_mapping(&self) -> Option<(&Problem, &Presolved)> {
+        self.presolve.as_ref().map(|p| (p.problem, p.presolved))
+    }
+
+    /// Return the original-coordinate point used to compute the latest metrics.
+    pub(crate) fn into_point(mut self) -> RecoveredSolution {
+        if let Some(presolve) = self.presolve {
+            (self.point.x, self.point.y) = presolve.workspace.into_recovered_xy();
+            self.point.s = presolve.slack;
+        }
         self.point
     }
 }
@@ -569,19 +604,21 @@ mod tests {
             Some((&problem, &presolved, &original_geometry)),
         );
         for _ in 0..2 {
-            let point = recovery.update(&state, sy);
-            assert!(!point.is_solved(&settings));
-            assert!(point.measures.dres / point.measures.dual_scale > 1e-6);
+            let metrics = recovery.update(&state, sy);
+            assert!(!metrics.is_solved(&settings));
+            assert!(metrics.measures.dres / metrics.measures.dual_scale > 1e-6);
         }
+        let point = recovery.into_point();
+        let (x, y) = presolved.expand_point(state.x(), state.y());
+        let ax = matrix_mul(problem.a(), &x);
+        let s = presolved.expand_s_from_ax(&problem, &original_geometry, state.s(), &ax);
+        assert_eq!((point.x, point.y, point.s), (x, y, s));
     }
 
     #[test]
     fn cpo3_stopping_uses_gap_or_relative_gap_and_strict_feasibility() {
         let settings = Settings::default();
-        let mut point = RecoveredSolution {
-            x: vec![],
-            y: vec![],
-            s: vec![],
+        let mut metrics = ConvergenceMetrics {
             ktratio: 0.0,
             measures: Measures {
                 pobj: 1.0,
@@ -595,18 +632,18 @@ mod tests {
                 objective_scale: 1.0,
             },
         };
-        assert!(point.is_solved(&settings)); // No separate complementarity test.
-        point.measures.gap = 2e-8;
-        point.measures.comp = 0.0;
-        assert!(!point.is_solved(&settings));
-        point.measures.objective_scale = 4.0;
-        assert!(point.is_solved(&settings)); // Relative gap alone passes.
-        point.measures.pres = settings.tol_feas;
-        assert!(!point.is_solved(&settings)); // Strict inequality.
-        point.measures.primal_scale = 2.0;
-        assert!(point.is_solved(&settings));
-        point.ktratio = f64::INFINITY;
-        assert!(point.is_solved(&settings)); // No solved-status homogeneous gate.
+        assert!(metrics.is_solved(&settings)); // No separate complementarity test.
+        metrics.measures.gap = 2e-8;
+        metrics.measures.comp = 0.0;
+        assert!(!metrics.is_solved(&settings));
+        metrics.measures.objective_scale = 4.0;
+        assert!(metrics.is_solved(&settings)); // Relative gap alone passes.
+        metrics.measures.pres = settings.tol_feas;
+        assert!(!metrics.is_solved(&settings)); // Strict inequality.
+        metrics.measures.primal_scale = 2.0;
+        assert!(metrics.is_solved(&settings));
+        metrics.ktratio = f64::INFINITY;
+        assert!(metrics.is_solved(&settings)); // No solved-status homogeneous gate.
         let ray = Ray {
             x: vec![],
             y: vec![],
@@ -615,16 +652,16 @@ mod tests {
             ctx: 0.0,
         };
         assert!(matches!(
-            point.termination(&settings, Some(Certificate::Primal(ray))),
+            metrics.termination(&settings, Some(Certificate::Primal(ray))),
             Some(Termination::Certificate(Certificate::Primal(_)))
         ));
         assert!(matches!(
-            point.termination(&settings, None),
+            metrics.termination(&settings, None),
             Some(Termination::Point(SolverStatus::Solved))
         ));
-        point.ktratio = 0.0;
-        point.measures.dres = f64::NAN;
-        assert!(!point.is_solved(&settings));
+        metrics.ktratio = 0.0;
+        metrics.measures.dres = f64::NAN;
+        assert!(!metrics.is_solved(&settings));
     }
 
     #[test]
@@ -752,10 +789,9 @@ mod tests {
 
         let geometry = CompositeCone::new(&problem).unwrap();
         let mut recovery = Recovery::new(&problem, &equilibrated, &geometry, None);
-        let recovered = recovery.update(&state, dot(state.s(), state.y()));
-
-        assert_eq!(recovered.s, [0.5]);
+        let metrics = recovery.update(&state, dot(state.s(), state.y()));
         // The equality-derived slack would be b - A x = 0.75.
-        assert_eq!(recovered.measures.pres, 0.25);
+        assert_eq!(metrics.measures.pres, 0.25);
+        assert_eq!(recovery.into_point().s, [0.5]);
     }
 }

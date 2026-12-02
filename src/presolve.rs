@@ -28,6 +28,12 @@ pub(crate) struct RecoveryWorkspace {
     y: Vec<f64>,
 }
 
+impl RecoveryWorkspace {
+    pub(crate) fn into_recovered_xy(self) -> (Vec<f64>, Vec<f64>) {
+        (self.work.into_recovered_x(), self.y)
+    }
+}
+
 impl From<&Problem> for native::Problem {
     fn from(p: &Problem) -> Self {
         let (rows, cones) = domains(p.b(), p.cones());

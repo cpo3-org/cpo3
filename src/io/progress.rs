@@ -5,7 +5,7 @@ use tabled::{
     tables::CompactTable,
 };
 
-use crate::{Problem, Settings, SolverStatus};
+use crate::{Problem, Settings, Solution, SolverStatus};
 
 const TABLE_LABELS: [&str; 12] = [
     "iter",
@@ -44,6 +44,7 @@ pub(crate) struct ProgressReporter {
     unicode: bool,
     details: bool,
     last_iteration: Option<usize>,
+    pending: Option<IterationRecord>,
 }
 
 impl ProgressReporter {
@@ -53,6 +54,7 @@ impl ProgressReporter {
             unicode: enabled && std::io::stderr().is_terminal() && locale_supports_unicode(),
             details: enabled && env::var("CPO3_PROGRESS_DETAILS").is_ok_and(|value| value == "1"),
             last_iteration: None,
+            pending: None,
         }
     }
 
@@ -119,17 +121,35 @@ impl ProgressReporter {
         }
     }
 
-    pub(crate) fn wants_iteration(&self, iteration: usize) -> bool {
-        self.enabled && (iteration <= 10 || iteration.is_multiple_of(25))
+    pub(crate) fn report_presolve_result(
+        mut self,
+        problem: &Problem,
+        settings: &Settings,
+        solution: &Solution,
+    ) {
+        let info = solution.info();
+        self.header(
+            problem,
+            settings,
+            Some((info.presolve_rows_removed, info.presolve_columns_removed)),
+        );
+        self.finish(solution);
     }
 
-    pub(crate) fn iteration(&mut self, record: IterationRecord, force: bool) {
-        if !self.enabled
-            || self.last_iteration == Some(record.iteration)
-            || (!force && !self.wants_iteration(record.iteration))
-        {
+    pub(crate) fn iteration(&mut self, record: IterationRecord) {
+        if !self.enabled || self.last_iteration == Some(record.iteration) {
             return;
         }
+        self.pending = Some(record);
+        if record.iteration <= 10 || record.iteration.is_multiple_of(25) {
+            self.print_pending();
+        }
+    }
+
+    fn print_pending(&mut self) {
+        let Some(record) = self.pending.take() else {
+            return;
+        };
         if self.last_iteration.is_none() {
             eprintln!("\n{}", self.table_row(self.labels(), true));
         }
@@ -137,32 +157,31 @@ impl ProgressReporter {
         self.last_iteration = Some(record.iteration);
     }
 
-    pub(crate) fn finish(
-        &self,
-        status: SolverStatus,
-        iteration: usize,
-        elapsed: Duration,
-        objective: f64,
-    ) {
+    pub(crate) fn finish(&mut self, solution: &Solution) {
         if !self.enabled {
             return;
         }
+        self.print_pending();
+        let status = solution.status();
+        let info = solution.info();
         eprint!(
-            "\n{} {} {iteration} iterations {} {:.2} s",
+            "\n{} {} {} iterations {} {:.2} s",
             status_title(status),
             self.separator(),
+            info.iters,
             self.separator(),
-            elapsed.as_secs_f64(),
+            info.solve_time.as_secs_f64(),
         );
         // Presolve can finish before there is an iteration row with an objective.
         if self.last_iteration.is_none() && status == SolverStatus::Solved {
-            eprint!(" {} objective {objective:.6e}", self.separator());
+            eprint!(" {} objective {:.6e}", self.separator(), info.pobj);
         }
         eprintln!();
     }
 
-    pub(crate) fn failure(&self, iteration: usize, message: &str) {
+    pub(crate) fn failure(&mut self, iteration: usize, message: &str) {
         if self.enabled {
+            self.print_pending();
             eprintln!("\nNumerical error at iteration {iteration}: {message}");
         }
     }
