@@ -30,20 +30,18 @@ subject to    Ax + s = b,  s ∈ K
 where `P` is symmetric positive semidefinite and `K` is a product of the
 following cone blocks:
 
-| Cone | Description |
-| --- | --- |
-| Zero | `{ s ∈ ℝⁿ : s = 0 }` |
-| Nonnegative | `{ s ∈ ℝⁿ : sᵢ ≥ 0 for all i }` |
+| Cone         | Description                        |
+|--------------|------------------------------------|
+| Zero         | `{ s ∈ ℝⁿ : s = 0 }`               |
+| Nonnegative  | `{ s ∈ ℝⁿ : sᵢ ≥ 0 for all i }`    |
 | Second-order | `{ (t, z) ∈ ℝ × ℝⁿ⁻¹ : ‖z‖₂ ≤ t }` |
 
 Zero-cone rows represent equalities `Ax = b`, and nonnegative-cone rows
-represent inequalities `Ax ≤ b`. Variable bounds can be written as additional
-constraint rows.
+represent inequalities `Ax ≤ b`.
 
-The solver uses an infeasible-start, primal–dual interior-point method with
-predictor–corrector steps based on a novel strongly monotone central path equation.
-It handles quadratic objectives directly and uses a homogeneous embedding to
-detect primal and dual infeasibility.
+cpo3 computes predictor–corrector steps from a strongly monotone central path
+equation. It handles quadratic objectives directly and detects primal and dual
+infeasibility through a homogeneous embedding.
 
 In the paper's [benchmark results](https://arxiv.org/pdf/2611.18403#page=41),
 cpo3 returned verified solutions for **640 of 675 problems**, the highest count
