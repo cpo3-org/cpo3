@@ -12,6 +12,19 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      - name: Check for Claude coauthors
+        if: github.event_name == 'pull_request'
+        run: |
+          # The PR merge commit's parents are the base and the proposed head.
+          match=$(git log HEAD^1..HEAD^2 -1 --format=%h -i -E \
+            --grep='^Co-authored-by:[[:blank:]]*Claude([[:blank:]]*<|\[bot\]|[ -](Code|Opus|Sonnet|Haiku)([[:blank:]<-]|$))' \
+            --grep='^Co-authored-by:.*<(noreply@anthropic\.com|([0-9]+\+)?claude\[bot\]@users\.noreply\.github\.com)>')
+          if [[ -n "$match" ]]; then
+            echo "::error::Remove the Claude coauthor from commit $match."
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
