@@ -7,19 +7,28 @@
 
 # cpo3
 
-cpo3 is a sparse interior-point solver for convex linear and quadratic programs,
-written in Rust with a Python interface. It solves
+cpo3 is a sparse interior-point solver for convex linear, quadratic, and
+second-order cone programs, written in Rust with a Python interface. It solves
 
 ```text
 minimize over x, s    ½ xᵀ P x + cᵀ x
 subject to           Ax + s = b,  s ∈ K
 ```
 
-where `P` is symmetric positive semidefinite. The supported cone blocks are
-zero cones for equalities and nonnegative cones for inequalities. Thus,
-nonnegative-cone rows represent `Ax ≤ b`; variable bounds can be written as
-additional constraint rows.
+where `P` is symmetric positive semidefinite and `K` is a product of the
+following cone blocks:
 
+| Cone | Description |
+| --- | --- |
+| Zero | `{ s ∈ ℝⁿ : s = 0 }` |
+| Nonnegative | `{ s ∈ ℝⁿ : sᵢ ≥ 0 for all i }` |
+| Second-order | `{ (t, z) ∈ ℝ × ℝⁿ⁻¹ : ‖z‖₂ ≤ t }` |
+
+Zero-cone rows represent equalities `Ax = b`, and nonnegative-cone rows
+represent inequalities `Ax ≤ b`. Variable bounds can be written as additional
+constraint rows.
+
+Features include:
 - **Solutions and certificates:** recover primal and dual solutions or
   certificates of primal or dual infeasibility.
 - **Warm starts:** supply a previous solution when solving related problems.
@@ -101,7 +110,8 @@ if solution.status == cpo3.SolverStatus.SOLVED:
 
 Use SciPy sparse matrices for `P` and `A`, and set `P=None` for an LP.
 Cone blocks correspond to consecutive rows of `A` and `b`; their dimensions must
-sum to the number of constraints. Use `cpo3.ZeroCone(dim)` for equality rows.
+sum to the number of constraints. Use `cpo3.ZeroCone(dim)` for equality rows
+and `cpo3.SecondOrderCone(dim)` for a second-order cone block.
 
 Pass options through `Settings`:
 

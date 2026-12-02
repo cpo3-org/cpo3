@@ -9,6 +9,11 @@ pub(crate) use kkt::{
     assemble_unshifted_kkt,
 };
 
+/// Euclidean (L2) norm of `x`.
+pub(crate) fn norm(x: &[f64]) -> f64 {
+    faer::ColRef::from_slice(x).norm_l2()
+}
+
 use faer::sparse::linalg::matmul::sparse_dense_matmul;
 use faer::{Accum, ColMut, ColRef, Conj, Par, RowRef};
 

@@ -8,7 +8,7 @@
 //! `x o y = (x'y, x_0 y_1 + y_0 x_1)` and `x^{-1} = J x / (x' J x)`.
 
 use super::{BlockScaling, CompositeConeError, ConeKernel, ConeSide, ScalingShape};
-use crate::{linear_algebra::dot, math_utils::norm};
+use crate::linear_algebra::{dot, norm};
 
 /// Blocks of at most this dimension store `H` densely in the KKT matrix, as
 /// in Clarabel; larger ones use a rank-2 sparse expansion.
@@ -178,10 +178,17 @@ fn step_length(x: &[f64], dx: &[f64]) -> f64 {
     if x[0] >= 0.0 && dx[0] < 0.0 {
         alpha_max = alpha_max.min(-x[0] / dx[0]);
     }
-    // Smallest positive root of ||x_1 + a dx_1||^2 = (x_0 + a dx_0)^2.
+    // Smallest positive root of ||x_1 + alpha dx_1||^2 = (x_0 + alpha dx_0)^2.
     let a = residual(dx);
     let b = 2.0 * (x[0] * dx[0] - dot(&x[1..], &dx[1..]));
     let c = residual(x).max(0.0);
+    if a == 0.0 {  
+        return if b < 0.0 {  
+            alpha_max.min(-c / b)  
+        } else {  
+            alpha_max  
+        };  
+    }  
     let d = b * b - 4.0 * a * c;
     if (a > 0.0 && b > 0.0) || d < 0.0 || a == 0.0 {
         return alpha_max;
