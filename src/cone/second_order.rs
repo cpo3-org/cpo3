@@ -13,7 +13,6 @@ use crate::linear_algebra::{dot, norm};
 /// Blocks of at most this dimension store `H` densely in the KKT matrix, as
 /// in Clarabel; larger ones use a rank-2 sparse expansion.
 const DENSE_MAX_DIM: usize = 4;
-const ROOT_2: f64 = std::f64::consts::SQRT_2;
 
 /// A second-order cone block of dimension at least 2.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,8 +41,7 @@ impl SecondOrderCone {
     ) {
         let eta2 = eta * eta;
         if self.is_dense() {
-            // diag(eta^2 (2 w w' - J)); 2 w_0^2 - 1 is factored to avoid cancellation.
-            diagonal[0] = eta2 * ((ROOT_2 * w[0] - 1.0) * (ROOT_2 * w[0] + 1.0));
+            diagonal[0] = eta2 * (2.0 * w[0]).mul_add(w[0], -1.0);
             for (d, &w) in diagonal[1..].iter_mut().zip(&w[1..]) {
                 *d = eta2 * (2.0 * w * w + 1.0);
             }
@@ -672,6 +670,7 @@ mod tests {
             let mut diagonal = vec![0.0; n];
             let mut data = vec![0.0; cone.scaling_len()];
             cone.identity_scaling(&mut diagonal, &mut data);
+            assert_eq!(diagonal[0], 1.0);
             let block = BlockScaling {
                 diagonal: &diagonal,
                 data: &data,
