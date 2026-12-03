@@ -331,6 +331,7 @@ mod tests {
     use super::*;
     use crate::{Cone, LinearSolver, Problem};
     use approx::assert_relative_eq;
+    use std::f64::consts::SQRT_2;
 
     /// `||(x, y, tau)||`, the embedding sphere radius of a state.
     fn sphere_radius(state: &State) -> f64 {
@@ -415,7 +416,7 @@ mod tests {
             );
             assert_relative_eq!(
                 sphere_radius(&state),
-                2.0_f64.sqrt(),
+                SQRT_2,
                 epsilon = 1e-12,
                 max_relative = 1e-12
             );
