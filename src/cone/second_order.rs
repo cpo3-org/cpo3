@@ -43,7 +43,7 @@ impl SecondOrderCone {
         if self.is_dense() {
             diagonal[0] = eta2 * (2.0 * w[0]).mul_add(w[0], -1.0);
             for (d, &w) in diagonal[1..].iter_mut().zip(&w[1..]) {
-                *d = eta2 * (2.0 * w * w + 1.0);
+                *d = eta2 * (2.0 * w).mul_add(w, 1.0);
             }
         } else {
             // D = eta^2 I in H = eta^2 (I + u u' - v v').
