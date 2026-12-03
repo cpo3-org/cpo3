@@ -6,11 +6,6 @@
 //! with `w' J w = 1`, so that `H = W^2 = eta^2 (2 w w' - J)` for
 //! `J = diag(1, -I)`. In the Jordan algebra with identity `e = (1, 0)`,
 //! `x o y = (x'y, x_0 y_1 + y_0 x_1)` and `x^{-1} = J x / (x' J x)`.
-//!
-//! In §III-C.2 of the [ECOS paper], our `s` and `y` are the paper's s and z.
-//! We store the normalized scaling point w̄ in `w`.
-//!
-//! [ECOS paper]: https://web.stanford.edu/~boyd/papers/pdf/ecos_ecc.pdf
 
 use super::{BlockScaling, CompositeConeError, ConeKernel, ConeSide, ScalingShape, StepFractions};
 use crate::linear_algebra::{dot, norm};
@@ -279,6 +274,10 @@ impl ConeKernel for SecondOrderCone {
         1 + 2 * self.dim
     }
 
+    /// In §III-C.2 of the [ECOS paper], our `s` and `y` are the paper's s and z.
+    /// We store the normalized scaling point w̄ in `w`.
+    ///
+    /// [ECOS paper]: https://web.stanford.edu/~boyd/papers/pdf/ecos_ecc.pdf
     fn update_scaling(&self, s: &[f64], y: &[f64], diagonal: &mut [f64], data: &mut [f64]) {
         let y_scale = residual(y).sqrt(); // √(y₀² − y₁ᵀy₁)
         let s_scale = residual(s).sqrt(); // √(s₀² − s₁ᵀs₁)
