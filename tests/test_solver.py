@@ -125,19 +125,19 @@ def equality_qp() -> Case:
     )
 
 
-@pytest.fixture(params=list(cpo3.LinearSolver), ids=lambda solver: solver.value)
-def linear_solver(request: pytest.FixtureRequest) -> cpo3.LinearSolver:
-    solver = request.param
-    if not solver.is_available():
-        required = [cpo3.LinearSolver.FAER, cpo3.LinearSolver.CHOLMOD]
-        if sys.platform == "darwin":
-            required.append(cpo3.LinearSolver.ACCELERATE)
-        elif sys.platform in ("linux", "win32"):
-            required.append(cpo3.LinearSolver.PARDISO)
-        if os.environ.get("CI") == "true" and solver in required:
-            pytest.fail(f"{solver.value} is required in CI but is not available")
-        pytest.skip(f"{solver.value} is not available")
-    return solver
+def linear_solvers() -> list[cpo3.LinearSolver]:
+    return [solver for solver in cpo3.LinearSolver if solver.is_available()]
+
+
+@pytest.mark.skipif(os.environ.get("CI") != "true", reason="checks the CI build")
+def test_linear_solvers_in_ci() -> None:
+    platform_solver = {
+        "darwin": cpo3.LinearSolver.ACCELERATE,
+        "linux": cpo3.LinearSolver.PARDISO,
+        "win32": cpo3.LinearSolver.PARDISO,
+    }[sys.platform]
+    expected = {cpo3.LinearSolver.FAER, cpo3.LinearSolver.CHOLMOD, platform_solver}
+    assert set(linear_solvers()) == expected
 
 
 def assert_solution(case: Case, solution: cpo3.Solution) -> None:
@@ -172,6 +172,7 @@ def assert_solution(case: Case, solution: cpo3.Solution) -> None:
         ("coupled_qp", True),
     ],
 )
+@pytest.mark.parametrize("linear_solver", linear_solvers())
 def test_numerical_solve(
     request: pytest.FixtureRequest,
     name: str,
@@ -198,6 +199,7 @@ def test_numerical_solve(
 
 @pytest.mark.parametrize("presolve", [False, True])
 @pytest.mark.parametrize("eliminate_bounds", [False, True])
+@pytest.mark.parametrize("linear_solver", linear_solvers())
 def test_bound_elimination(
     coupled_qp: Case,
     linear_solver: cpo3.LinearSolver,
@@ -291,6 +293,7 @@ def test_initial_optimality_takes_precedence_over_timeout() -> None:
     np.testing.assert_array_equal(s.x, [0.0])
 
 
+@pytest.mark.parametrize("linear_solver", linear_solvers())
 def test_warm_start_screening_and_forcing(linear_solver: cpo3.LinearSolver) -> None:
     p = cpo3.Problem(
         P=None,
@@ -338,7 +341,8 @@ def test_warm_start_screening_and_forcing(linear_solver: cpo3.LinearSolver) -> N
 
 
 @pytest.mark.parametrize("ruiz_iters", [0, 10])
-def test_soc_linear_program(ruiz_iters: int) -> None:
+@pytest.mark.parametrize("linear_solver", linear_solvers())
+def test_soc_linear_program(ruiz_iters: int, linear_solver: cpo3.LinearSolver) -> None:
     # Minimize 20x subject to sqrt(x² + 120²) <= 122.
     # The feasible interval is [-22, 22], so the minimizer is -22.
     problem = cpo3.Problem(
@@ -348,7 +352,10 @@ def test_soc_linear_program(ruiz_iters: int) -> None:
         b=[122.0, 0.0, 120.0],
         cones=[cpo3.SecondOrderCone(3)],
     )
-    solution = cpo3.solve(problem, settings=cpo3.Settings(ruiz_iters=ruiz_iters))
+    solution = cpo3.solve(
+        problem,
+        settings=cpo3.Settings(ruiz_iters=ruiz_iters, linear_solver=linear_solver),
+    )
 
     assert solution.status == cpo3.SolverStatus.SOLVED
     assert solution.x[0] == pytest.approx(-22.0, abs=1e-6)
