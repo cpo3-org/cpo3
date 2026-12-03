@@ -581,9 +581,13 @@ mod tests {
                 };
                 let solution = solve(&problem, &settings).unwrap();
                 assert_eq!(solution.status(), SolverStatus::Solved, "seed {seed}");
-                let error = (solution.info().pobj - objective).abs() / (1.0 + objective.abs());
                 assert!(
-                    error < 1e-6,
+                    approx::relative_eq!(
+                        solution.info().pobj,
+                        objective,
+                        epsilon = 1e-6,
+                        max_relative = 1e-6
+                    ),
                     "seed {seed}: {} vs {objective}",
                     solution.info().pobj
                 );

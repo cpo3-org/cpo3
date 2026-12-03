@@ -60,3 +60,6 @@ pkg-config = { version = "0.3", optional = true }
 
 [profile.release]
 codegen-units = 1
+
+[dev-dependencies]
+approx = "0.5.1"
