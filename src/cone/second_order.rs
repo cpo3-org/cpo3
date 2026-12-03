@@ -12,7 +12,7 @@ use crate::linear_algebra::{dot, norm};
 
 /// Blocks of at most this dimension store `H` densely in the KKT matrix, as
 /// in Clarabel; larger ones use a rank-2 sparse expansion.
-const DENSE_MAX_DIM: usize = 1;
+const DENSE_MAX_DIM: usize = 4;
 
 /// A second-order cone block of dimension at least 2.
 #[derive(Clone, Debug, PartialEq, Eq)]
