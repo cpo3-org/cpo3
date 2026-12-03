@@ -321,7 +321,7 @@ mod norm_tests {
     fn ordinary_extreme_and_nonfinite_norms() {
         for scale in [1.0, 1e-200, 1e200] {
             let norm = stable_norm([3.0 * scale, -4.0 * scale].into_iter());
-            assert!((norm / scale - 5.0).abs() < 1e-14);
+            approx::assert_abs_diff_eq!(norm / scale, 5.0, epsilon = 1e-14);
         }
         assert_eq!(stable_norm([0.0, 0.0].into_iter()), 0.0);
         assert_eq!(stable_norm([1.0, f64::INFINITY].into_iter()), f64::INFINITY);
