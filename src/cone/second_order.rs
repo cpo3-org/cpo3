@@ -552,16 +552,16 @@ mod tests {
             let h = dense_h(nt.eta, nt.w);
             // H y = s and H s^{-1} = y^{-1}, through both the dense matrix
             // and the matrix-free product.
-            assert_relative_eq!(mul(&h, &y)[..], s, epsilon = 1e-12, max_relative = 1e-12);
+            assert_relative_eq!(mul(&h, &y), s, epsilon = 1e-12, max_relative = 1e-12);
             assert_relative_eq!(
-                mul(&h, &inverse(&s))[..],
+                mul(&h, &inverse(&s)),
                 inverse(&y),
                 epsilon = 1e-12,
                 max_relative = 1e-12
             );
             let mut product = vec![0.0; s.len()];
             cone.mul_scaling(block, &y, &mut product);
-            assert_relative_eq!(product[..], s, epsilon = 1e-12, max_relative = 1e-12);
+            assert_relative_eq!(product, s, epsilon = 1e-12, max_relative = 1e-12);
             // lambda = W y = W^{-1} s.
             let mut wy = vec![0.0; s.len()];
             nt.mul_w(&y, &mut wy);
@@ -575,7 +575,7 @@ mod tests {
                 .iter()
                 .map(|row| row.iter().zip(&v).map(|(h, v)| (h * v).abs()).sum::<f64>())
                 .collect::<Vec<_>>();
-            assert_relative_eq!(product[..], exact, epsilon = 1e-12, max_relative = 1e-12);
+            assert_relative_eq!(product, exact, epsilon = 1e-12, max_relative = 1e-12);
         }
     }
 
@@ -635,7 +635,7 @@ mod tests {
                 _ => unreachable!(),
             }
             for (row, expected) in rebuilt.iter().zip(&h) {
-                assert_relative_eq!(row[..], expected, epsilon = 1e-12, max_relative = 1e-12);
+                assert_relative_eq!(row, expected, epsilon = 1e-12, max_relative = 1e-12);
             }
             if n <= DENSE_MAX_DIM {
                 assert_eq!(cone.scaling_shape(), ScalingShape::Dense);
@@ -679,7 +679,7 @@ mod tests {
             let v = (0..n).map(|i| i as f64 + 1.0).collect::<Vec<_>>();
             let mut product = vec![0.0; n];
             cone.mul_scaling(block, &v, &mut product);
-            assert_relative_eq!(product[..], v, epsilon = 1e-15, max_relative = 1e-15);
+            assert_relative_eq!(product, v, epsilon = 1e-15, max_relative = 1e-15);
         }
     }
 
@@ -716,13 +716,13 @@ mod tests {
             }
             let mut check = vec![0.0; n];
             circ(lambda, &z, &mut check);
-            assert_relative_eq!(check[..], shift, epsilon = 1e-12, max_relative = 1e-12);
+            assert_relative_eq!(check, shift, epsilon = 1e-12, max_relative = 1e-12);
             let mut expected = vec![0.0; n];
             nt.mul_w(&z, &mut expected);
             for value in &mut expected {
                 *value = -*value;
             }
-            assert_relative_eq!(out[..], expected, epsilon = 1e-11, max_relative = 1e-11);
+            assert_relative_eq!(out, expected, epsilon = 1e-11, max_relative = 1e-11);
         }
     }
 
@@ -736,7 +736,7 @@ mod tests {
             circ(&y, &out, &mut product);
             let mut expected = vec![0.0; y.len()];
             expected[0] = 2.0;
-            assert_relative_eq!(product[..], expected, epsilon = 1e-14, max_relative = 1e-14);
+            assert_relative_eq!(product, expected, epsilon = 1e-14, max_relative = 1e-14);
         }
     }
 
@@ -813,7 +813,7 @@ mod tests {
                 .zip(&y_inv)
                 .map(|(r, t)| r - mu * t)
                 .collect::<Vec<_>>();
-            assert_relative_eq!(residual_out[..], r, epsilon = 1e-14, max_relative = 1e-14);
+            assert_relative_eq!(residual_out, r, epsilon = 1e-14, max_relative = 1e-14);
             let det = residual(&y);
             let mut m = dense_h(1.0, &y_inv);
             for i in 0..n {

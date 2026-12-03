@@ -336,6 +336,7 @@ def test_warm_start_screening_and_forcing(linear_solver: cpo3.LinearSolver) -> N
             p, settings=settings, warm_start=(np.zeros(1), np.zeros(3), np.zeros(3))
         )
 
+
 @pytest.mark.parametrize("ruiz_iters", [0, 10])
 def test_soc_linear_program(ruiz_iters: int) -> None:
     # Minimize 20x subject to sqrt(x² + 120²) <= 122.

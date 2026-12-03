@@ -62,4 +62,4 @@ pkg-config = { version = "0.3", optional = true }
 codegen-units = 1
 
 [dev-dependencies]
-approx = "0.5.1"
+approx = { version = "0.7.0", features = ["vec_impl"] }
