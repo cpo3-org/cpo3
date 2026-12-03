@@ -6,6 +6,11 @@
 //! with `w' J w = 1`, so that `H = W^2 = eta^2 (2 w w' - J)` for
 //! `J = diag(1, -I)`. In the Jordan algebra with identity `e = (1, 0)`,
 //! `x o y = (x'y, x_0 y_1 + y_0 x_1)` and `x^{-1} = J x / (x' J x)`.
+//!
+//! In §III-C.2 of the [ECOS paper], our `s` and `y` are the paper's s and z.
+//! We store the normalized scaling point w̄ in `w`.
+//!
+//! [ECOS paper]: https://web.stanford.edu/~boyd/papers/pdf/ecos_ecc.pdf
 
 use super::{BlockScaling, CompositeConeError, ConeKernel, ConeSide, ScalingShape, StepFractions};
 use crate::linear_algebra::{dot, norm};
@@ -76,7 +81,7 @@ impl<'a> Nt<'a> {
         }
     }
 
-    /// `out = W x` by the ECOS formula.
+    /// `out = W x` by ECOS equation (14).
     fn mul_w(&self, x: &[f64], out: &mut [f64]) {
         let zeta = dot(&self.w[1..], &x[1..]);
         let c = x[0] + zeta / (1.0 + self.w[0]);
@@ -86,7 +91,7 @@ impl<'a> Nt<'a> {
         }
     }
 
-    /// `out = W^{-1} x` by the ECOS formula.
+    /// `out = W^{-1} x` by ECOS equation (15).
     fn mul_w_inverse(&self, x: &[f64], out: &mut [f64]) {
         let zeta = dot(&self.w[1..], &x[1..]);
         let c = -x[0] + zeta / (1.0 + self.w[0]);
@@ -120,11 +125,6 @@ fn expansion_vectors(w: &[f64], u: &mut [f64], v: &mut [f64]) {
 fn residual(x: &[f64]) -> f64 {
     let n = norm(&x[1..]);
     (x[0] - n) * (x[0] + n)
-}
-
-fn sqrt_residual(x: &[f64]) -> f64 {
-    let r = residual(x);
-    if r > 0.0 { r.sqrt() } else { 0.0 }
 }
 
 // Check that `v` is strictly interior, i.e. `v_0 > ||v_1||` and finite.
@@ -280,37 +280,71 @@ impl ConeKernel for SecondOrderCone {
     }
 
     fn update_scaling(&self, s: &[f64], y: &[f64], diagonal: &mut [f64], data: &mut [f64]) {
-        let y_scale = sqrt_residual(y);
-        let s_scale = sqrt_residual(s);
-        let eta = (s_scale / y_scale).sqrt();
-        // w = normalize(s / s_scale + J y / y_scale).
-        let mut w = s.iter().map(|s| s / s_scale).collect::<Vec<_>>();
-        w[0] += y[0] / y_scale;
-        for (w, y) in w[1..].iter_mut().zip(&y[1..]) {
-            *w -= y / y_scale;
-        }
-        let w_scale = sqrt_residual(&w);
-        for w in &mut w {
-            *w /= w_scale;
-        }
-        // Force w' J w = 1 despite rounding.
-        w[0] = (1.0 + dot(&w[1..], &w[1..])).sqrt();
-        // lambda = W y = W^{-1} s, in closed form.
+        let y_scale = residual(y).sqrt(); // √(y₀² − y₁ᵀy₁)
+        let s_scale = residual(s).sqrt(); // √(s₀² − s₁ᵀs₁)
+        let eta = (s_scale / y_scale).sqrt();  // Eq. (7)
+        let s0 = s[0] / s_scale;
+        let y0 = y[0] / y_scale;
+
+        // With s̄ = s / s_scale and ȳ = y / y_scale, ECOS divides
+        // u := (s̄₀ + ȳ₀, s̄₁ − ȳ₁) by w_scale := 2γ just before eq. (7).
+        // The factor 2γ is chosen so that w̄₀² - w̄₁ᵀw̄₁ = 1.
+        // Thus, w_scale² = u₀² − u₁ᵀu₁ = 2(1 + s̄ᵀȳ).
+        // The clamp enforces s̄ᵀȳ ≥ 1 if roundoff puts it below that bound.
+        let w_scale = (2.0 * (1.0 + (dot(s, y) / s_scale / y_scale).max(1.0))).sqrt();
         let gamma = 0.5 * w_scale;
-        let mut lambda = vec![0.0; self.dim];
-        lambda[0] = gamma;
-        let (cs, cy) = (
-            (gamma + y[0] / y_scale) / s_scale,
-            (gamma + s[0] / s_scale) / y_scale,
-        );
-        let denominator = s[0] / s_scale + y[0] / y_scale + 2.0 * gamma;
-        for ((lambda, s), y) in lambda[1..].iter_mut().zip(&s[1..]).zip(&y[1..]) {
-            *lambda = (cs * s + cy * y) / denominator;
-        }
+
+        // Reused quantities, computed once
+        let cs = (gamma + y0) / s_scale;
+        let cy = (gamma + s0) / y_scale;
+        let denominator = s0 + y0 + w_scale;
         let root = (s_scale * y_scale).sqrt();
-        for lambda in &mut lambda {
-            *lambda *= root;
+
+        let mut w = vec![0.0; self.dim];  // w̄ in ECOS notation, §III-C.2
+        let mut lambda = vec![0.0; self.dim];  // λ = W^{-1} s = W z
+
+        // Eq. (14), with y₀ = y[0] and y₁ = y[1..]:
+        // λ₀ = η (w̄₀ y₀ + ζ)
+        //
+        // Substitute ζ = w̄₁ᵀ y₁, then w̄ = u / (2γ).
+        //    = η (w̄₀ y₀ + w̄₁ᵀ y₁)
+        //    = η [(s̄₀ + ȳ₀) y₀ + (s̄₁ − ȳ₁)ᵀ y₁] / (2γ)
+        //
+        // Use y = y_scale * ȳ and collect the dot products.
+        //    = η y_scale [(s̄₀ + ȳ₀) ȳ₀ + (s̄₁ − ȳ₁)ᵀ ȳ₁] / (2γ)
+        //    = η y_scale [(s̄₀ ȳ₀ + s̄₁ᵀ ȳ₁) + (ȳ₀² − ȳ₁ᵀ ȳ₁)] / (2γ)
+        //
+        // Use ȳ₀² − ȳ₁ᵀ ȳ₁ = 1, then 1 + s̄ᵀȳ = 2γ².
+        //    = η y_scale (s̄ᵀȳ + 1) / (2γ)
+        //    = η y_scale (2γ²) / (2γ)
+        //
+        // Use η * y_scale = √(s_scale * y_scale) = root.
+        //    = γ root.
+        lambda[0] = gamma * root;
+
+        for i in 1..self.dim {
+            w[i] = (s[i] / s_scale - y[i] / y_scale) / w_scale;
+
+            // Eq. (14), i ≥ 1:
+            // λᵢ = η [yᵢ + (y₀ + ζ / (1 + w̄₀)) w̄ᵢ]
+            //
+            // Substitute ζ from the λ₀ derivation.
+            //    = η [yᵢ + (y₀ + (γ y_scale − w̄₀ y₀) / (1 + w̄₀)) w̄ᵢ]
+            //    = η [yᵢ + ((y₀ + γ y_scale) / (1 + w̄₀)) w̄ᵢ]
+            //
+            // Use y = y_scale * ȳ, then substitute w̄ᵢ = (s̄ᵢ − ȳᵢ) / (2γ).
+            //    = η y_scale [ȳᵢ + ((ȳ₀ + γ) / (1 + w̄₀)) w̄ᵢ]
+            //    = η y_scale [ȳᵢ + (γ + ȳ₀)(s̄ᵢ − ȳᵢ) / (2γ(1 + w̄₀))]
+            //
+            // Use root = √(s_scale * y_scale) and D = 2γ(1 + w̄₀) = 2γ + s̄₀ + ȳ₀.
+            //    = root * [ȳᵢ + (γ + ȳ₀)(s̄ᵢ − ȳᵢ) / D]
+            //    = root * [(γ + ȳ₀)s̄ᵢ + (D − γ − ȳ₀)ȳᵢ] / D
+            //    = root * [(γ + ȳ₀)s̄ᵢ + (γ + s̄₀)ȳᵢ] / D
+            //    = root * [((γ + ȳ₀) / s_scale) sᵢ + ((γ + s̄₀) / y_scale) yᵢ] / D
+            //    = ((cs * s[i] + cy * y[i]) / denominator) * root.
+            lambda[i] = ((cs * s[i] + cy * y[i]) / denominator) * root;
         }
+        w[0] = (1.0 + dot(&w[1..], &w[1..])).sqrt(); // Force w̄₀² - w̄₁ᵀw̄₁ = 1
         self.write_scaling(eta, &w, &lambda, diagonal, data);
     }
 
