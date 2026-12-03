@@ -342,7 +342,9 @@ def test_warm_start_screening_and_forcing(linear_solver: cpo3.LinearSolver) -> N
 
 @pytest.mark.parametrize("ruiz_iters", [0, 10])
 @pytest.mark.parametrize("linear_solver", linear_solvers())
-def test_soc_linear_program(ruiz_iters: int, linear_solver: cpo3.LinearSolver) -> None:
+def test_3d_soc_linear_program(
+    ruiz_iters: int, linear_solver: cpo3.LinearSolver
+) -> None:
     # Minimize 20x subject to sqrt(x² + 120²) <= 122.
     # The feasible interval is [-22, 22], so the minimizer is -22.
     problem = cpo3.Problem(
@@ -354,8 +356,38 @@ def test_soc_linear_program(ruiz_iters: int, linear_solver: cpo3.LinearSolver) -
     )
     solution = cpo3.solve(
         problem,
-        settings=cpo3.Settings(ruiz_iters=ruiz_iters, linear_solver=linear_solver),
+        settings=cpo3.Settings(
+            ruiz_iters=ruiz_iters,
+            linear_solver=linear_solver,
+            presolve=False,
+            max_iters=20,
+        ),
     )
-
     assert solution.status == cpo3.SolverStatus.SOLVED
-    assert solution.x[0] == pytest.approx(-22.0, abs=1e-6)
+    assert solution.x[0] == pytest.approx(-22.0, abs=1e-6, rel=0)
+
+
+@pytest.mark.parametrize("ruiz_iters", [0, 10])
+@pytest.mark.parametrize("linear_solver", linear_solvers())
+def test_2d_soc_linear_program(
+    ruiz_iters: int, linear_solver: cpo3.LinearSolver
+) -> None:
+    # Minimize 50x subject to 300 + x >= |300|, so the minimizer is 0.
+    problem = cpo3.Problem(
+        P=None,
+        c=[50.0],
+        A=sparse.csc_matrix([[-1.0], [0.0]]),
+        b=[300.0, 300.0],
+        cones=[cpo3.SecondOrderCone(2)],
+    )
+    solution = cpo3.solve(
+        problem,
+        settings=cpo3.Settings(
+            ruiz_iters=ruiz_iters,
+            linear_solver=linear_solver,
+            presolve=False,
+            max_iters=20,
+        ),
+    )
+    assert solution.status == cpo3.SolverStatus.SOLVED
+    assert solution.x[0] == pytest.approx(0.0, abs=1e-6, rel=0)
