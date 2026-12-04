@@ -202,13 +202,6 @@ pub(crate) fn dot(left: &[f64], right: &[f64]) -> f64 {
     )
 }
 
-/// Apply an elementwise update over contiguous, equally sized faer views.
-#[inline]
-pub(crate) fn update(out: &mut [f64], input: &[f64], f: impl Fn(f64, f64) -> f64) {
-    faer::zip!(ColMut::from_slice_mut(out), ColRef::from_slice(input))
-        .for_each(|faer::unzip!(out, input)| *out = f(*out, *input));
-}
-
 #[inline]
 pub(crate) fn binary_into(
     out: &mut [f64],

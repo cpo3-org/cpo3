@@ -22,8 +22,6 @@ pub(crate) enum StateError {
     NonPositiveTau,
     #[error("{variable} is not in the relative interior of its cone")]
     NonInteriorPoint { variable: &'static str },
-    #[error("mu must be finite and strictly positive")]
-    InvalidMu,
     #[error(transparent)]
     CompositeCone(#[from] CompositeConeError),
     #[error("an embedding calculation produced a non-finite value")]
