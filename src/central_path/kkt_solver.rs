@@ -788,6 +788,7 @@ impl KktWorkspace {
 mod cache_tests {
     use super::*;
     use crate::{Cone, LinearSolver};
+    use approx::assert_relative_eq;
 
     #[test]
     fn cached_diagonal_updates_preserve_full_and_reduced_solves() {
@@ -865,7 +866,7 @@ mod cache_tests {
                 ..before
             };
             policy.accepted_step(start, before, after);
-            assert!((policy.floor() / start - factor).abs() < 1e-14);
+            approx::assert_abs_diff_eq!(policy.floor() / start, factor, epsilon = 1e-14);
         }
     }
 
@@ -1002,13 +1003,12 @@ mod cache_tests {
                     let actual = paired
                         .prepare_direction(&problem, &scaling, shift, &target, &factor, &rhs)
                         .unwrap();
-                    for (a, b) in actual
-                        .iter()
-                        .chain(paired.direction())
-                        .zip(expected.iter().chain(separate.direction()))
-                    {
-                        assert!((a - b).abs() <= 1e-12 * (1.0 + b.abs()));
-                    }
+                    assert_relative_eq!(actual, expected, max_relative = 1e-12);
+                    assert_relative_eq!(
+                        paired.direction(),
+                        separate.direction(),
+                        max_relative = 1e-12
+                    );
                     assert_eq!(paired.stats(), separate.stats());
                     separate.finish_step(true);
                     paired.finish_step(true);
