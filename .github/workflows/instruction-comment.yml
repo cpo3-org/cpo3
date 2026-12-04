@@ -84,8 +84,9 @@ jobs:
             Object.values(problems).forEach((name, i) => {
               const a = base[i], b = head[i];
               const pct = (b.count - a.count) / a.count * 100;
+              const change = pct !== 0 && Math.abs(pct) < 0.01 ? pct.toPrecision(2) : pct.toFixed(2);
               const status = a.status === b.status ? a.status : `${a.status} → ${b.status}`;
-              lines.push(`| ${name} | ${a.count.toLocaleString('en-US')} | ${b.count.toLocaleString('en-US')} | ${pct > 0 ? '+' : ''}${pct.toFixed(2)}% | ${a.iterations} → ${b.iterations} | ${status} |`);
+              lines.push(`| ${name} | ${a.count.toLocaleString('en-US')} | ${b.count.toLocaleString('en-US')} | ${pct > 0 ? '+' : ''}${change}% | ${a.iterations} → ${b.iterations} | ${status} |`);
             });
             const body = lines.join('\n');
             const issue = { ...repo, issue_number: pr.number };
