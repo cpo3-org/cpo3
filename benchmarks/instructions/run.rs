@@ -14,7 +14,16 @@ fn results_dir() -> PathBuf {
     PathBuf::from(env::var_os("SOLVE_RESULTS").expect("SOLVE_RESULTS must be set"))
 }
 
-fn read_mps(fixture: &str) -> Problem {
+fn settings() -> Settings {
+    Settings {
+        linear_solver: LinearSolver::Faer,
+        threads: 1,
+        presolve: false,
+        ..Settings::default()
+    }
+}
+
+fn mps_case(id: &'static str, fixture: &str) -> Case {
     let archive = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("benchmarks/data")
         .join(fixture);
@@ -28,47 +37,33 @@ fn read_mps(fixture: &str) -> Problem {
         .status()
         .expect("could not run gzip");
     assert!(status.success(), "failed to unpack {}", archive.display());
-    mps::read(path).unwrap()
-}
-
-fn prepare(id: &'static str) -> Case {
-    let mut settings = Settings {
-        linear_solver: LinearSolver::Faer,
-        threads: 1,
-        presolve: false,
-        ..Settings::default()
-    };
-    let problem = match id {
-        "sc50a" => read_mps("netlib/SC50A.mps.gz"),
-        "lotfi" => read_mps("netlib/LOTFI.mps.gz"),
-        "primalc5" => read_mps("maros-meszaros/PRIMALC5.mps.gz"),
-        "soc2d" | "soc3d" => {
-            settings.ruiz_iters = 10;
-            settings.max_iters = 20;
-            let (c, row, value, b) = if id == "soc2d" {
-                (50.0, 0, -1.0, vec![300.0, 300.0])
-            } else {
-                (20.0, 1, 1.0, vec![122.0, 0.0, 120.0])
-            };
-            let dim = b.len();
-            let a = CscMatrix::from_parts(dim, 1, vec![0, 1], vec![row], vec![value]);
-            Problem::new(None, vec![c], a, b, vec![Cone::SecondOrder(dim)]).unwrap()
-        }
-        _ => unreachable!("unknown benchmark {id}"),
-    };
     Case {
         id,
-        problem,
-        settings,
+        problem: mps::read(path).unwrap(),
+        settings: settings(),
     }
 }
 
-#[library_benchmark(setup = prepare, teardown = record)]
-#[bench::sc50a("sc50a")]
-#[bench::lotfi("lotfi")]
-#[bench::primalc5("primalc5")]
-#[bench::soc2d("soc2d")]
-#[bench::soc3d("soc3d")]
+fn soc_case(id: &'static str, cost: f64, row: usize, value: f64, b: Vec<f64>) -> Case {
+    let dim = b.len();
+    let a = CscMatrix::from_parts(dim, 1, vec![0, 1], vec![row], vec![value]);
+    Case {
+        id,
+        problem: Problem::new(None, vec![cost], a, b, vec![Cone::SecondOrder(dim)]).unwrap(),
+        settings: Settings {
+            ruiz_iters: 10,
+            max_iters: 20,
+            ..settings()
+        },
+    }
+}
+
+#[library_benchmark(teardown = record)]
+#[bench::sc50a(mps_case("sc50a", "netlib/SC50A.mps.gz"))]
+#[bench::lotfi(mps_case("lotfi", "netlib/LOTFI.mps.gz"))]
+#[bench::primalc5(mps_case("primalc5", "maros-meszaros/PRIMALC5.mps.gz"))]
+#[bench::soc2d(soc_case("soc2d", 50.0, 0, -1.0, vec![300.0, 300.0]))]
+#[bench::soc3d(soc_case("soc3d", 20.0, 1, 1.0, vec![122.0, 0.0, 120.0]))]
 fn solve(case: Case) -> (Case, Result<Solution, SolveError>) {
     let solution = cpo3::solve(&case.problem, &case.settings);
     // Drop the input and solution in teardown, outside the instruction count.
