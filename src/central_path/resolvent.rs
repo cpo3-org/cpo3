@@ -198,12 +198,14 @@ impl<'a> Resolvent<'a> {
         centering: Option<&[f64]>,
         correction: Option<&[f64]>,
     ) -> (Vec<f64>, f64) {
-        let n = self.state.x().len();
-        let m = self.state.y().len();
+        let x_k = self.state.x();
+        let y_k = self.state.y();
+        let n = x_k.len();
+        let m = y_k.len();
         let mut rhs = Vec::with_capacity(n + m);
         rhs.extend((0..n).map(|i| {
             let x = surrogate.x()[i];
-            let r = -self.dual_residual[i] + self.shift * (x - self.state.x()[i]);
+            let r = -self.dual_residual[i] + self.shift * (x - x_k[i]);
             if target_mu == 0.0 {
                 r
             } else {
@@ -212,7 +214,7 @@ impl<'a> Resolvent<'a> {
         }));
         rhs.extend((0..m).map(|i| {
             let y = surrogate.y()[i];
-            let mut r = self.primal_rhs[i] - self.shift * (y - self.state.y()[i]);
+            let mut r = self.primal_rhs[i] - self.shift * (y - y_k[i]);
             if let Some(target) = centering {
                 r = r + target_mu * y - target[i];
             }
