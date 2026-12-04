@@ -224,6 +224,10 @@ impl<'a> ConeScaling<'a> {
 
     /// Write the centering target `mu y^{-1}`; zero on equality rows.
     pub(crate) fn centering_target(&self, y: &[f64], mu: f64, out: &mut [f64]) {
+        if mu == 0.0 {
+            out.fill(0.0);
+            return;
+        }
         for (rows, _, kernel) in self.geometry.scaling_blocks() {
             kernel.centering_target(&y[rows.clone()], mu, &mut out[rows]);
         }

@@ -3,6 +3,7 @@
 use crate::linear_algebra::dot;
 use thiserror::Error;
 
+use super::resolvent::TrialPoint;
 use crate::{
     Problem,
     cone::{CompositeCone, CompositeConeError, INTERIOR_FLOOR},
@@ -22,8 +23,6 @@ pub(crate) enum StateError {
     NonPositiveTau,
     #[error("{variable} is not in the relative interior of its cone")]
     NonInteriorPoint { variable: &'static str },
-    #[error("mu must be finite and strictly positive")]
-    InvalidMu,
     #[error(transparent)]
     CompositeCone(#[from] CompositeConeError),
     #[error("an embedding calculation produced a non-finite value")]
@@ -84,6 +83,26 @@ impl State {
 
     pub(crate) fn tau(&self) -> f64 {
         self.tau
+    }
+
+    /// Move a fraction `alpha` toward the trial, reusing its buffers for the next iterate.
+    pub(super) fn step_toward(
+        &self,
+        trial: TrialPoint,
+        alpha: f64,
+        geometry: &CompositeCone,
+    ) -> Result<Self, StateError> {
+        let mut xy_next = trial.embedding.xy;
+        let x_len = trial.embedding.x_len;
+        let (x_next, y_next) = xy_next.split_at_mut(x_len);
+        let mut s_next = trial.s;
+
+        interpolate(self.x(), x_next, alpha);
+        interpolate(self.s(), &mut s_next, alpha);
+        interpolate(self.y(), y_next, alpha);
+        let tau_next = damped_tau(self.tau(), trial.embedding.tau, alpha)?;
+
+        Self::from_stacked(xy_next, x_len, s_next, tau_next, geometry)
     }
 
     /// Normalize all homogeneous coordinates using the floored sphere norm.
@@ -166,10 +185,38 @@ impl State {
     }
 }
 
+fn interpolate(current: &[f64], target: &mut [f64], alpha: f64) {
+    for (&current, target) in current.iter().zip(target) {
+        *target = alpha.mul_add(*target - current, current);
+    }
+}
+
+fn damped_tau(current: f64, target: f64, alpha: f64) -> Result<f64, StateError> {
+    let tau = current + alpha * (target - current);
+    // Check before flooring, since max would mask a NaN.
+    if !tau.is_finite() {
+        return Err(StateError::NonFiniteResult);
+    }
+    Ok(tau.max(INTERIOR_FLOOR))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Cone;
+
+    #[test]
+    fn damped_tau_handles_zero_candidates_and_rejects_nonfinite_updates() {
+        assert!((damped_tau(1.0, 0.0, 0.99).unwrap() - 0.01).abs() < 1e-15);
+        assert_eq!(damped_tau(INTERIOR_FLOOR, 0.0, 0.99), Ok(INTERIOR_FLOOR));
+        assert_eq!(damped_tau(1.0, 0.0, 1.0), Ok(INTERIOR_FLOOR));
+        for candidate in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                damped_tau(1.0, candidate, 0.99),
+                Err(StateError::NonFiniteResult)
+            );
+        }
+    }
 
     #[test]
     fn constructors_validate_before_flooring() {

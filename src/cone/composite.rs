@@ -223,14 +223,19 @@ impl CompositeCone {
         })
     }
 
-    /// The largest step in `[0, 1]` from an accepted interior base `v` along
-    /// `dv` that stays in the cone.
-    pub(crate) fn step_length(&self, v: &[f64], dv: &[f64]) -> Result<f64, CompositeConeError> {
+    /// Minimum over blocks of the boundary step in `[0, 1]` times the block's fraction.
+    pub(crate) fn step_length(
+        &self,
+        v: &[f64],
+        dv: &[f64],
+        step_fractions: StepFractions,
+    ) -> Result<f64, CompositeConeError> {
         debug_assert!(self.is_dual_interior(v).unwrap_or(false));
         self.ensure_length("dv", dv)?;
         let mut alpha: f64 = 1.0;
         for (range, kernel) in self.kernels() {
-            alpha = alpha.min(kernel.step_length(&v[range.clone()], &dv[range])?);
+            let boundary = kernel.step_length(&v[range.clone()], &dv[range])?;
+            alpha = alpha.min(kernel.step_fraction(step_fractions) * boundary);
         }
         Ok(alpha)
     }
@@ -248,39 +253,7 @@ impl CompositeCone {
             .zip(v)
             .map(|(target, base)| target - base)
             .collect::<Vec<_>>();
-        self.step_length(v, &dv)
-    }
-
-    /// The step from accepted interior bases `s` and `y` toward their targets:
-    /// each block's step to its boundary, damped by the block's fraction from
-    /// `fractions`, minimized over blocks and capped at one.
-    pub(crate) fn damped_step_toward(
-        &self,
-        s: &[f64],
-        s_target: &[f64],
-        y: &[f64],
-        y_target: &[f64],
-        fractions: StepFractions,
-    ) -> Result<f64, CompositeConeError> {
-        debug_assert!(self.is_dual_interior(y).unwrap_or(false));
-        self.ensure_length("dv", s_target)?;
-        self.ensure_length("dv", y_target)?;
-        let difference = |target: &[f64], base: &[f64]| {
-            target
-                .iter()
-                .zip(base)
-                .map(|(target, base)| target - base)
-                .collect::<Vec<_>>()
-        };
-        let (ds, dy) = (difference(s_target, s), difference(y_target, y));
-        let mut alpha: f64 = 1.0;
-        for (range, kernel) in self.kernels() {
-            let boundary = kernel
-                .step_length(&s[range.clone()], &ds[range.clone()])?
-                .min(kernel.step_length(&y[range.clone()], &dy[range])?);
-            alpha = alpha.min(kernel.step_fraction(fractions) * boundary);
-        }
-        Ok(alpha)
+        self.step_length(v, &dv, StepFractions::UNIT)
     }
 
     /// Complete the warm-start dual residual with each block's barrier
@@ -470,57 +443,21 @@ mod tests {
         let geometry = crate::cone::test_geometry(vec![Cone::Zero(1), Cone::Nonnegative(2)]);
         let v = [5.0, 1.0, 2.0];
         assert_eq!(
-            geometry.step_length(&v, &[-100.0, -4.0, 1.0]).unwrap(),
+            geometry
+                .step_length(&v, &[-100.0, -4.0, 1.0], StepFractions::UNIT)
+                .unwrap(),
             0.25
         );
-        assert_eq!(geometry.step_length(&v, &[-100.0, 0.0, 1.0]).unwrap(), 1.0);
         assert_eq!(
-            geometry.step_length(&v, &[f64::INFINITY, 0.0, 1.0]),
+            geometry
+                .step_length(&v, &[-100.0, 0.0, 1.0], StepFractions::UNIT)
+                .unwrap(),
+            1.0
+        );
+        assert_eq!(
+            geometry.step_length(&v, &[f64::INFINITY, 0.0, 1.0], StepFractions::UNIT),
             Err(CompositeConeError::NonFiniteInput { argument: "dv" })
         );
-    }
-
-    #[test]
-    fn damped_step_uses_each_block_fraction() {
-        let geometry = crate::cone::test_geometry(vec![Cone::Nonnegative(1), Cone::SecondOrder(2)]);
-        let base = [1.0, 2.0, 0.0];
-        // The orthant row reaches its boundary at 0.5, the cone at 0.8 (s)
-        // and never (y).
-        let s_target = [-1.0, 2.0 - 2.0 / 0.8, 0.0];
-        let y_target = [2.0, 3.0, 0.0];
-        let fractions = |default, second_order| StepFractions {
-            default,
-            second_order,
-        };
-        let damped = |default, second_order| {
-            geometry
-                .damped_step_toward(
-                    &base,
-                    &s_target,
-                    &base,
-                    &y_target,
-                    fractions(default, second_order),
-                )
-                .unwrap()
-        };
-        assert_eq!(damped(0.999, 0.99), 0.999 * 0.5);
-        // With a nearer orthant boundary removed, the cone's own fraction binds.
-        let s_target = [2.0, 2.0 - 2.0 / 0.8, 0.0];
-        let damped = |default, second_order| {
-            geometry
-                .damped_step_toward(
-                    &base,
-                    &s_target,
-                    &base,
-                    &y_target,
-                    fractions(default, second_order),
-                )
-                .unwrap()
-        };
-        assert!((damped(0.999, 0.99) - 0.99 * 0.8).abs() < 1e-15);
-        // The orthant row never reaches its boundary, so its unit step binds.
-        assert_eq!(damped(0.5, 0.99), 0.5);
-        assert!((damped(0.999, 0.5) - 0.5 * 0.8).abs() < 1e-15);
     }
 
     #[test]

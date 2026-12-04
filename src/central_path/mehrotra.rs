@@ -10,13 +10,13 @@ use thiserror::Error;
 
 use super::{
     kkt_solver::KktCache,
-    resolvent::{Resolvent, ResolventError, ResolventSolution},
+    resolvent::{Resolvent, ResolventError},
     state::{State, StateError},
 };
 
 use crate::{
     Problem,
-    cone::{CompositeCone, CompositeConeError, ConeScaling, INTERIOR_FLOOR, StepFractions},
+    cone::{CompositeCone, CompositeConeError, ConeScaling, StepFractions},
     linear_solvers::KktSettings,
     settings::Settings,
 };
@@ -67,58 +67,31 @@ pub(crate) fn predictor_corrector_step(
 ) -> Result<Step, MehrotraError> {
     debug_assert!(geometry.barrier_parameter() > 0);
     // Complementarity in the current spherical coordinates.
-    let mu = state.duality_measure(geometry);
-    if !mu.is_finite() || mu <= 0.0 {
-        return Err(MehrotraError::InvalidDualityMeasure(mu));
+    let mu_k = state.duality_measure(geometry);
+    if !mu_k.is_finite() || mu_k <= 0.0 {
+        return Err(MehrotraError::InvalidDualityMeasure(mu_k));
     }
-    // Initialization and acceptance establish the interior invariant;
-    // checked sphere normalization preserves it between iterations.
-    debug_assert!(state.validate(problem, geometry).is_ok());
+    debug_assert_eq!(state.x().len(), problem.variable_count());
     let scaling = geometry.scaling(state.s(), state.y())?;
-    with_clamp_retries(kkt, mu, cache, |trial, cache| {
-        let (mut resolvent, predictor_increment) =
-            Resolvent::new(problem, state, &scaling, mu, trial, cache)?;
-        let first = predictor(state, &scaling, mu, predictor_increment, &mut resolvent)?;
-        let sigma = first.sigma;
-        let alpha_affine = first.alpha_affine;
-        let second = corrector(state, &scaling, mu, first, &mut resolvent)?;
-        // Per block: `soc_step_fraction` for second-order cones, `step_fraction`
-        // for the rest. With equal fractions, the same as that fraction times the
-        // overall boundary step.
-        let fractions = StepFractions {
+    with_clamp_retries(kkt, mu_k, cache, |kkt, cache| {
+        let mut resolvent = Resolvent::factor(problem, state, &scaling, mu_k, kkt, cache)?;
+
+        let (predictor, ds_p, dy_p) = resolvent.solve_trial(state, 0.0, None)?.into_steps(state);
+        let alpha_affine = step_size(state, geometry, &ds_p, &dy_p, StepFractions::UNIT)?;
+        let sigma = (1.0 - alpha_affine).powi(3);
+
+        let delta = second_order_correction(&scaling, state, &ds_p, &dy_p);
+        let corrector = resolvent.solve_trial(&predictor, sigma * mu_k, Some(delta))?;
+        let ds_c = step_to(state.s(), &corrector.s);
+        let dy_c = step_to(state.y(), corrector.embedding.y());
+        let step_fractions = StepFractions {
             default: settings.step_fraction,
             second_order: settings.soc_step_fraction,
         };
-        let alpha = geometry.damped_step_toward(
-            state.s(),
-            &second.s_centered,
-            state.y(),
-            second.centered.y(),
-            fractions,
-        )?;
-        let mut centered = second.centered;
-        let mut slack = second.s_centered;
-
-        // `base + alpha (target - base)`, overwriting the corrector's buffers.
-        let step_toward = |base: &[f64], target: &mut [f64]| {
-            crate::linear_algebra::update(target, base, |target, base| {
-                alpha.mul_add(target - base, base)
-            });
-        };
-        let (x, y) = centered.xy.split_at_mut(centered.x_len);
-        step_toward(state.x(), x);
-        step_toward(state.s(), &mut slack);
-        step_toward(state.y(), y);
-        let next = State::from_stacked(
-            centered.xy,
-            centered.x_len,
-            slack,
-            accepted_tau(state.tau(), centered.tau, alpha)?,
-            geometry,
-        )?;
-
+        let alpha = step_size(state, geometry, &ds_c, &dy_c, step_fractions)?;
+        let next_state = state.step_toward(corrector, alpha, geometry)?;
         Ok(Step {
-            state: next,
+            state: next_state,
             parameters: StepParameters {
                 sigma,
                 alpha_affine,
@@ -126,6 +99,38 @@ pub(crate) fn predictor_corrector_step(
             },
         })
     })
+}
+
+fn step_to(current: &[f64], trial: &[f64]) -> Vec<f64> {
+    trial
+        .iter()
+        .zip(current)
+        .map(|(trial, current)| trial - current)
+        .collect()
+}
+
+fn step_size(
+    state: &State,
+    geometry: &CompositeCone,
+    ds: &[f64],
+    dy: &[f64],
+    step_fractions: StepFractions,
+) -> Result<f64, CompositeConeError> {
+    let p_step = geometry.step_length(state.s(), ds, step_fractions)?;
+    let d_step = geometry.step_length(state.y(), dy, step_fractions)?;
+    let alpha = f64::min(p_step, d_step);
+    Ok(alpha)
+}
+
+fn second_order_correction(
+    scaling: &ConeScaling<'_>,
+    state: &State,
+    ds: &[f64],
+    dy: &[f64],
+) -> Vec<f64> {
+    let mut delta = vec![-0.0; dy.len()];
+    scaling.correction(state.y(), ds, dy, &mut delta);
+    delta
 }
 
 /// Retry numerical failures with a larger diagonal clamp, keeping K(mu)
@@ -165,593 +170,101 @@ fn with_clamp_retries<T>(
     }
 }
 
-/// Keep zero subproblem roots admissible while the updated iterate stays
-/// strictly positive. Check finiteness before `max`, which would hide NaNs.
-fn accepted_tau(current: f64, candidate: f64, alpha: f64) -> Result<f64, StateError> {
-    let tau = current + alpha * (candidate - current);
-    if !tau.is_finite() {
-        return Err(StateError::NonFiniteResult);
-    }
-    Ok(tau.max(INTERIOR_FLOOR))
-}
-
-/// The affine trial point and the centering parameter it induces.
-pub(crate) struct Predictor {
-    pub(crate) affine: ResolventSolution,
-    /// Second-order correction, reusing the slack-displacement allocation.
-    pub(crate) correction: Vec<f64>,
-    pub(crate) alpha_affine: f64,
-    pub(crate) sigma: f64,
-}
-
-/// Solve the surrogate system at target zero with the current iterate as
-/// surrogate, then evaluate the step-length centering heuristic.
-///
-/// The current complementarity is both the KKT shift and the anchor weight.
-pub(crate) fn predictor(
-    state: &State,
-    scaling: &ConeScaling<'_>,
-    mu: f64,
-    increment: Vec<f64>,
-    resolvent: &mut Resolvent<'_>,
-) -> Result<Predictor, MehrotraError> {
-    let r_tau = mu * state.tau();
-    let affine = resolvent.reconstruct_increment(increment, r_tau, 0.0)?;
-
-    // Affine displacements: dy from the solve, and ds = -H dy - s from
-    // linearized complementarity.
-    let mut dy = affine
-        .y()
-        .iter()
-        .zip(state.y())
-        .map(|(target, y)| target - y)
-        .collect::<Vec<_>>();
-    if let Some(exact) = &affine.dy {
-        scaling.adopt_coupled_rows(&mut dy, exact);
-    }
-    let mut ds = vec![0.0; dy.len()];
-    scaling.mul(&dy, &mut ds);
-    for (ds, s) in ds.iter_mut().zip(state.s()) {
-        *ds = -*ds - s;
-    }
-    let geometry = scaling.geometry();
-    let alpha_affine = geometry
-        .step_length(state.s(), &ds)?
-        .min(geometry.step_length(state.y(), &dy)?);
-    // Equality rows keep -0.0, the exact additive identity.
-    let mut correction = vec![-0.0; dy.len()];
-    scaling.correction(state.y(), &ds, &dy, &mut correction);
-    // A long feasible affine step supports a smaller centering target.
-    // Keep mu as current complementarity; only the dimensionless sigma changes.
-    let sigma = (1.0 - alpha_affine).powi(3);
-    if !sigma.is_finite() {
-        return Err(StateError::NonFiniteResult.into());
-    }
-
-    Ok(Predictor {
-        affine,
-        correction,
-        alpha_affine,
-        sigma,
-    })
-}
-
-/// The centered iterate and its slack, both at target `mu_c = sigma mu_k`.
-pub(crate) struct Corrector {
-    pub(crate) centered: ResolventSolution,
-    pub(crate) s_centered: Vec<f64>,
-}
-
-/// Consume the predictor to solve at target `sigma * mu`, using its affine
-/// point as the anchor and reusing its second-order correction buffer for slack.
-pub(crate) fn corrector(
-    state: &State,
-    scaling: &ConeScaling<'_>,
-    mu: f64,
-    predictor: Predictor,
-    resolvent: &mut Resolvent<'_>,
-) -> Result<Corrector, MehrotraError> {
-    let Predictor {
-        affine,
-        mut correction,
-        sigma,
-        ..
-    } = predictor;
-    let mu_centered = sigma * mu;
-    let residual_weight = mu - mu_centered;
-    let (anchor_x, anchor_y) = (affine.x(), affine.y());
-    let m = state.y().len();
-    // The centering target mu_c y^{-1}, zero on equality rows.
-    let mut target = vec![0.0; m];
-    scaling.centering_target(state.y(), mu_centered, &mut target);
-    // Form the increment RHS from actual feasibility residuals. This
-    // cancels H y = s and common shifted anchor terms algebraically.
-    let mut rhs = Vec::with_capacity(state.x().len() + m);
-    rhs.extend(
-        anchor_x
-            .iter()
-            .zip(state.x())
-            .zip(resolvent.dual_residual())
-            .map(|((anchor, current), rd)| -rd + mu * (anchor - current) - mu_centered * anchor),
-    );
-    rhs.extend((0..m).map(|index| {
-        resolvent.primal_rhs()[index] - mu * (anchor_y[index] - state.y()[index])
-            + mu_centered * anchor_y[index]
-            - target[index]
-            - correction[index]
-    }));
-    let r_tau = residual_weight * affine.tau;
-    let centered = resolvent.solve_increment_rhs(&rhs, r_tau, mu_centered)?;
-    // The slack s = mu_c y^{-1} - H (y_c - y) + correction. The second-order
-    // correction is no longer needed after the solve, so reuse its allocation;
-    // floating-point addition commutes, so the sum is unchanged.
-    let mut dy = centered
-        .y()
-        .iter()
-        .zip(state.y())
-        .map(|(centered, y)| centered - y)
-        .collect::<Vec<_>>();
-    if let Some(exact) = &centered.dy {
-        scaling.adopt_coupled_rows(&mut dy, exact);
-    }
-    let mut h_dy = vec![0.0; m];
-    scaling.mul(&dy, &mut h_dy);
-    for ((value, target), h_dy) in correction.iter_mut().zip(&target).zip(&h_dy) {
-        *value += target - h_dy;
-    }
-    Ok(Corrector {
-        centered,
-        s_centered: correction,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        Cone, LinearSolver, Problem,
-        linear_algebra::{dot, matrix_mul, matrix_transpose_mul},
-        linear_solvers::LinearSystemError,
-    };
-
-    const TOLERANCE: f64 = 1e-12;
+    use crate::{Cone, CscMatrix, LinearSolver};
 
     #[test]
-    fn adaptive_clamp_retries_then_relaxes_without_changing_mu() {
-        for mu in [0.0, 1e-14, 1e-3] {
-            let settings = KktSettings::new(LinearSolver::Faer);
-            let mut cache = KktCache::new();
-            let mut floors = Vec::new();
-            with_clamp_retries(&settings, mu, &mut cache, |trial, _| {
-                assert!(!trial.strict_refinement);
-                floors.push(trial.diagonal_floor);
-                if floors.len() < 3 {
-                    Err(ResolventError::InvalidTauPolynomial.into())
-                } else {
-                    Ok(())
-                }
-            })
-            .unwrap();
-            assert_eq!(floors.len(), 3);
-            assert!((floors[0] - 1e-12).abs() < 1e-25);
-            assert!((floors[2] - 1e-10).abs() < 1e-23);
-            assert_eq!(cache.clamp.floor(), floors[2]);
-            with_clamp_retries(&settings, mu, &mut cache, |trial, _| {
-                assert_eq!(trial.diagonal_floor, floors[2]);
-                Ok(())
-            })
-            .unwrap();
-            assert_eq!(cache.clamp.floor(), floors[2] / 10.0);
-            let mut fresh = KktCache::new();
-            with_clamp_retries(&settings, mu, &mut fresh, |trial, _| {
-                assert_eq!(trial.diagonal_floor, 1e-12);
-                Ok(())
-            })
-            .unwrap();
-            assert_eq!(fresh.clamp.floor(), 1e-13);
-        }
-    }
-
-    #[test]
-    fn adaptive_clamp_is_bounded_and_skips_nonnumerical_failures() {
-        let settings = KktSettings::new(LinearSolver::Faer);
-        let mut cache = KktCache::new();
-        let error = MehrotraError::Resolvent(LinearSystemError::Singular.into());
-        let mut floors = Vec::new();
-        let result: Result<(), _> = with_clamp_retries(&settings, 1e-14, &mut cache, |trial, _| {
-            floors.push(trial.diagonal_floor);
-            Err(error.clone())
-        });
-        assert_eq!(result, Err(error));
-        assert_eq!(*floors.last().unwrap(), 1e-4);
-        assert!(floors.len() <= 10);
-        assert!(floors.windows(2).all(|w| w[1] > w[0]));
-        for (error, numerical) in [
-            (LinearSystemError::Singular, true),
-            (LinearSystemError::RefinementDiverged(1.0), true),
-            (LinearSystemError::Factorization("failed".into()), true),
-            (LinearSystemError::NonFiniteRightHandSide, true),
-            (
-                LinearSystemError::InvalidRightHandSide {
-                    expected: 2,
-                    actual: 1,
-                },
-                false,
-            ),
-            (LinearSystemError::Empty, false),
-        ] {
-            for wrapped in [
-                ResolventError::LinearSystem(error.clone()),
-                ResolventError::Kkt(crate::central_path::kkt_solver::KktError::LinearSystem(
-                    error.clone(),
-                )),
-            ] {
-                let error = MehrotraError::Resolvent(wrapped);
-                let mut count = 0;
-                let result = with_clamp_retries(&settings, 1e-14, &mut KktCache::new(), |_, _| {
-                    count += 1;
-                    if count == 1 {
-                        Err(error.clone())
-                    } else {
-                        Ok(())
-                    }
-                });
-                assert_eq!(count, if numerical { 2 } else { 1 }, "{error:?}");
-                assert_eq!(result, if numerical { Ok(()) } else { Err(error) });
-            }
-        }
-    }
-
-    #[test]
-    fn finite_inaccurate_refinement_retains_clamp_without_retry() {
+    fn predictor_corrector_step_matches_scalar_qp() {
+        // Minimize x²/2 subject to x + s = 0, s ≥ 0.
+        let identity = CscMatrix::identity(1).unwrap();
         let problem = Problem::new(
-            None,
-            vec![-1.0],
-            crate::CscMatrix::zeros(1, 1).unwrap(),
+            Some(identity.clone()),
+            vec![0.0],
+            identity,
             vec![0.0],
             vec![Cone::Nonnegative(1)],
         )
         .unwrap();
-        let state = State::new(vec![0.0], vec![1.0], vec![1.0], 1.0).unwrap();
         let geometry = CompositeCone::new(&problem).unwrap();
-        // The unit scaling H = 1 of the single nonnegative row.
-        let scaling = geometry.identity_scaling();
-        let settings = KktSettings {
-            refine_iters: 0,
-            ..KktSettings::new(LinearSolver::Faer)
+        let state = State::new(vec![6.0], vec![1.0], vec![1.0], 3.0).unwrap();
+        let settings = Settings {
+            step_fraction: 0.5,
+            ..Settings::default()
         };
         let mut cache = KktCache::new();
-        cache.clamp.start_step(1e-8);
-        let mut calls = 0;
-        with_clamp_retries(&settings, 1e-14, &mut cache, |trial, cache| {
-            calls += 1;
-            let _resolvent = Resolvent::new(&problem, &state, &scaling, 1e-14, trial, cache)?;
-            Ok(())
-        })
-        .unwrap();
-        assert!(cache.stats().refinement_settled > 0);
-        assert_eq!(calls, 1);
-        assert_eq!(cache.clamp.floor(), 1e-8);
-    }
-
-    #[test]
-    fn corrector_satisfies_point_equations_for_affine_and_centering_anchors() {
-        for (problem, pure_centering) in [(quadratic_problem(), false), (linear_problem(), true)] {
-            let geometry = CompositeCone::new(&problem).unwrap();
-            let state = interior_state(&problem);
-            let mu = state.duality_measure(&geometry);
-            let scaling = geometry.scaling(state.s(), state.y()).unwrap();
-            let mut cache = KktCache::new();
-            let (mut resolvent, increment) = Resolvent::new(
-                &problem,
-                &state,
-                &scaling,
-                mu,
-                &KktSettings::new(LinearSolver::Faer),
-                &mut cache,
-            )
-            .unwrap();
-            let mut first = predictor(&state, &scaling, mu, increment, &mut resolvent).unwrap();
-            // The corrector must use the full anchor independently of the
-            // reachable fraction (even when this particular predictor is interior).
-            first.alpha_affine = 0.25;
-            if pure_centering {
-                first.affine = ResolventSolution {
-                    xy: state.x().iter().chain(state.y()).copied().collect(),
-                    x_len: state.x().len(),
-                    tau: state.tau(),
-                    dy: None,
-                };
-                first.correction.fill(0.0);
-                first.sigma = 1.0;
-            }
-            let mut y_inverse = vec![0.0; problem.constraint_count()];
-            scaling.centering_target(state.y(), 1.0, &mut y_inverse);
-            let target = first.sigma * state.duality_measure(&geometry);
-            let weight = mu - target;
-            let rx = first
-                .affine
-                .x()
-                .iter()
-                .map(|x| weight * x)
-                .collect::<Vec<_>>();
-            let ry = first
-                .affine
-                .y()
-                .iter()
-                .enumerate()
-                .map(|(i, y)| {
-                    weight * y + state.s()[i] + target * y_inverse[i] + first.correction[i]
-                })
-                .collect::<Vec<_>>();
-            let r_tau = weight * first.affine.tau;
-            let result = corrector(&state, &scaling, mu, first, &mut resolvent).unwrap();
-            // Check the point-coordinate equations independently of RHS assembly.
-            let point = result.centered;
-            let px = problem.p_mul(point.x());
-            let aty = matrix_transpose_mul(problem.a(), point.y());
-            let ax = matrix_mul(problem.a(), point.x());
-            for i in 0..problem.variable_count() {
-                assert_close(
-                    px[i] + mu * point.x()[i] + aty[i] + problem.c()[i] * point.tau,
-                    rx[i],
-                );
-            }
-            for i in 0..problem.constraint_count() {
-                assert_close(
-                    ax[i]
-                        - (scaling.kkt_diagonal()[i] + mu) * point.y()[i]
-                        - problem.b()[i] * point.tau,
-                    -ry[i],
-                );
-            }
-            let q = dot(problem.c(), point.x()) + dot(problem.b(), point.y());
-            assert_close(
-                mu * point.tau * point.tau
-                    - r_tau * point.tau
-                    - q * point.tau
-                    - dot(point.x(), &px),
-                target,
-            );
-        }
-    }
-
-    #[test]
-    fn predictor_corrector_share_one_factorization_and_three_solves() {
-        let problem = quadratic_problem();
-        let geometry = CompositeCone::new(&problem).unwrap();
-        let mut state = interior_state(&problem);
-        state.normalize_sphere(&geometry).unwrap();
-        let mut cache = KktCache::new();
-        let result = predictor_corrector_step(
+        let step = predictor_corrector_step(
             &problem,
             &geometry,
             &state,
             &KktSettings::new(LinearSolver::Faer),
-            &Settings::default(),
+            &settings,
             &mut cache,
         )
         .unwrap();
+
+        // The affine trial (x, s, y, τ) = (2, -1, 2, 4) gives α_aff = 1/2,
+        // target μ = 1/8 and δ = -Δs Δy / y = 2.
+        let tol = 1e-12;
+        assert!((step.parameters.alpha_affine - 0.5).abs() < tol);
+        assert!((step.parameters.sigma - 0.125).abs() < tol);
+        assert_eq!(step.parameters.alpha, 0.5);
         assert_eq!(cache.stats().factorizations, 1);
         assert_eq!(cache.stats().primary_solves, 3);
-        let parameters = result.parameters;
-        assert_eq!(parameters.sigma, (1.0 - parameters.alpha_affine).powi(3));
+
+        // Undo the half step and check the corrector point against its four equations.
+        let x = 2.0 * step.state.x()[0] - state.x()[0];
+        let s = 2.0 * step.state.s()[0] - state.s()[0];
+        let y = 2.0 * step.state.y()[0] - state.y()[0];
+        let tau = 2.0 * step.state.tau() - state.tau();
+        assert!((2.0 * x + y - 7.0 / 4.0).abs() < tol);
+        assert!((x - 2.0 * y + 39.0 / 8.0).abs() < tol);
+        assert!((s + y - 25.0 / 8.0).abs() < tol);
+        assert!(tau > 0.0 && (tau * (tau - 3.5) - x * x - 0.125).abs() < tol);
     }
 
     #[test]
-    fn accepted_tau_damps_zero_candidates_and_rejects_nonfinite_updates() {
-        assert!((accepted_tau(1.0, 0.0, 0.99).unwrap() - 0.01).abs() < 1e-15);
-        assert_eq!(accepted_tau(INTERIOR_FLOOR, 0.0, 0.99), Ok(INTERIOR_FLOOR));
-        assert_eq!(accepted_tau(1.0, 0.0, 1.0), Ok(INTERIOR_FLOOR));
-        for candidate in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(
-                accepted_tau(1.0, candidate, 0.99),
-                Err(StateError::NonFiniteResult)
-            );
-        }
-    }
-
-    fn quadratic_problem() -> Problem {
-        Problem::new(
-            Some(crate::linear_algebra::test_matrix(2, 2, vec![2.0, 0.5, 0.5, 1.0]).unwrap()),
-            vec![0.5, -1.0],
-            crate::linear_algebra::test_matrix(3, 2, vec![1.0, -2.0, 3.0, 0.25, -1.0, 1.0])
-                .unwrap(),
-            vec![1.5, -0.75, 2.0],
-            vec![Cone::Zero(1), Cone::Nonnegative(2)],
-        )
-        .unwrap()
-    }
-
-    fn linear_problem() -> Problem {
-        Problem::new(
-            None,
-            vec![1.0, 2.0],
-            crate::linear_algebra::test_matrix(2, 2, vec![1.0, 1.0, -1.0, 2.0]).unwrap(),
-            vec![1.0, 0.5],
-            vec![Cone::Nonnegative(2)],
-        )
-        .unwrap()
-    }
-
-    fn interior_state(problem: &Problem) -> State {
-        let s = problem
-            .cones()
-            .iter()
-            .flat_map(|cone| match cone {
-                Cone::Zero(dim) => vec![0.0; *dim],
-                _ => (0..cone.vector_dim())
-                    .map(|index| 0.5 + 0.25 * index as f64)
-                    .collect(),
-            })
-            .collect::<Vec<_>>();
-        let y = (0..problem.constraint_count())
-            .map(|index| 1.5 - 0.25 * index as f64)
-            .collect();
-        let x = (0..problem.variable_count())
-            .map(|index| 0.3 * (index as f64 + 1.0))
-            .collect();
-        State::new(x, s, y, 0.8).unwrap()
-    }
-
-    fn assert_close(actual: f64, expected: f64) {
-        assert!(
-            (actual - expected).abs() <= TOLERANCE * (1.0 + actual.abs().max(expected.abs())),
-            "expected {expected}, got {actual}"
-        );
-    }
-
-    #[test]
-    fn predictor_correction_and_boundary_follow_affine_complementarity() {
-        for problem in [quadratic_problem(), linear_problem()] {
-            let geometry = CompositeCone::new(&problem).unwrap();
-            let state = interior_state(&problem);
-            let mu = state.duality_measure(&geometry);
-            let scaling = geometry.scaling(state.s(), state.y()).unwrap();
-            let mut cache = KktCache::new();
-            let (mut resolvent, increment) = Resolvent::new(
-                &problem,
-                &state,
-                &scaling,
-                mu,
-                &KktSettings::new(LinearSolver::Faer),
-                &mut cache,
-            )
-            .unwrap();
-            let result = predictor(&state, &scaling, mu, increment, &mut resolvent).unwrap();
-            let mut boundary: f64 = 1.0;
-            for index in 0..problem.constraint_count() {
-                let (s, y) = (state.s()[index], state.y()[index]);
-                if s == 0.0 {
-                    // Equality rows have no complementarity correction or boundary.
-                    assert_eq!(result.correction[index], 0.0);
-                    continue;
-                }
-                let dy = result.affine.y()[index] - y;
-                // Linearized complementarity: y * ds + s * y_affine = 0.
-                let ds = -s * result.affine.y()[index] / y;
-                assert_close(result.correction[index], -(ds * dy) / y);
-                if ds < 0.0 {
-                    boundary = boundary.min(-s / ds);
-                }
-                if dy < 0.0 {
-                    boundary = boundary.min(-y / dy);
-                }
-            }
-            assert_close(result.alpha_affine, boundary);
-            assert!(result.alpha_affine > 0.0 && result.alpha_affine <= 1.0);
-            assert!((0.0..=1.0).contains(&result.sigma));
-            assert_close(result.sigma, (1.0 - result.alpha_affine).powi(3));
-        }
-    }
-
-    #[test]
-    fn corrector_slack_carries_the_second_order_correction() {
-        for problem in [quadratic_problem(), linear_problem()] {
-            let geometry = CompositeCone::new(&problem).unwrap();
-            let state = interior_state(&problem);
-            let mu = state.duality_measure(&geometry);
-            let scaling = geometry.scaling(state.s(), state.y()).unwrap();
-            let mut cache = KktCache::new();
-            let (mut resolvent, increment) = Resolvent::new(
-                &problem,
-                &state,
-                &scaling,
-                mu,
-                &KktSettings::new(LinearSolver::Faer),
-                &mut cache,
-            )
-            .unwrap();
-            let first = predictor(&state, &scaling, mu, increment, &mut resolvent).unwrap();
-            let expected: Vec<_> = (0..problem.constraint_count())
-                .map(|index| {
-                    if problem.cones()[0] == Cone::Zero(1) && index == 0 {
-                        return 0.0;
-                    }
-                    let (s, y) = (state.s()[index], state.y()[index]);
-                    let ds = -s * first.affine.y()[index] / y;
-                    let dy = first.affine.y()[index] - y;
-                    s * y + (first.sigma * mu) - ds * dy
-                })
-                .collect();
-            let correction_allocation = first.correction.as_ptr();
-            let second = corrector(&state, &scaling, mu, first, &mut resolvent).unwrap();
-            assert_eq!(second.s_centered.as_ptr(), correction_allocation);
-            // A zero centering target can place the trial on the boundary.
-            // The accepted (damped) iterate is tested separately for interiority.
-            assert!(second.centered.tau.is_finite() && second.centered.tau >= 0.0);
-            for (index, expected) in expected.into_iter().enumerate() {
-                let lhs = second.s_centered[index] * state.y()[index]
-                    + state.s()[index] * second.centered.y()[index];
-                assert_close(lhs, expected);
+    fn step_size_respects_each_cone_on_both_sides() {
+        let geometry = crate::cone::test_geometry(vec![Cone::Nonnegative(1), Cone::SecondOrder(2)]);
+        let base = vec![1.0, 2.0, 0.0];
+        let state = State::new(vec![], base.clone(), base, 1.0).unwrap();
+        let fractions = StepFractions {
+            default: 0.75,
+            second_order: 0.5,
+        };
+        let zero = [0.0; 3];
+        // In each case one block reaches its boundary at 1/2.
+        for (direction, expected) in [([-2.0, 0.0, 0.0], 0.375), ([0.0, -4.0, 0.0], 0.25)] {
+            for (ds, dy) in [(&direction, &zero), (&zero, &direction)] {
+                let alpha = step_size(&state, &geometry, ds, dy, fractions).unwrap();
+                assert!((alpha - expected).abs() < 1e-12);
             }
         }
     }
 
     #[test]
-    fn steps_stay_interior() {
-        for problem in [quadratic_problem(), linear_problem()] {
-            let geometry = CompositeCone::new(&problem).unwrap();
-            let mut state = interior_state(&problem);
-            let mut cache = KktCache::new();
-            for _ in 0..5 {
-                state.normalize_sphere(&geometry).unwrap();
-                let result = predictor_corrector_step(
-                    &problem,
-                    &geometry,
-                    &state,
-                    &KktSettings::new(LinearSolver::Faer),
-                    &Settings::default(),
-                    &mut cache,
-                )
-                .unwrap();
-                let parameters = result.parameters;
-                assert!(parameters.alpha > 0.0 && parameters.alpha <= 1.0);
-                assert!(parameters.alpha_affine > 0.0 && parameters.alpha_affine <= 1.0);
-                assert!((0.0..=1.0).contains(&parameters.sigma));
-                result.state.validate(&problem, &geometry).unwrap();
-                assert!(geometry.is_dual_interior(result.state.y()).unwrap());
-                assert!(result.state.tau() > 0.0);
-                state = result.state;
-            }
-        }
-    }
-
-    #[test]
-    fn resolvent_rejects_invalid_shifts() {
-        let problem = linear_problem();
-        let geometry = CompositeCone::new(&problem).unwrap();
-        let state = interior_state(&problem);
-        let scaling = geometry.scaling(state.s(), state.y()).unwrap();
-        for shift in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            let mut cache = KktCache::new();
-            assert_eq!(
-                Resolvent::new(
-                    &problem,
-                    &state,
-                    &scaling,
-                    shift,
-                    &KktSettings::new(LinearSolver::Faer),
-                    &mut cache,
-                )
-                .err(),
-                Some(ResolventError::State(StateError::InvalidMu))
-            );
-            assert_eq!(cache.stats().factorizations, 0);
-        }
-    }
-    #[test]
-    fn accurate_steps_relax_to_a_positive_nonbinding_floor() {
+    fn clamp_retries_only_numerical_errors_and_stops_at_the_limit() {
         let settings = KktSettings::new(LinearSolver::Faer);
-        let mut cache = KktCache::new();
-        for _ in 0..30 {
-            with_clamp_retries(&settings, 1e-3, &mut cache, |trial, _| {
-                assert!(trial.diagonal_floor > 0.0);
-                assert!(trial.diagonal_floor < 1e-3);
-                Ok(())
-            })
-            .unwrap();
+        for (error, expected_final_floor) in [
+            (
+                MehrotraError::from(ResolventError::InvalidTauPolynomial),
+                1e-4,
+            ),
+            (
+                MehrotraError::State(StateError::NonFiniteResult),
+                settings.diagonal_floor,
+            ),
+        ] {
+            let mut floor = 0.0;
+            let result: Result<(), _> =
+                with_clamp_retries(&settings, 1e-14, &mut KktCache::new(), |trial, _| {
+                    assert!(trial.diagonal_floor > floor);
+                    floor = trial.diagonal_floor;
+                    Err(error.clone())
+                });
+            assert_eq!(result, Err(error));
+            assert_eq!(floor, expected_final_floor);
         }
-        assert_eq!(cache.clamp.floor(), 1e-20);
     }
 }

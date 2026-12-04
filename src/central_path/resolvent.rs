@@ -1,13 +1,8 @@
-//! Closed-form resolvent for the Josephy--Newton step (`subsec:josephy_newton`, `thm:resolvent`).
+//! Closed-form trial point for the Josephy--Newton step (Proposition 5.1).
 //!
-//! `Resolvent::new` factors the preconditioner and caches the
-//! target-system solve `eq:cached_data_solve`, returning the predictor increment
-//! computed alongside it.
-//! Each target/surrogate supplies the changing right-hand side of
-//! `eq:surrogate_rhs`. `solve_increment_rhs` evaluates the same equations in
-//! increments about the current iterate to avoid cancellation, solves the scalar
-//! quadratic for tau, and reconstructs x and y. Sparse assembly, elimination,
-//! and full-system refinement live in `kkt_solver`.
+//! Both trials solve the same shifted system with the surrogate RHS of Eq. (30).
+//! The first solve also computes the shared data column (x″, y″) of Eq. (27).
+//! We evaluate the equations in increments about the current iterate.
 
 use std::cell::OnceCell;
 
@@ -16,7 +11,7 @@ use thiserror::Error;
 
 use super::{
     kkt_solver::{KktCache, KktError},
-    state::{State, StateError},
+    state::State,
 };
 
 use crate::{
@@ -28,8 +23,6 @@ use crate::{
 /// Failures while constructing or evaluating the resolvent.
 #[derive(Clone, Debug, Error, PartialEq)]
 pub(crate) enum ResolventError {
-    #[error(transparent)]
-    State(#[from] StateError),
     #[error(transparent)]
     LinearSystem(#[from] LinearSystemError),
     #[error(transparent)]
@@ -45,12 +38,11 @@ impl ResolventError {
             Self::LinearSystem(error) => error.is_numerical(),
             Self::Kkt(error) => error.is_numerical(),
             Self::InvalidTauPolynomial => true,
-            Self::State(_) => false,
         }
     }
 }
 
-/// One solution of the shifted system of Theorem "closed-form resolvent step".
+/// The embedding point u = (x, y, τ) returned by Proposition 5.1.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ResolventSolution {
     /// Contiguous primal/dual result, moved directly into an accepted State.
@@ -58,11 +50,6 @@ pub(crate) struct ResolventSolution {
     pub(crate) x_len: usize,
     /// Nonnegative subproblem candidate; the accepted iterate stays positive.
     pub(crate) tau: f64,
-    /// The `y` increment from the current iterate before it is added, kept
-    /// only when coupled cone blocks need it. Their `H` grows like `1 / mu`
-    /// in some directions, so `H (y_new - y)` from rounded points would carry
-    /// an error of order `eps ||H|| ||y||`.
-    pub(crate) dy: Option<Vec<f64>>,
 }
 
 impl ResolventSolution {
@@ -75,6 +62,59 @@ impl ResolventSolution {
     }
 }
 
+/// Borrowed embedding coordinates used as the surrogate in Eq. (30).
+pub(super) struct SurrogatePoint<'a> {
+    pub(super) x: &'a [f64],
+    pub(super) y: &'a [f64],
+    pub(super) tau: f64,
+}
+
+impl<'a> From<&'a State> for SurrogatePoint<'a> {
+    fn from(state: &'a State) -> Self {
+        Self {
+            x: state.x(),
+            y: state.y(),
+            tau: state.tau(),
+        }
+    }
+}
+
+impl<'a> From<&'a ResolventSolution> for SurrogatePoint<'a> {
+    fn from(point: &'a ResolventSolution) -> Self {
+        Self {
+            x: point.x(),
+            y: point.y(),
+            tau: point.tau,
+        }
+    }
+}
+
+/// The undamped trial (x, s, y, τ), with the dual step used to recover s.
+pub(super) struct TrialPoint {
+    pub(super) embedding: ResolventSolution,
+    pub(super) s: Vec<f64>,
+    dy: Vec<f64>,
+}
+
+impl TrialPoint {
+    /// Keep the embedding point as the surrogate and return (Δs, Δy).
+    pub(super) fn into_steps(self, state: &State) -> (ResolventSolution, Vec<f64>, Vec<f64>) {
+        let mut ds = self.s;
+        for (trial, &current) in ds.iter_mut().zip(state.s()) {
+            *trial -= current;
+        }
+        (self.embedding, ds, self.dy)
+    }
+}
+
+/// Quadratic terms of the shared column (x″, y″), computed once per factorization.
+#[derive(Clone, Copy)]
+struct DataColumnTerms {
+    theta_2: f64,
+    /// (x″)ᵀ P x″.
+    x2_px2: f64,
+}
+
 /// The factorized shifted matrix and its target-independent column.
 pub(crate) struct Resolvent<'a> {
     problem: &'a Problem,
@@ -85,13 +125,11 @@ pub(crate) struct Resolvent<'a> {
     d_diagonal: Vec<f64>,
     /// Present only when the preconditioner modifies the true diagonal.
     d_factor: Option<Vec<f64>>,
-    alpha: f64,
+    data_column_terms: Option<DataColumnTerms>,
     /// P x_a + A' y_a + c tau_a, without any resolvent shift.
     dual_residual: Vec<f64>,
     /// b tau_a - A x_a, without forming and then subtracting the slack.
     primal_rhs: Vec<f64>,
-    /// d_x' P d_x, shared by every increment polynomial.
-    direction_quadratic: f64,
     /// Current iterate, not the corrector surrogate, for the tau fallback.
     state: &'a State,
     /// Computed only if a root fails; shared by subsequent RHS solves.
@@ -107,20 +145,15 @@ struct TauFallback {
 }
 
 impl<'a> Resolvent<'a> {
-    /// Factorize a diagonally clamped preconditioner for the true system
-    /// `[P + shift I, A^T; A, -(H + shift I)]`, then refine its `(-c, b)` and
-    /// predictor solves. Return the predictor increment for reconstruction.
-    pub(crate) fn new(
+    /// Factor the preconditioner for K_k and form the feasibility residuals at u_k.
+    pub(super) fn factor(
         problem: &'a Problem,
         state: &'a State,
         scaling: &'a ConeScaling<'a>,
         shift: f64,
         kkt: &KktSettings,
         cache: &'a mut KktCache,
-    ) -> Result<(Self, Vec<f64>), ResolventError> {
-        if !shift.is_finite() || shift <= 0.0 {
-            return Err(StateError::InvalidMu.into());
-        }
+    ) -> Result<Self, ResolventError> {
         let h_diagonal = scaling.kkt_diagonal();
         let d_diagonal = h_diagonal
             .iter()
@@ -134,7 +167,6 @@ impl<'a> Resolvent<'a> {
         });
         let factor_diagonal = d_factor.as_deref().unwrap_or(&d_diagonal);
         cache.prepare(problem, scaling, shift, factor_diagonal, kkt)?;
-        let n = problem.variable_count();
         let mut dual_residual = problem.p_mul(state.x());
         for (out, c) in dual_residual.iter_mut().zip(problem.c()) {
             *out += state.tau() * c;
@@ -149,85 +181,144 @@ impl<'a> Resolvent<'a> {
             |product| [product],
         );
         crate::linear_algebra::scale(&mut primal_rhs, -1.0);
-        let predictor_rhs = dual_residual
-            .iter()
-            .map(|rd| -rd)
-            .chain(primal_rhs.iter().copied())
-            .collect::<Vec<_>>();
-        let predictor_increment = cache.prepare_direction(
+        Ok(Self {
             problem,
+            cache,
             scaling,
             shift,
-            &d_diagonal,
-            factor_diagonal,
-            &predictor_rhs,
-        )?;
-        let (x2, y2) = cache.direction().split_at(n);
-        // Positive identity from the KKT equations, with d = H + shift I.
-        let alpha = tau_leading_coefficient(scaling, shift, x2, y2, &d_diagonal);
-        let direction_quadratic = problem
-            .p_mul_opt(x2)
-            .as_ref()
-            .map_or(0.0, |px2| dot(x2, px2));
-        Ok((
-            Self {
-                problem,
-                cache,
-                scaling,
-                shift,
-                d_diagonal,
-                d_factor,
-                alpha,
-                dual_residual,
-                primal_rhs,
-                direction_quadratic,
-                state,
-                fallback: OnceCell::new(),
-            },
-            predictor_increment,
-        ))
+            d_diagonal,
+            d_factor,
+            data_column_terms: None,
+            dual_residual,
+            primal_rhs,
+            state,
+            fallback: OnceCell::new(),
+        })
     }
 
-    pub(crate) fn dual_residual(&self) -> &[f64] {
-        &self.dual_residual
-    }
-
-    pub(crate) fn primal_rhs(&self) -> &[f64] {
-        &self.primal_rhs
-    }
-
-    /// Solve K u = residual about the current iterate and recover
-    /// z = z_a + u + (tau - tau_a) d. Callers can form residual directly,
-    /// avoiding cancellation of H y with s and shifted anchor terms.
-    pub(crate) fn solve_increment_rhs(
+    /// Solve Eq. (30) and recover the trial slack from Eq. (36).
+    pub(super) fn solve_trial<'s>(
         &mut self,
-        residual: &[f64],
+        surrogate: impl Into<SurrogatePoint<'s>>,
+        target_mu: f64,
+        correction: Option<Vec<f64>>,
+    ) -> Result<TrialPoint, ResolventError> {
+        let surrogate = surrogate.into();
+        // r = (μ_k - μ) u_surrogate + (0, s_k + μ y_k⁻¹ + δ, 0).
+        // Form its increment RHS about u_k, using H y_k = s_k.
+        let n = self.state.x().len();
+        let m = self.state.y().len();
+        let centering = (target_mu != 0.0).then(|| {
+            let mut target = vec![0.0; m];
+            self.scaling
+                .centering_target(self.state.y(), target_mu, &mut target);
+            target
+        });
+        let mut rhs = Vec::with_capacity(n + m);
+        rhs.extend((0..n).map(|i| {
+            let x = surrogate.x[i];
+            let r = -self.dual_residual[i] + self.shift * (x - self.state.x()[i]);
+            if target_mu == 0.0 {
+                r
+            } else {
+                r - target_mu * x
+            }
+        }));
+        rhs.extend((0..m).map(|i| {
+            let y = surrogate.y[i];
+            let mut r = self.primal_rhs[i] - self.shift * (y - self.state.y()[i]);
+            if let Some(target) = &centering {
+                r = r + target_mu * y - target[i];
+            }
+            if let Some(values) = &correction {
+                r -= values[i];
+            }
+            r
+        }));
+        let r_tau = (self.shift - target_mu) * surrogate.tau;
+        let (embedding, dy) = self.solve_increment_rhs(&rhs, r_tau, target_mu)?;
+        // Eq. (36): s = μ y_k⁻¹ − H Δy + δ. Reuse the RHS storage for H Δy.
+        rhs.truncate(m);
+        self.scaling.mul(&dy, &mut rhs);
+        let slack = rhs
+            .into_iter()
+            .enumerate()
+            .map(|(i, h_dy)| match &centering {
+                Some(target) => target[i] - h_dy,
+                None => -h_dy,
+            });
+        let s = if let Some(mut correction) = correction {
+            for (value, s) in correction.iter_mut().zip(slack) {
+                *value += s;
+            }
+            correction
+        } else {
+            slack.collect()
+        };
+        Ok(TrialPoint { embedding, s, dy })
+    }
+
+    fn solve_increment_rhs(
+        &mut self,
+        rhs: &[f64],
         r_tau: f64,
-        mu: f64,
-    ) -> Result<ResolventSolution, ResolventError> {
-        if !r_tau.is_finite() || !mu.is_finite() || mu < 0.0 {
+        target_mu: f64,
+    ) -> Result<(ResolventSolution, Vec<f64>), ResolventError> {
+        if !r_tau.is_finite() || !target_mu.is_finite() || target_mu < 0.0 {
             return Err(ResolventError::InvalidTauPolynomial);
         }
-        let increment = self.cache.solve(
-            self.problem,
-            self.scaling,
-            self.shift,
-            &self.d_diagonal,
-            self.d_factor.as_deref().unwrap_or(&self.d_diagonal),
-            residual,
-        )?;
-        self.reconstruct_increment(increment, r_tau, mu)
+        let d_factor = self.d_factor.as_deref().unwrap_or(&self.d_diagonal);
+        // Batch the first trial RHS with (-c, b); subsequent trials reuse its column.
+        let (increment, terms) = if let Some(terms) = self.data_column_terms {
+            let increment = self.cache.solve(
+                self.problem,
+                self.scaling,
+                self.shift,
+                &self.d_diagonal,
+                d_factor,
+                rhs,
+            )?;
+            (increment, terms)
+        } else {
+            let increment = self.cache.prepare_direction(
+                self.problem,
+                self.scaling,
+                self.shift,
+                &self.d_diagonal,
+                d_factor,
+                rhs,
+            )?;
+            let (x2, y2) = self
+                .cache
+                .direction()
+                .split_at(self.problem.variable_count());
+            let terms = DataColumnTerms {
+                theta_2: tau_leading_coefficient(
+                    self.scaling,
+                    self.shift,
+                    x2,
+                    y2,
+                    &self.d_diagonal,
+                ),
+                x2_px2: self
+                    .problem
+                    .p_mul_opt(x2)
+                    .as_ref()
+                    .map_or(0.0, |px2| dot(x2, px2)),
+            };
+            self.data_column_terms = Some(terms);
+            (increment, terms)
+        };
+        Ok(self.reconstruct_increment(increment, r_tau, target_mu, terms))
     }
 
-    pub(crate) fn reconstruct_increment(
+    fn reconstruct_increment(
         &mut self,
         mut increment: Vec<f64>,
         r_tau: f64,
-        mu: f64,
-    ) -> Result<ResolventSolution, ResolventError> {
-        if !r_tau.is_finite() || !mu.is_finite() || mu < 0.0 {
-            return Err(ResolventError::InvalidTauPolynomial);
-        }
+        target_mu: f64,
+        terms: DataColumnTerms,
+    ) -> (ResolventSolution, Vec<f64>) {
         let n = self.problem.variable_count();
         let anchor_tau = self.state.tau();
         let mut base = self.cache.take_reconstruction();
@@ -236,56 +327,68 @@ impl<'a> Resolvent<'a> {
         let (base_x, base_y) = base.split_at_mut(n);
         crate::linear_algebra::add_assign(base_x, self.state.x());
         crate::linear_algebra::add_assign(base_y, self.state.y());
-        let (delta_tau, tau) = match self.solve_tau_increment(&base, r_tau, mu) {
+        let (delta_tau, tau) = match self.solve_tau_increment(&base, r_tau, target_mu, terms) {
             Some(solution) => solution,
             None => {
                 // The fallback expects the point-coordinate particular solution.
-                crate::linear_algebra::update(
-                    &mut base,
-                    self.cache.direction(),
-                    |base, direction| (-anchor_tau).mul_add(direction, base),
-                );
+                for (value, &direction) in base.iter_mut().zip(self.cache.direction()) {
+                    *value = (-anchor_tau).mul_add(direction, *value);
+                }
                 let q_constant = q_dot(self.problem, &base);
-                let tau = self.linearized_tau(&base, q_constant, r_tau, mu);
+                let tau = self.linearized_tau(&base, q_constant, r_tau, target_mu);
                 (tau - anchor_tau, tau)
             }
         };
         self.cache.put_reconstruction(base);
-        crate::linear_algebra::update(
-            &mut increment,
-            self.cache.direction(),
-            |increment, direction| delta_tau.mul_add(direction, increment),
-        );
-        let dy = self.scaling.is_coupled().then(|| increment[n..].to_vec());
+        for (value, &direction) in increment.iter_mut().zip(self.cache.direction()) {
+            *value = delta_tau.mul_add(direction, *value);
+        }
+        // Keep the solved increment on coupled rows before rounding y_k + Δy.
+        let coupled_dy = self.scaling.is_coupled().then(|| increment[n..].to_vec());
         let (x, y) = increment.split_at_mut(n);
         crate::linear_algebra::add_assign(x, self.state.x());
         crate::linear_algebra::add_assign(y, self.state.y());
-        Ok(ResolventSolution {
-            xy: increment,
-            x_len: n,
-            tau,
+        let mut dy = y
+            .iter()
+            .zip(self.state.y())
+            .map(|(trial, current)| trial - current)
+            .collect::<Vec<_>>();
+        if let Some(exact) = coupled_dy {
+            self.scaling.adopt_coupled_rows(&mut dy, &exact);
+        }
+        (
+            ResolventSolution {
+                xy: increment,
+                x_len: n,
+                tau,
+            },
             dy,
-        })
+        )
     }
 
-    /// Substitute z = base + delta_tau * direction and
-    /// tau = anchor_tau + delta_tau into the same scalar resolvent equation.
+    /// Proposition 5.1 writes z = z′ + τ z″. Here direction = z″,
+    /// base = z′ + τ_k z″, and z = base + Δτ z″ with Δτ = τ - τ_k.
     /// Both LP and QP use the existing scaled quadratic-root routine.
-    fn solve_tau_increment(&self, base: &[f64], r_tau: f64, mu: f64) -> Option<(f64, f64)> {
+    fn solve_tau_increment(
+        &self,
+        base: &[f64],
+        r_tau: f64,
+        mu: f64,
+        terms: DataColumnTerms,
+    ) -> Option<(f64, f64)> {
         let n = self.problem.variable_count();
         let anchor_tau = self.state.tau();
         let q_base = q_dot(self.problem, base);
         let g = self.shift * anchor_tau - r_tau - q_base;
-        // h(d) = shift - alpha - d_x' P d_x from the KKT equations.
-        // Use the same positive identity as the leading coefficient, rather
-        // than separately summing the data column's potentially large terms.
-        let mut b = self.alpha * anchor_tau + g + anchor_tau * self.direction_quadratic;
+        // From Eq. (27), q(z″) = shift - θ₂ - (x″)ᵀ P x″. Reuse the
+        // positive expression for θ₂ in the linear coefficient as well.
+        let mut b = terms.theta_2 * anchor_tau + g + anchor_tau * terms.x2_px2;
         let mut c = anchor_tau * g - mu;
         if let Some(p_base) = self.problem.p_mul_opt(&base[..n]) {
             b -= 2.0 * dot(&self.cache.direction()[..n], &p_base);
             c -= dot(&base[..n], &p_base);
         }
-        let delta_tau = quadratic_root(self.alpha, b, c, 1e-9)?;
+        let delta_tau = quadratic_root(terms.theta_2, b, c, 1e-9)?;
         let tau = anchor_tau + delta_tau;
         if !tau.is_finite() || tau < -1e-10 {
             return None;
