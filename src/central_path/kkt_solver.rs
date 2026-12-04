@@ -1003,11 +1003,10 @@ mod cache_tests {
                     let actual = paired
                         .prepare_direction(&problem, &scaling, shift, &target, &factor, &rhs)
                         .unwrap();
-                    assert_relative_eq!(actual, expected, epsilon = 1e-12, max_relative = 1e-12);
+                    assert_relative_eq!(actual, expected, max_relative = 1e-12);
                     assert_relative_eq!(
                         paired.direction(),
                         separate.direction(),
-                        epsilon = 1e-12,
                         max_relative = 1e-12
                     );
                     assert_eq!(paired.stats(), separate.stats());
