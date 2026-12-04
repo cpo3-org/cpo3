@@ -156,7 +156,7 @@ impl State {
                 .xy
                 .iter()
                 .chain(&self.s)
-                .all(|value| (value * scale).is_finite())
+                .fold(true, |finite, value| finite & (value * scale).is_finite())
         {
             return Err(StateError::NonFiniteResult);
         }
