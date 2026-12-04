@@ -330,7 +330,7 @@ pub(crate) fn initial_state(
 mod tests {
     use super::*;
     use crate::{Cone, LinearSolver, Problem};
-    use approx::assert_relative_eq;
+    use approx::{assert_abs_diff_eq, assert_relative_eq};
     use std::f64::consts::SQRT_2;
 
     /// `||(x, y, tau)||`, the embedding sphere radius of a state.
@@ -408,18 +408,8 @@ mod tests {
             assert_eq!(state.x(), [0.0]);
             assert_eq!(state.y(), [0.0, beta.sqrt()]);
             assert_eq!(state.s(), [0.0, beta.sqrt()]);
-            assert_relative_eq!(
-                state.duality_measure(&geometry),
-                beta,
-                epsilon = 1e-12,
-                max_relative = 1e-12
-            );
-            assert_relative_eq!(
-                sphere_radius(&state),
-                SQRT_2,
-                epsilon = 1e-12,
-                max_relative = 1e-12
-            );
+            assert_relative_eq!(state.duality_measure(&geometry), beta, max_relative = 1e-12);
+            assert_relative_eq!(sphere_radius(&state), SQRT_2, max_relative = 1e-12);
             state.validate(&problem, &geometry).unwrap();
             assert_eq!(report.start, InitialStart::Canonical);
             assert_ne!(scaled.unscale_s(state.s()), state.s());
@@ -444,26 +434,16 @@ mod tests {
         // The unscaled point (3, 4 | 1, 2 | 1) has norm sqrt(31); the sphere
         // of the two-dimensional orthant has radius sqrt(3).
         let tau = state.tau();
-        assert_relative_eq!(
-            tau,
-            (3.0_f64 / 31.0).sqrt(),
-            epsilon = 1e-6,
-            max_relative = 1e-6
-        );
-        assert_relative_eq!(
-            sphere_radius(&state),
-            3.0_f64.sqrt(),
-            epsilon = 1e-12,
-            max_relative = 1e-12
-        );
+        assert_relative_eq!(tau, (3.0_f64 / 31.0).sqrt(), max_relative = 1e-6);
+        assert_relative_eq!(sphere_radius(&state), 3.0_f64.sqrt(), max_relative = 1e-12);
         for (actual, expected) in state.x().iter().zip([3.0, 4.0]) {
-            assert_relative_eq!(actual / tau, expected, epsilon = 1e-6, max_relative = 1e-6);
+            assert_relative_eq!(actual / tau, expected, max_relative = 1e-6);
         }
         for (actual, expected) in state.s().iter().zip([1.0, 1.0]) {
-            assert_relative_eq!(actual / tau, expected, epsilon = 1e-6, max_relative = 1e-6);
+            assert_relative_eq!(actual / tau, expected, max_relative = 1e-6);
         }
         for (actual, expected) in state.y().iter().zip([1.0, 2.0]) {
-            assert_relative_eq!(actual / tau, expected, epsilon = 1e-6, max_relative = 1e-6);
+            assert_relative_eq!(actual / tau, expected, max_relative = 1e-6);
         }
     }
 
@@ -482,40 +462,30 @@ mod tests {
         assert_eq!(report.start, InitialStart::Cvxopt);
         let tau = state.tau();
         assert!(tau > 0.0 && tau < 1.0);
-        assert_relative_eq!(
-            sphere_radius(&state),
-            3.0_f64.sqrt(),
-            epsilon = 1e-12,
-            max_relative = 1e-12
-        );
+        assert_relative_eq!(sphere_radius(&state), 3.0_f64.sqrt(), max_relative = 1e-12);
         let x = state.x().iter().map(|v| v / tau).collect::<Vec<_>>();
         let s = state.s().iter().map(|v| v / tau).collect::<Vec<_>>();
         let y = state.y().iter().map(|v| v / tau).collect::<Vec<_>>();
         let ax = matrix_mul(problem.a(), &x);
         // The equality row holds exactly and its slack is exactly zero.
-        assert_relative_eq!(ax[0], problem.b()[0], epsilon = 1e-6, max_relative = 1e-6);
+        assert_relative_eq!(ax[0], problem.b()[0], max_relative = 1e-6);
         assert_eq!(state.s()[0], 0.0);
         // Cone rows: the raw least-squares point has y = A x - b = -s, and
         // both vectors are shifted by one constant each to a minimum of one.
         let raw_s = [problem.b()[1] - ax[1], problem.b()[2] - ax[2]];
         let s_shift = [s[1] - raw_s[0], s[2] - raw_s[1]];
         let y_shift = [y[1] + raw_s[0], y[2] + raw_s[1]];
-        assert_relative_eq!(s_shift[0], s_shift[1], epsilon = 1e-6, max_relative = 1e-6);
-        assert_relative_eq!(y_shift[0], y_shift[1], epsilon = 1e-6, max_relative = 1e-6);
+        assert_relative_eq!(s_shift[0], s_shift[1], max_relative = 1e-6);
+        assert_relative_eq!(y_shift[0], y_shift[1], max_relative = 1e-6);
         assert!(s_shift[0] >= 0.0 && y_shift[0] >= 0.0);
-        assert_relative_eq!(s[1].min(s[2]), 1.0, epsilon = 1e-6, max_relative = 1e-6);
-        assert_relative_eq!(y[1].min(y[2]), 1.0, epsilon = 1e-6, max_relative = 1e-6);
+        assert_relative_eq!(s[1].min(s[2]), 1.0, max_relative = 1e-6);
+        assert_relative_eq!(y[1].min(y[2]), 1.0, max_relative = 1e-6);
         // The unshifted duals satisfy the first block, P x + A' y + c = 0.
         let raw_y = [y[0], -raw_s[0], -raw_s[1]];
         let px = problem.p_mul(&x);
         let aty = matrix_transpose_mul(problem.a(), &raw_y);
         for i in 0..2 {
-            assert_relative_eq!(
-                px[i] + aty[i] + problem.c()[i],
-                0.0,
-                epsilon = 1e-6,
-                max_relative = 1e-6
-            );
+            assert_abs_diff_eq!(px[i] + aty[i] + problem.c()[i], 0.0, epsilon = 1e-6);
         }
     }
 
@@ -650,18 +620,8 @@ mod tests {
         assert_eq!(state.s()[1], 0.0);
         assert_eq!(state.s()[4], 0.0);
         for (i, expected) in [(1, -2.0), (3, 4.0), (4, 7.0)] {
-            assert_relative_eq!(
-                state.y()[i] / state.tau(),
-                expected,
-                epsilon = 1e-12,
-                max_relative = 1e-12
-            );
+            assert_relative_eq!(state.y()[i] / state.tau(), expected, max_relative = 1e-12);
         }
-        assert_relative_eq!(
-            state.s()[2] / state.tau(),
-            2.0,
-            epsilon = 1e-12,
-            max_relative = 1e-12
-        );
+        assert_relative_eq!(state.s()[2] / state.tau(), 2.0, max_relative = 1e-12);
     }
 }
