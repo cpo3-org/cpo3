@@ -61,7 +61,11 @@ fn soc_case(id: &'static str, cost: f64, row: usize, value: f64, b: Vec<f64>) ->
 #[library_benchmark(teardown = record)]
 #[bench::sc50a(mps_case("sc50a", "netlib/SC50A.mps.gz"))]
 #[bench::lotfi(mps_case("lotfi", "netlib/LOTFI.mps.gz"))]
+#[bench::afiro(mps_case("afiro", "netlib/AFIRO.mps.gz"))]
+#[bench::scfxm1(mps_case("scfxm1", "netlib/SCFXM1.mps.gz"))]
 #[bench::primalc5(mps_case("primalc5", "maros-meszaros/PRIMALC5.mps.gz"))]
+#[bench::qafiro(mps_case("qafiro", "maros-meszaros/QAFIRO.mps.gz"))]
+#[bench::cvxqp1_s(mps_case("cvxqp1_s", "maros-meszaros/CVXQP1_S.mps.gz"))]
 #[bench::soc2d(soc_case("soc2d", 50.0, 0, -1.0, vec![300.0, 300.0]))]
 #[bench::soc3d(soc_case("soc3d", 20.0, 1, 1.0, vec![122.0, 0.0, 120.0]))]
 fn solve(case: Case) -> (Case, Result<Solution, SolveError>) {
