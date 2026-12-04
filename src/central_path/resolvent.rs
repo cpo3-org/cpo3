@@ -32,8 +32,6 @@
 //!
 //! Both trials share the column z″. The cone scaling H represents the paper's D_k.
 
-use std::cell::OnceCell;
-
 use crate::linear_algebra::dot;
 use thiserror::Error;
 
@@ -160,17 +158,6 @@ pub(crate) struct Resolvent<'a> {
     /// b τ_k − A x_k.
     primal_rhs: Vec<f64>,
     state: &'a State,
-    /// Computed only if a root fails; shared by subsequent RHS solves.
-    fallback: OnceCell<TauFallback>,
-}
-
-/// Shared projections for §6.7, with p_k = P x_k and q(z) = cᵀx + bᵀy.
-struct TauFallback {
-    p_k: Option<Vec<f64>>,
-    q_z_k: f64,
-    q_z_double_prime: f64,
-    x_k_p_k: f64,
-    p_k_x_double_prime: f64,
 }
 
 impl<'a> Resolvent<'a> {
@@ -221,7 +208,6 @@ impl<'a> Resolvent<'a> {
             dual_residual,
             primal_rhs,
             state,
-            fallback: OnceCell::new(),
         })
     }
 
@@ -400,40 +386,30 @@ impl<'a> Resolvent<'a> {
     fn fallback_tau(&self, z_prime: &[f64], d: &[f64], r_tau: f64, mu: f64) -> f64 {
         let n = self.problem.variable_count();
         let tau_k = self.state.tau();
-        let cached = self.fallback.get_or_init(|| {
-            let p_k = self.problem.p_mul_opt(self.state.x());
-            TauFallback {
-                q_z_k: dot(self.problem.c(), self.state.x())
-                    + dot(self.problem.b(), self.state.y()),
-                q_z_double_prime: q_dot(self.problem, self.cache.direction()),
-                x_k_p_k: p_k.as_ref().map_or(0.0, |p| dot(self.state.x(), p)),
-                p_k_x_double_prime: p_k
-                    .as_ref()
-                    .map_or(0.0, |p| dot(p, &self.cache.direction()[..n])),
-                p_k,
-            }
-        });
         // First linearize xᵀPx at x_k and substitute z = z′ + τ z″.
+        let x_k = self.state.x();
+        let z_double_prime = self.cache.direction();
+        let p_k = self.problem.p_mul_opt(x_k);
         let q_z_prime = q_dot(self.problem, z_prime);
-        let p_k_x_prime = cached.p_k.as_ref().map_or(0.0, |p| dot(p, &z_prime[..n]));
-        let a = self.shift - cached.q_z_double_prime;
-        let b = -r_tau - q_z_prime - 2.0 * cached.p_k_x_double_prime;
-        let c = -mu + cached.x_k_p_k - 2.0 * p_k_x_prime;
+        let q_z_double_prime = q_dot(self.problem, z_double_prime);
+        let x_k_p_k = p_k.as_ref().map_or(0.0, |p| dot(x_k, p));
+        let p_k_x_prime = p_k.as_ref().map_or(0.0, |p| dot(p, &z_prime[..n]));
+        let p_k_x_double_prime = p_k.as_ref().map_or(0.0, |p| dot(p, &z_double_prime[..n]));
+        let a = self.shift - q_z_double_prime;
+        let b = -r_tau - q_z_prime - 2.0 * p_k_x_double_prime;
+        let c = -mu + x_k_p_k - 2.0 * p_k_x_prime;
         let candidate = quadratic_root(a, b, c, 0.0).unwrap_or_else(|| {
             // Linearize g at u_k along Δz = d + Δτ z″ using the solved increment d.
+            let q_z_k = dot(self.problem.c(), x_k) + dot(self.problem.b(), self.state.y());
             let q_d = q_dot(self.problem, d);
-            let p_k_d_x = cached.p_k.as_ref().map_or(0.0, |p| dot(p, &d[..n]));
-            let g_k = self.shift * tau_k * tau_k
-                - r_tau * tau_k
-                - tau_k * cached.q_z_k
-                - mu
-                - cached.x_k_p_k;
+            let p_k_d_x = p_k.as_ref().map_or(0.0, |p| dot(p, &d[..n]));
+            let g_k = self.shift * tau_k * tau_k - r_tau * tau_k - tau_k * q_z_k - mu - x_k_p_k;
             let numerator = g_k - tau_k * q_d - 2.0 * p_k_d_x;
             let denominator = 2.0 * self.shift * tau_k
                 - r_tau
-                - cached.q_z_k
-                - tau_k * cached.q_z_double_prime
-                - 2.0 * cached.p_k_x_double_prime;
+                - q_z_k
+                - tau_k * q_z_double_prime
+                - 2.0 * p_k_x_double_prime;
             if denominator.abs() < 1e-16 {
                 tau_k
             } else {
@@ -520,6 +496,7 @@ fn tau_leading_coefficient(
     scaling.shifted_quadratic_form(primal, shift, d, y)
 }
 
+/// q(z) = cᵀx + bᵀy for z = (x, y).
 fn q_dot(problem: &Problem, vector: &[f64]) -> f64 {
     let (x, y) = vector.split_at(problem.variable_count());
     dot(problem.c(), x) + dot(problem.b(), y)

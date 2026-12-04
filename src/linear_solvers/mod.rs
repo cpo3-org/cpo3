@@ -267,7 +267,9 @@ impl Factorization {
         rhs: &[f64],
         out: &mut Vec<f64>,
     ) -> Result<(), LinearSystemError> {
-        solve_into(&mut self.inner, rhs, out)
+        out.clear();
+        out.extend_from_slice(rhs);
+        self.inner.solve_in_place(out, 1)
     }
 
     /// Solve a caller-owned RHS in place.
@@ -275,22 +277,12 @@ impl Factorization {
         &mut self,
         rhs: &mut [f64],
     ) -> Result<(), LinearSystemError> {
-        self.inner.solve_in_place(rhs)
+        self.inner.solve_in_place(rhs, 1)
     }
 
     /// Apply the factors to two column-major right-hand sides together.
     pub(crate) fn solve_pair_in_place(&mut self, rhs: &mut [f64]) -> Result<(), LinearSystemError> {
-        validate_rhs(2 * self.inner.dim(), rhs)?;
-        match &mut self.inner {
-            FactorizationInner::Faer(factor) => factor.solve_in_place(rhs, 2)?,
-            #[cfg(all(feature = "accelerate", target_os = "macos"))]
-            FactorizationInner::Accelerate(factor) => factor.solve_in_place(rhs, 2)?,
-            #[cfg(feature = "cholmod")]
-            FactorizationInner::Cholmod(factor) => factor.solve_in_place(rhs, 2)?,
-            #[cfg(feature = "pardiso")]
-            FactorizationInner::Pardiso(factor) => factor.solve_in_place(rhs, 2)?,
-        }
-        validate_solution(rhs)
+        self.inner.solve_in_place(rhs, 2)
     }
 
     /// Update the compact variable entries in the order of their positions.
@@ -335,16 +327,6 @@ impl Factorization {
     }
 }
 
-fn solve_into(
-    inner: &mut FactorizationInner,
-    rhs: &[f64],
-    out: &mut Vec<f64>,
-) -> Result<(), LinearSystemError> {
-    out.clear();
-    out.extend_from_slice(rhs);
-    inner.solve_in_place(out)
-}
-
 impl FactorizationInner {
     fn dim(&self) -> usize {
         match self {
@@ -358,18 +340,18 @@ impl FactorizationInner {
         }
     }
 
-    fn solve_in_place(&mut self, vector: &mut [f64]) -> Result<(), LinearSystemError> {
-        validate_rhs(self.dim(), vector)?;
+    fn solve_in_place(&mut self, rhs: &mut [f64], columns: usize) -> Result<(), LinearSystemError> {
+        validate_rhs(self.dim() * columns, rhs)?;
         match self {
-            Self::Faer(factorization) => factorization.solve_in_place(vector, 1),
+            Self::Faer(factorization) => factorization.solve_in_place(rhs, columns),
             #[cfg(all(feature = "accelerate", target_os = "macos"))]
-            Self::Accelerate(factorization) => factorization.solve_in_place(vector, 1),
+            Self::Accelerate(factorization) => factorization.solve_in_place(rhs, columns),
             #[cfg(feature = "cholmod")]
-            Self::Cholmod(factorization) => factorization.solve_in_place(vector, 1),
+            Self::Cholmod(factorization) => factorization.solve_in_place(rhs, columns),
             #[cfg(feature = "pardiso")]
-            Self::Pardiso(factorization) => factorization.solve_in_place(vector, 1),
+            Self::Pardiso(factorization) => factorization.solve_in_place(rhs, columns),
         }?;
-        validate_solution(vector)
+        validate_solution(rhs)
     }
 }
 
