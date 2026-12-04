@@ -50,8 +50,6 @@ pub(crate) struct ResolventSolution {
     pub(crate) x_len: usize,
     /// Nonnegative subproblem candidate; the accepted iterate stays positive.
     pub(crate) tau: f64,
-    /// KKT dual increment saved before adding y_k, for use on coupled cone rows.
-    coupled_dy: Option<Vec<f64>>,
 }
 
 impl ResolventSolution {
@@ -61,19 +59,6 @@ impl ResolventSolution {
 
     pub(crate) fn y(&self) -> &[f64] {
         &self.xy[self.x_len..]
-    }
-
-    fn dual_displacement(&self, state: &State, scaling: &ConeScaling<'_>) -> Vec<f64> {
-        let mut dy: Vec<_> = self
-            .y()
-            .iter()
-            .zip(state.y())
-            .map(|(trial, current)| trial - current)
-            .collect();
-        if let Some(exact) = &self.coupled_dy {
-            scaling.adopt_coupled_rows(&mut dy, exact);
-        }
-        dy
     }
 }
 
@@ -104,32 +89,21 @@ impl<'a> From<&'a ResolventSolution> for SurrogatePoint<'a> {
     }
 }
 
-/// Terms for recovering the trial slack from Eq. (36), s = μ y_k⁻¹ − H Δy + δ.
-pub(super) struct TrialSlack {
-    centering: Option<Vec<f64>>,
-    correction: Option<Vec<f64>>,
-    product: Vec<f64>,
+/// The undamped trial (x, s, y, τ), with the dual step used to recover s.
+pub(super) struct TrialPoint {
+    pub(super) embedding: ResolventSolution,
+    pub(super) s: Vec<f64>,
+    dy: Vec<f64>,
 }
 
-impl TrialSlack {
-    fn recover(mut self, scaling: &ConeScaling<'_>, dy: &[f64]) -> Vec<f64> {
-        scaling.mul(dy, &mut self.product);
-        let slack = self
-            .product
-            .into_iter()
-            .enumerate()
-            .map(|(i, h_dy)| match &self.centering {
-                Some(target) => target[i] - h_dy,
-                None => -h_dy,
-            });
-        if let Some(mut correction) = self.correction {
-            for (value, s) in correction.iter_mut().zip(slack) {
-                *value += s;
-            }
-            correction
-        } else {
-            slack.collect()
+impl TrialPoint {
+    /// Keep the embedding point as the surrogate and return (Δs, Δy).
+    pub(super) fn into_steps(self, state: &State) -> (ResolventSolution, Vec<f64>, Vec<f64>) {
+        let mut ds = self.s;
+        for (trial, &current) in ds.iter_mut().zip(state.s()) {
+            *trial -= current;
         }
+        (self.embedding, ds, self.dy)
     }
 }
 
@@ -222,13 +196,13 @@ impl<'a> Resolvent<'a> {
         })
     }
 
-    /// Solve for the surrogate RHS of Eq. (30) and retain the terms for slack recovery.
+    /// Solve Eq. (30) and recover the trial slack from Eq. (36).
     pub(super) fn solve_trial<'s>(
         &mut self,
         surrogate: impl Into<SurrogatePoint<'s>>,
         target_mu: f64,
         correction: Option<Vec<f64>>,
-    ) -> Result<(ResolventSolution, TrialSlack), ResolventError> {
+    ) -> Result<TrialPoint, ResolventError> {
         let surrogate = surrogate.into();
         // r = (μ_k - μ) u_surrogate + (0, s_k + μ y_k⁻¹ + δ, 0).
         // Form its increment RHS about u_k, using H y_k = s_k.
@@ -262,37 +236,26 @@ impl<'a> Resolvent<'a> {
             r
         }));
         let r_tau = (self.shift - target_mu) * surrogate.tau;
-        let point = self.solve_increment_rhs(&rhs, r_tau, target_mu)?;
-
-        // Reuse the KKT RHS storage for H Δy.
+        let (embedding, dy) = self.solve_increment_rhs(&rhs, r_tau, target_mu)?;
+        // Eq. (36): s = μ y_k⁻¹ − H Δy + δ. Reuse the RHS storage for H Δy.
         rhs.truncate(m);
-        Ok((
-            point,
-            TrialSlack {
-                centering,
-                correction,
-                product: rhs,
-            },
-        ))
-    }
-
-    /// (Δs, Δy) from the current iterate to the undamped trial.
-    pub(super) fn displacements(
-        &self,
-        point: &ResolventSolution,
-        slack: TrialSlack,
-    ) -> (Vec<f64>, Vec<f64>) {
-        let dy = point.dual_displacement(self.state, self.scaling);
-        let mut ds = slack.recover(self.scaling, &dy);
-        for (trial, &current) in ds.iter_mut().zip(self.state.s()) {
-            *trial -= current;
-        }
-        (ds, dy)
-    }
-
-    pub(super) fn trial_slack(&self, point: &ResolventSolution, slack: TrialSlack) -> Vec<f64> {
-        let dy = point.dual_displacement(self.state, self.scaling);
-        slack.recover(self.scaling, &dy)
+        self.scaling.mul(&dy, &mut rhs);
+        let slack = rhs
+            .into_iter()
+            .enumerate()
+            .map(|(i, h_dy)| match &centering {
+                Some(target) => target[i] - h_dy,
+                None => -h_dy,
+            });
+        let s = if let Some(mut correction) = correction {
+            for (value, s) in correction.iter_mut().zip(slack) {
+                *value += s;
+            }
+            correction
+        } else {
+            slack.collect()
+        };
+        Ok(TrialPoint { embedding, s, dy })
     }
 
     fn solve_increment_rhs(
@@ -300,7 +263,7 @@ impl<'a> Resolvent<'a> {
         rhs: &[f64],
         r_tau: f64,
         target_mu: f64,
-    ) -> Result<ResolventSolution, ResolventError> {
+    ) -> Result<(ResolventSolution, Vec<f64>), ResolventError> {
         if !r_tau.is_finite() || !target_mu.is_finite() || target_mu < 0.0 {
             return Err(ResolventError::InvalidTauPolynomial);
         }
@@ -355,7 +318,7 @@ impl<'a> Resolvent<'a> {
         r_tau: f64,
         target_mu: f64,
         terms: DataColumnTerms,
-    ) -> ResolventSolution {
+    ) -> (ResolventSolution, Vec<f64>) {
         let n = self.problem.variable_count();
         let anchor_tau = self.state.tau();
         let mut base = self.cache.take_reconstruction();
@@ -380,16 +343,27 @@ impl<'a> Resolvent<'a> {
         for (value, &direction) in increment.iter_mut().zip(self.cache.direction()) {
             *value = delta_tau.mul_add(direction, *value);
         }
+        // Keep the solved increment on coupled rows before rounding y_k + Δy.
         let coupled_dy = self.scaling.is_coupled().then(|| increment[n..].to_vec());
         let (x, y) = increment.split_at_mut(n);
         crate::linear_algebra::add_assign(x, self.state.x());
         crate::linear_algebra::add_assign(y, self.state.y());
-        ResolventSolution {
-            xy: increment,
-            x_len: n,
-            tau,
-            coupled_dy,
+        let mut dy = y
+            .iter()
+            .zip(self.state.y())
+            .map(|(trial, current)| trial - current)
+            .collect::<Vec<_>>();
+        if let Some(exact) = coupled_dy {
+            self.scaling.adopt_coupled_rows(&mut dy, &exact);
         }
+        (
+            ResolventSolution {
+                xy: increment,
+                x_len: n,
+                tau,
+            },
+            dy,
+        )
     }
 
     /// Proposition 5.1 writes z = z′ + τ z″. Here direction = z″,

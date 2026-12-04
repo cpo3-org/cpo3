@@ -13,6 +13,13 @@ pub(crate) struct StepFractions {
     pub(crate) second_order: f64,
 }
 
+impl StepFractions {
+    pub(crate) const UNIT: Self = Self {
+        default: 1.0,
+        second_order: 1.0,
+    };
+}
+
 /// Which member of the primal–dual pair a vector belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConeSide {
