@@ -1,0 +1,67 @@
+name: Instruction counts
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: instructions-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      GUNGRAUN_HOME: ${{ github.workspace }}/profiles
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: main
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: gungraun/setup-gungraun@v1
+        with:
+          valgrind-strategy: system
+      - name: Check for the instructions benchmark on main
+        id: target
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const args = ['metadata', '--locked', '--no-deps', '--format-version=1'];
+            const { stdout } = await exec.getExecOutput('cargo', args, { cwd: 'main', silent: true });
+            const solver = JSON.parse(stdout).packages.find(pkg => pkg.name === 'cpo3');
+            return solver.targets.some(target => target.name === 'instructions' && target.kind.includes('bench'));
+      - name: Benchmark main
+        if: steps.target.outputs.result == 'true'
+        id: baseline
+        working-directory: main
+        env:
+          SOLVE_RESULTS: ${{ github.workspace }}/results/main
+        run: |
+          rsync -a ../benchmarks/{instructions,data} benchmarks/
+          mkdir -p "$SOLVE_RESULTS"
+          cargo bench --locked --features mps --bench instructions -- --save-baseline=main
+          git rev-parse HEAD > "$SOLVE_RESULTS/sha"
+      - name: Benchmark PR head
+        env:
+          SOLVE_RESULTS: ${{ github.workspace }}/results/head
+        run: |
+          mkdir -p "$SOLVE_RESULTS"
+          cargo bench --locked --features mps --bench instructions -- --output-format=json \
+            ${{ steps.baseline.outcome == 'success' && '--baseline=main' || '' }} > "$SOLVE_RESULTS/summaries.jsonl"
+          git rev-parse HEAD > "$SOLVE_RESULTS/sha"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instruction-counts
+          path: |
+            results/*/sha
+            results/*/*.json
+            results/head/summaries.jsonl
+          if-no-files-found: error

@@ -31,12 +31,3 @@ Source: Fabio Furini et al., *QPLIB: A Library of Quadratic Programming Instance
 Mathematical Programming Computation (2018),
 [doi:10.1007/s12532-018-0147-4](https://doi.org/10.1007/s12532-018-0147-4).
 The transformations applied to these instances are described above.
-
-## PR instruction counts
-
-On pull requests against `main`, Gungraun runs Callgrind on the base and head
-commits with the same inputs. It counts instructions inside `cpo3::solve` with
-single-threaded Faer and presolve off. The panel covers SC50A and LOTFI (LPs),
-PRIMALC5 (QP), and the 2D and 3D SOC examples (10 Ruiz sweeps, 20 iteration limit).
-The PR comment shows the instruction change relative to main alongside iterations
-and termination status from the same solve.
