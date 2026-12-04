@@ -24,8 +24,7 @@ jobs:
           path: results
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
-      - name: Comment when a main baseline was measured
-        if: hashFiles('results/main/sha') != ''
+      - name: Update benchmark comment
         uses: actions/github-script@v7
         with:
           script: |
