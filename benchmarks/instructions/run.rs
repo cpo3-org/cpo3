@@ -2,6 +2,7 @@ use std::{env, fs, path::PathBuf, process};
 
 use cpo3::{Cone, CscMatrix, LinearSolver, Problem, Settings, Solution, SolveError, mps};
 use gungraun::{LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main};
+use serde_json::json;
 
 struct Case {
     id: &'static str,
@@ -27,16 +28,10 @@ fn read_mps(fixture: &str) -> Problem {
         .status()
         .expect("could not run gzip");
     assert!(status.success(), "failed to unpack {}", archive.display());
-    mps::read_with(
-        path,
-        mps::MpsOptions {
-            first_named_set: true,
-        },
-    )
-    .unwrap()
+    mps::read(path).unwrap()
 }
 
-fn prepare(id: &'static str) -> Box<Case> {
+fn prepare(id: &'static str) -> Case {
     let mut settings = Settings {
         linear_solver: LinearSolver::Faer,
         threads: 1,
@@ -61,11 +56,11 @@ fn prepare(id: &'static str) -> Box<Case> {
         }
         _ => unreachable!("unknown benchmark {id}"),
     };
-    Box::new(Case {
+    Case {
         id,
         problem,
         settings,
-    })
+    }
 }
 
 #[library_benchmark(setup = prepare, teardown = record)]
@@ -74,28 +69,26 @@ fn prepare(id: &'static str) -> Box<Case> {
 #[bench::primalc5("primalc5")]
 #[bench::soc2d("soc2d")]
 #[bench::soc3d("soc3d")]
-fn solve(case: Box<Case>) -> (Box<Case>, Result<Solution, SolveError>) {
+fn solve(case: Case) -> (Case, Result<Solution, SolveError>) {
     let solution = cpo3::solve(&case.problem, &case.settings);
     // Drop the input and solution in teardown, outside the instruction count.
     (case, solution)
 }
 
-fn record((case, solution): (Box<Case>, Result<Solution, SolveError>)) {
-    let (iters, status) = match solution {
-        Ok(solution) => (
-            solution.info().iters.to_string(),
-            solution.status().as_str(),
-        ),
+fn record((case, result): (Case, Result<Solution, SolveError>)) {
+    let json = match result {
+        Ok(solution) => json!({
+            "iterations": solution.info().iters,
+            "status": solution.status().as_str(),
+        }),
         Err(error) => {
             eprintln!("{}: {error}", case.id);
-            (String::from("null"), "solve_error")
+            json!({ "iterations": null, "status": "solve_error" })
         }
     };
-    fs::write(
-        results_dir().join(format!("{}.json", case.id)),
-        format!(r#"{{"iterations":{iters},"status":"{status}"}}"#),
-    )
-    .unwrap();
+
+    let path = results_dir().join(format!("{}.json", case.id));
+    fs::write(path, json.to_string()).unwrap();
 }
 
 library_benchmark_group!(name = problems, benchmarks = [solve]);

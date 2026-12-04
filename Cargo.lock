@@ -170,6 +170,7 @@ dependencies = [
  "presolve",
  "pulp",
  "pyo3",
+ "serde_json",
  "tabled",
  "thiserror 2.0.21",
 ]
