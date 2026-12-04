@@ -1,8 +1,12 @@
 //! Closed-form trial point for the Josephy--Newton step (Proposition 5.1).
 //!
-//! Both trials solve the same shifted system with the surrogate RHS of Eq. (30).
-//! The first solve also computes the shared data column (x″, y″) of Eq. (27).
-//! We evaluate the equations in increments about the current iterate.
+//! Write z = (x, y). Proposition 5.1 gives z(τ) = z′ + τ z″.
+//! With the same KKT matrix, we solve for d = z(τ_k) − z_k and recover
+//! the step as Δz = d + Δτ z″. In the paper's formula, a large z″ amplifies
+//! any rounding error in τ. Solving directly for Δτ = τ − τ_k lets us use
+//! that small change even when τ_k + Δτ rounds back to τ_k.
+//!
+//! Both trials share the column z″. The cone scaling H represents the paper's D_k.
 
 use std::cell::OnceCell;
 
@@ -120,17 +124,17 @@ pub(crate) struct Resolvent<'a> {
     problem: &'a Problem,
     cache: &'a mut KktCache,
     scaling: &'a ConeScaling<'a>,
+    /// Shift ρ = μ_k shared by both trials.
     shift: f64,
     /// The stored `(2,2)` diagonal `D` of the scaling, plus the shift.
     d_diagonal: Vec<f64>,
     /// Present only when the preconditioner modifies the true diagonal.
     d_factor: Option<Vec<f64>>,
     data_column_terms: Option<DataColumnTerms>,
-    /// P x_a + A' y_a + c tau_a, without any resolvent shift.
+    /// P x_k + Aᵀ y_k + c τ_k.
     dual_residual: Vec<f64>,
-    /// b tau_a - A x_a, without forming and then subtracting the slack.
+    /// b τ_k − A x_k.
     primal_rhs: Vec<f64>,
-    /// Current iterate, not the corrector surrogate, for the tau fallback.
     state: &'a State,
     /// Computed only if a root fails; shared by subsequent RHS solves.
     fallback: OnceCell<TauFallback>,
@@ -196,24 +200,47 @@ impl<'a> Resolvent<'a> {
         })
     }
 
-    /// Solve Eq. (30) and recover the trial slack from Eq. (36).
+    /// Solve the surrogate system (29) and recover its trial slack.
     pub(super) fn solve_trial<'s>(
         &mut self,
         surrogate: impl Into<SurrogatePoint<'s>>,
         target_mu: f64,
         correction: Option<Vec<f64>>,
     ) -> Result<TrialPoint, ResolventError> {
-        let surrogate = surrogate.into();
-        // r = (μ_k - μ) u_surrogate + (0, s_k + μ y_k⁻¹ + δ, 0).
-        // Form its increment RHS about u_k, using H y_k = s_k.
-        let n = self.state.x().len();
-        let m = self.state.y().len();
         let centering = (target_mu != 0.0).then(|| {
-            let mut target = vec![0.0; m];
+            let mut target = vec![0.0; self.state.y().len()];
             self.scaling
                 .centering_target(self.state.y(), target_mu, &mut target);
             target
         });
+        let (rhs, r_tau) = self.trial_rhs(
+            surrogate.into(),
+            target_mu,
+            centering.as_deref(),
+            correction.as_deref(),
+        );
+        if !r_tau.is_finite() || !target_mu.is_finite() || target_mu < 0.0 {
+            return Err(ResolventError::InvalidTauPolynomial);
+        }
+        let (dz_at_tau_k, terms) = self.solve_kkt_columns(&rhs)?;
+        let (delta_tau, tau) = self.solve_trial_tau(&dz_at_tau_k, r_tau, target_mu, terms);
+        let (embedding, dy) = self.recover_embedding(dz_at_tau_k, delta_tau, tau);
+        let s = self.recover_slack(&dy, centering.as_deref(), correction, rhs);
+        Ok(TrialPoint { embedding, s, dy })
+    }
+
+    /// Eq. (30) gives r = (ρ − μ) ũ + (0, s_k + μ y_k⁻¹ + δ, 0).
+    /// The RHS for z(τ_k) − z_k is (r_x, −r_y) + τ_k (−c, b) − K_k z_k.
+    /// Form it using H y_k = s_k to cancel the slack terms.
+    fn trial_rhs(
+        &self,
+        surrogate: SurrogatePoint<'_>,
+        target_mu: f64,
+        centering: Option<&[f64]>,
+        correction: Option<&[f64]>,
+    ) -> (Vec<f64>, f64) {
+        let n = self.state.x().len();
+        let m = self.state.y().len();
         let mut rhs = Vec::with_capacity(n + m);
         rhs.extend((0..n).map(|i| {
             let x = surrogate.x[i];
@@ -227,50 +254,27 @@ impl<'a> Resolvent<'a> {
         rhs.extend((0..m).map(|i| {
             let y = surrogate.y[i];
             let mut r = self.primal_rhs[i] - self.shift * (y - self.state.y()[i]);
-            if let Some(target) = &centering {
+            if let Some(target) = centering {
                 r = r + target_mu * y - target[i];
             }
-            if let Some(values) = &correction {
+            if let Some(values) = correction {
                 r -= values[i];
             }
             r
         }));
         let r_tau = (self.shift - target_mu) * surrogate.tau;
-        let (embedding, dy) = self.solve_increment_rhs(&rhs, r_tau, target_mu)?;
-        // Eq. (36): s = μ y_k⁻¹ − H Δy + δ. Reuse the RHS storage for H Δy.
-        rhs.truncate(m);
-        self.scaling.mul(&dy, &mut rhs);
-        let slack = rhs
-            .into_iter()
-            .enumerate()
-            .map(|(i, h_dy)| match &centering {
-                Some(target) => target[i] - h_dy,
-                None => -h_dy,
-            });
-        let s = if let Some(mut correction) = correction {
-            for (value, s) in correction.iter_mut().zip(slack) {
-                *value += s;
-            }
-            correction
-        } else {
-            slack.collect()
-        };
-        Ok(TrialPoint { embedding, s, dy })
+        (rhs, r_tau)
     }
 
-    fn solve_increment_rhs(
+    /// Solve for z(τ_k) − z_k. Batch the first RHS with K_k z″ = (−c, b)
+    /// from Eq. (27), then reuse z″ and its quadratic terms for the second trial.
+    fn solve_kkt_columns(
         &mut self,
         rhs: &[f64],
-        r_tau: f64,
-        target_mu: f64,
-    ) -> Result<(ResolventSolution, Vec<f64>), ResolventError> {
-        if !r_tau.is_finite() || !target_mu.is_finite() || target_mu < 0.0 {
-            return Err(ResolventError::InvalidTauPolynomial);
-        }
+    ) -> Result<(Vec<f64>, DataColumnTerms), LinearSystemError> {
         let d_factor = self.d_factor.as_deref().unwrap_or(&self.d_diagonal);
-        // Batch the first trial RHS with (-c, b); subsequent trials reuse its column.
-        let (increment, terms) = if let Some(terms) = self.data_column_terms {
-            let increment = self.cache.solve(
+        if let Some(terms) = self.data_column_terms {
+            let dz_at_tau_k = self.cache.solve(
                 self.problem,
                 self.scaling,
                 self.shift,
@@ -278,131 +282,100 @@ impl<'a> Resolvent<'a> {
                 d_factor,
                 rhs,
             )?;
-            (increment, terms)
-        } else {
-            let increment = self.cache.prepare_direction(
-                self.problem,
-                self.scaling,
-                self.shift,
-                &self.d_diagonal,
-                d_factor,
-                rhs,
-            )?;
-            let (x2, y2) = self
-                .cache
-                .direction()
-                .split_at(self.problem.variable_count());
-            let terms = DataColumnTerms {
-                theta_2: tau_leading_coefficient(
-                    self.scaling,
-                    self.shift,
-                    x2,
-                    y2,
-                    &self.d_diagonal,
-                ),
-                x2_px2: self
-                    .problem
-                    .p_mul_opt(x2)
-                    .as_ref()
-                    .map_or(0.0, |px2| dot(x2, px2)),
-            };
-            self.data_column_terms = Some(terms);
-            (increment, terms)
+            return Ok((dz_at_tau_k, terms));
+        }
+        let dz_at_tau_k = self.cache.prepare_direction(
+            self.problem,
+            self.scaling,
+            self.shift,
+            &self.d_diagonal,
+            d_factor,
+            rhs,
+        )?;
+        let (x2, y2) = self
+            .cache
+            .direction()
+            .split_at(self.problem.variable_count());
+        let terms = DataColumnTerms {
+            theta_2: tau_leading_coefficient(self.scaling, self.shift, x2, y2, &self.d_diagonal),
+            x2_px2: self
+                .problem
+                .p_mul_opt(x2)
+                .as_ref()
+                .map_or(0.0, |px2| dot(x2, px2)),
         };
-        Ok(self.reconstruct_increment(increment, r_tau, target_mu, terms))
+        self.data_column_terms = Some(terms);
+        Ok((dz_at_tau_k, terms))
     }
 
-    fn reconstruct_increment(
+    fn solve_trial_tau(
         &mut self,
-        mut increment: Vec<f64>,
+        dz_at_tau_k: &[f64],
         r_tau: f64,
         target_mu: f64,
         terms: DataColumnTerms,
-    ) -> (ResolventSolution, Vec<f64>) {
+    ) -> (f64, f64) {
         let n = self.problem.variable_count();
-        let anchor_tau = self.state.tau();
-        let mut base = self.cache.take_reconstruction();
-        base.clear();
-        base.extend_from_slice(&increment);
-        let (base_x, base_y) = base.split_at_mut(n);
-        crate::linear_algebra::add_assign(base_x, self.state.x());
-        crate::linear_algebra::add_assign(base_y, self.state.y());
-        let (delta_tau, tau) = match self.solve_tau_increment(&base, r_tau, target_mu, terms) {
-            Some(solution) => solution,
-            None => {
-                // The fallback expects the point-coordinate particular solution.
-                for (value, &direction) in base.iter_mut().zip(self.cache.direction()) {
-                    *value = (-anchor_tau).mul_add(direction, *value);
-                }
-                let q_constant = q_dot(self.problem, &base);
-                let tau = self.linearized_tau(&base, q_constant, r_tau, target_mu);
-                (tau - anchor_tau, tau)
-            }
-        };
-        self.cache.put_reconstruction(base);
-        for (value, &direction) in increment.iter_mut().zip(self.cache.direction()) {
-            *value = delta_tau.mul_add(direction, *value);
-        }
-        // Keep the solved increment on coupled rows before rounding y_k + Δy.
-        let coupled_dy = self.scaling.is_coupled().then(|| increment[n..].to_vec());
-        let (x, y) = increment.split_at_mut(n);
+        let tau_k = self.state.tau();
+        let mut z_at_tau_k = self.cache.take_reconstruction();
+        z_at_tau_k.clear();
+        z_at_tau_k.extend_from_slice(dz_at_tau_k);
+        let (x, y) = z_at_tau_k.split_at_mut(n);
         crate::linear_algebra::add_assign(x, self.state.x());
         crate::linear_algebra::add_assign(y, self.state.y());
-        let mut dy = y
-            .iter()
-            .zip(self.state.y())
-            .map(|(trial, current)| trial - current)
-            .collect::<Vec<_>>();
-        if let Some(exact) = coupled_dy {
-            self.scaling.adopt_coupled_rows(&mut dy, &exact);
-        }
-        (
-            ResolventSolution {
-                xy: increment,
-                x_len: n,
-                tau,
-            },
-            dy,
-        )
+        let solution = self
+            .quadratic_tau_step(&z_at_tau_k, r_tau, target_mu, terms)
+            .unwrap_or_else(|| {
+                // Section 6.7 uses z′ = z(τ_k) − τ_k z″.
+                let z_prime = &mut z_at_tau_k;
+                for (value, &direction) in z_prime.iter_mut().zip(self.cache.direction()) {
+                    *value = (-tau_k).mul_add(direction, *value);
+                }
+                let tau = self.linearized_tau(z_prime, r_tau, target_mu);
+                (tau - tau_k, tau)
+            });
+        self.cache.put_reconstruction(z_at_tau_k);
+        solution
     }
 
-    /// Proposition 5.1 writes z = z′ + τ z″. Here direction = z″,
-    /// base = z′ + τ_k z″, and z = base + Δτ z″ with Δτ = τ - τ_k.
-    /// Both LP and QP use the existing scaled quadratic-root routine.
-    fn solve_tau_increment(
+    /// For F(τ) = θ₂ τ² + θ₁ τ − θ₀, solve the translated polynomial
+    /// θ₂ Δτ² + F′(τ_k) Δτ + F(τ_k) = 0.
+    fn quadratic_tau_step(
         &self,
-        base: &[f64],
+        z_at_tau_k: &[f64],
         r_tau: f64,
         mu: f64,
         terms: DataColumnTerms,
     ) -> Option<(f64, f64)> {
         let n = self.problem.variable_count();
-        let anchor_tau = self.state.tau();
-        let q_base = q_dot(self.problem, base);
-        let g = self.shift * anchor_tau - r_tau - q_base;
+        let tau_k = self.state.tau();
+        let x_at_tau_k = &z_at_tau_k[..n];
+        let q_at_tau_k = q_dot(self.problem, z_at_tau_k);
+        let g = self.shift * tau_k - r_tau - q_at_tau_k;
         // From Eq. (27), q(z″) = shift - θ₂ - (x″)ᵀ P x″. Reuse the
         // positive expression for θ₂ in the linear coefficient as well.
-        let mut b = terms.theta_2 * anchor_tau + g + anchor_tau * terms.x2_px2;
-        let mut c = anchor_tau * g - mu;
-        if let Some(p_base) = self.problem.p_mul_opt(&base[..n]) {
-            b -= 2.0 * dot(&self.cache.direction()[..n], &p_base);
-            c -= dot(&base[..n], &p_base);
+        let mut linear = terms.theta_2 * tau_k + g + tau_k * terms.x2_px2;
+        let mut constant = tau_k * g - mu;
+        if let Some(px_at_tau_k) = self.problem.p_mul_opt(x_at_tau_k) {
+            linear -= 2.0 * dot(&self.cache.direction()[..n], &px_at_tau_k);
+            constant -= dot(x_at_tau_k, &px_at_tau_k);
         }
-        let delta_tau = quadratic_root(terms.theta_2, b, c, 1e-9)?;
-        let tau = anchor_tau + delta_tau;
+        let delta_tau = quadratic_root(terms.theta_2, linear, constant, 1e-9)?;
+        let tau = tau_k + delta_tau;
         if !tau.is_finite() || tau < -1e-10 {
             return None;
         }
         // Preserve the existing acceptance tolerance and zero clamp, while
         // retaining the computed increment when no clamp was needed.
         if tau < 0.0 {
-            Some((-anchor_tau, 0.0))
+            Some((-tau_k, 0.0))
         } else {
             Some((delta_tau, tau))
         }
     }
 
-    fn linearized_tau(&self, constant: &[f64], q_constant: f64, r_tau: f64, mu: f64) -> f64 {
+    fn linearized_tau(&self, z_prime: &[f64], r_tau: f64, mu: f64) -> f64 {
+        let q_z_prime = q_dot(self.problem, z_prime);
         let n = self.problem.variable_count();
         let tau = self.state.tau();
         let cached = self.fallback.get_or_init(|| {
@@ -418,12 +391,12 @@ impl<'a> Resolvent<'a> {
             }
         });
         let q_kinv_q = -cached.q_direction;
-        let px_kinv_r = cached.px.as_ref().map_or(0.0, |px| dot(px, &constant[..n]));
+        let px_kinv_r = cached.px.as_ref().map_or(0.0, |px| dot(px, &z_prime[..n]));
         // Linearize x'Px at the current x but retain the quadratic in tau.
         // Unlike the primary solve, any finite root is clamped to the bounds.
         let candidate = quadratic_root(
             self.shift + q_kinv_q,
-            -r_tau - q_constant + 2.0 * cached.px_kinv_q,
+            -r_tau - q_z_prime + 2.0 * cached.px_kinv_q,
             -mu + cached.x_px - 2.0 * px_kinv_r,
             0.0,
         );
@@ -432,7 +405,7 @@ impl<'a> Resolvent<'a> {
         }
 
         // If that quadratic fails, take CPO3's first-order correction.
-        let q_rz = q_constant - tau * q_kinv_q - cached.q_z;
+        let q_rz = q_z_prime - tau * q_kinv_q - cached.q_z;
         let px_rz = px_kinv_r - tau * cached.px_kinv_q - cached.x_px;
         // r_tau retains the caller's anchor even though we linearize at state.
         let g = self.shift * tau * tau - r_tau * tau - tau * cached.q_z - mu - cached.x_px;
@@ -444,6 +417,62 @@ impl<'a> Resolvent<'a> {
             return tau;
         }
         candidate.max(0.1 * tau).min(10.0 * tau)
+    }
+
+    /// Recover Δz = (z(τ_k) − z_k) + Δτ z″ and the trial point z_k + Δz.
+    fn recover_embedding(
+        &self,
+        dz_at_tau_k: Vec<f64>,
+        delta_tau: f64,
+        tau: f64,
+    ) -> (ResolventSolution, Vec<f64>) {
+        let n = self.problem.variable_count();
+        let mut dz = dz_at_tau_k;
+        for (value, &direction) in dz.iter_mut().zip(self.cache.direction()) {
+            *value = delta_tau.mul_add(direction, *value);
+        }
+        // Keep the solved increment on coupled rows before rounding y_k + Δy.
+        let coupled_dy = self.scaling.is_coupled().then(|| dz[n..].to_vec());
+        let mut xy = dz;
+        let (x, y) = xy.split_at_mut(n);
+        crate::linear_algebra::add_assign(x, self.state.x());
+        crate::linear_algebra::add_assign(y, self.state.y());
+        let mut dy = y
+            .iter()
+            .zip(self.state.y())
+            .map(|(trial, current)| trial - current)
+            .collect::<Vec<_>>();
+        if let Some(exact) = coupled_dy {
+            self.scaling.adopt_coupled_rows(&mut dy, &exact);
+        }
+        (ResolventSolution { xy, x_len: n, tau }, dy)
+    }
+
+    /// Recover s = μ y_k⁻¹ − H Δy + δ (Eq. 36), reusing the RHS buffer for H Δy.
+    fn recover_slack(
+        &self,
+        dy: &[f64],
+        centering: Option<&[f64]>,
+        correction: Option<Vec<f64>>,
+        mut rhs: Vec<f64>,
+    ) -> Vec<f64> {
+        rhs.truncate(dy.len());
+        self.scaling.mul(dy, &mut rhs);
+        let slack = rhs
+            .into_iter()
+            .enumerate()
+            .map(|(i, h_dy)| match centering {
+                Some(target) => target[i] - h_dy,
+                None => -h_dy,
+            });
+        if let Some(mut correction) = correction {
+            for (value, s) in correction.iter_mut().zip(slack) {
+                *value += s;
+            }
+            correction
+        } else {
+            slack.collect()
+        }
     }
 }
 
