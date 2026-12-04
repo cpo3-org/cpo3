@@ -616,14 +616,19 @@ pub(crate) fn validate_rhs(dim: usize, rhs: &[f64]) -> Result<(), LinearSystemEr
             actual: rhs.len(),
         });
     }
-    if !rhs.iter().all(|value| value.is_finite()) {
+    if !all_finite(rhs) {
         return Err(LinearSystemError::NonFiniteRightHandSide);
     }
     Ok(())
 }
 
+fn all_finite(values: &[f64]) -> bool {
+    // Scan the full slice so the compiler can vectorize the finite checks.
+    values.iter().fold(true, |finite, x| finite & x.is_finite())
+}
+
 fn validate_solution(solution: &[f64]) -> Result<(), LinearSystemError> {
-    if !solution.iter().all(|value| value.is_finite()) {
+    if !all_finite(solution) {
         return Err(LinearSystemError::Singular);
     }
     Ok(())
