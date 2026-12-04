@@ -29,7 +29,7 @@ pub(crate) enum MehrotraError {
     CompositeCone(#[from] CompositeConeError),
     #[error(transparent)]
     Resolvent(#[from] ResolventError),
-    #[error("the duality measure {0} must be finite and strictly positive")]
+    #[error("the duality measure {0} must be finite")]
     InvalidDualityMeasure(f64),
 }
 
@@ -68,9 +68,11 @@ pub(crate) fn predictor_corrector_step(
     debug_assert!(geometry.barrier_parameter() > 0);
     // Complementarity in the current spherical coordinates.
     let mu_k = state.duality_measure(geometry);
-    if !mu_k.is_finite() || mu_k <= 0.0 {
+    if !mu_k.is_finite() {
         return Err(MehrotraError::InvalidDualityMeasure(mu_k));
     }
+    // Near the cone boundary, cancellation in sᵀy can erase a positive KKT shift.
+    let mu_k = f64::max(mu_k, f64::EPSILON);
     debug_assert_eq!(state.x().len(), problem.variable_count());
     let scaling = geometry.scaling(state.s(), state.y())?;
     with_clamp_retries(kkt, mu_k, cache, |kkt, cache| {
