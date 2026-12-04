@@ -1,0 +1,50 @@
+name: Instruction counts
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: instructions-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: gungraun/setup-gungraun@62591572561bb2f4ed2ae300b8a8bea99ea8ddaf # v1
+        with:
+          runner-version: "0.20.0"
+          valgrind-strategy: system
+      - name: Count instructions on main and the PR
+        run: bash head/benchmarks/instructions/compare.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instruction-counts
+          path: results/
+          if-no-files-found: error
+          overwrite: true
+
+  comment:
+    needs: benchmark
+    # Fork PRs publish via workflow_run on main, where the token can write a comment.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/instruction-comment.yml
