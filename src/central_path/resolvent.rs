@@ -37,7 +37,7 @@ use thiserror::Error;
 
 use super::{
     kkt_solver::{KktCache, KktError},
-    state::State,
+    state::{EmbeddingPoint, State},
 };
 
 use crate::{Problem, cone::ConeScaling, linear_solvers::KktSettings};
@@ -61,63 +61,16 @@ impl ResolventError {
     }
 }
 
-/// The embedding point u = (x, y, τ) returned by Proposition 5.1.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ResolventSolution {
-    /// Contiguous primal/dual result, moved directly into an accepted State.
-    pub(crate) xy: Vec<f64>,
-    pub(crate) x_len: usize,
-    /// Nonnegative subproblem candidate; the accepted iterate stays positive.
-    pub(crate) tau: f64,
-}
-
-impl ResolventSolution {
-    pub(crate) fn x(&self) -> &[f64] {
-        &self.xy[..self.x_len]
-    }
-
-    pub(crate) fn y(&self) -> &[f64] {
-        &self.xy[self.x_len..]
-    }
-}
-
-/// Borrowed embedding coordinates used as the surrogate in Eq. (30).
-pub(super) struct SurrogatePoint<'a> {
-    pub(super) x: &'a [f64],
-    pub(super) y: &'a [f64],
-    pub(super) tau: f64,
-}
-
-impl<'a> From<&'a State> for SurrogatePoint<'a> {
-    fn from(state: &'a State) -> Self {
-        Self {
-            x: state.x(),
-            y: state.y(),
-            tau: state.tau(),
-        }
-    }
-}
-
-impl<'a> From<&'a ResolventSolution> for SurrogatePoint<'a> {
-    fn from(point: &'a ResolventSolution) -> Self {
-        Self {
-            x: point.x(),
-            y: point.y(),
-            tau: point.tau,
-        }
-    }
-}
-
 /// The undamped trial (x, s, y, τ), with the dual step used to recover s.
 pub(super) struct TrialPoint {
-    pub(super) embedding: ResolventSolution,
+    pub(super) embedding: EmbeddingPoint,
     pub(super) s: Vec<f64>,
     dy: Vec<f64>,
 }
 
 impl TrialPoint {
     /// Keep the embedding point as the surrogate and return (Δs, Δy).
-    pub(super) fn into_steps(self, state: &State) -> (ResolventSolution, Vec<f64>, Vec<f64>) {
+    pub(super) fn into_steps(self, state: &State) -> (EmbeddingPoint, Vec<f64>, Vec<f64>) {
         let mut ds = self.s;
         for (trial, &current) in ds.iter_mut().zip(state.s()) {
             *trial -= current;
@@ -205,9 +158,9 @@ impl<'a> Resolvent<'a> {
     }
 
     /// Solve the surrogate system (29) and recover its trial slack.
-    pub(super) fn solve_trial<'s>(
+    pub(super) fn solve_trial(
         &mut self,
-        surrogate: impl Into<SurrogatePoint<'s>>,
+        surrogate: &EmbeddingPoint,
         target_mu: f64,
         correction: Option<Vec<f64>>,
     ) -> Result<TrialPoint, ResolventError> {
@@ -218,7 +171,7 @@ impl<'a> Resolvent<'a> {
             target
         });
         let (rhs, r_tau) = self.trial_rhs(
-            surrogate.into(),
+            surrogate,
             target_mu,
             centering.as_deref(),
             correction.as_deref(),
@@ -240,7 +193,7 @@ impl<'a> Resolvent<'a> {
     /// Form it using H y_k = s_k to cancel the slack terms.
     fn trial_rhs(
         &self,
-        surrogate: SurrogatePoint<'_>,
+        surrogate: &EmbeddingPoint,
         target_mu: f64,
         centering: Option<&[f64]>,
         correction: Option<&[f64]>,
@@ -249,7 +202,7 @@ impl<'a> Resolvent<'a> {
         let m = self.state.y().len();
         let mut rhs = Vec::with_capacity(n + m);
         rhs.extend((0..n).map(|i| {
-            let x = surrogate.x[i];
+            let x = surrogate.x()[i];
             let r = -self.dual_residual[i] + self.shift * (x - self.state.x()[i]);
             if target_mu == 0.0 {
                 r
@@ -258,7 +211,7 @@ impl<'a> Resolvent<'a> {
             }
         }));
         rhs.extend((0..m).map(|i| {
-            let y = surrogate.y[i];
+            let y = surrogate.y()[i];
             let mut r = self.primal_rhs[i] - self.shift * (y - self.state.y()[i]);
             if let Some(target) = centering {
                 r = r + target_mu * y - target[i];
@@ -419,7 +372,7 @@ impl<'a> Resolvent<'a> {
         dz_at_tau_k: Vec<f64>,
         delta_tau: f64,
         tau: f64,
-    ) -> (ResolventSolution, Vec<f64>) {
+    ) -> (EmbeddingPoint, Vec<f64>) {
         let n = self.problem.variable_count();
         let mut dz = dz_at_tau_k;
         for (value, &direction) in dz.iter_mut().zip(self.cache.direction()) {
@@ -439,7 +392,7 @@ impl<'a> Resolvent<'a> {
         if let Some(exact) = coupled_dy {
             self.scaling.adopt_coupled_rows(&mut dy, &exact);
         }
-        (ResolventSolution { xy, x_len: n, tau }, dy)
+        (EmbeddingPoint { xy, x_len: n, tau }, dy)
     }
 
     /// Recover s = μ y_k⁻¹ − H Δy + δ (Eq. 36), reusing the RHS buffer for H Δy.
@@ -568,12 +521,12 @@ mod tests {
         let mut cache = KktCache::new();
         let mut resolvent =
             Resolvent::factor(&problem, &state, &scaling, rho, &kkt, &mut cache).unwrap();
-        let surrogate = SurrogatePoint {
-            x: &[2.0_f64.next_down()],
-            y: state.y(),
+        let surrogate = EmbeddingPoint {
+            xy: vec![2.0_f64.next_down(), state.y()[0]],
+            x_len: 1,
             tau: 0.0,
         };
-        let trial = resolvent.solve_trial(surrogate, 0.0, None).unwrap();
+        let trial = resolvent.solve_trial(&surrogate, 0.0, None).unwrap();
 
         // The KKT row gives 3ρ d_x = −ρ². The tangent equation gives
         // Δτ = 3 d_x / 2 = −ρ/2, exactly one float below 1 when added to τ_k.
