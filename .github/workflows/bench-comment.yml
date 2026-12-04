@@ -32,7 +32,7 @@ jobs:
             const read = path => readFileSync(`results/${path}`, 'utf8').trim();
             const baseSha = read('main/sha');
             const repo = context.repo;
-            const { head_repository: headRepo, head_branch: branch, head_sha: sha, id: runId } = context.payload.workflow_run;
+            const { head_repository: headRepo, head_branch: branch, head_sha: sha, html_url: runUrl } = context.payload.workflow_run;
             const { data: prs } = await github.rest.pulls.list({
               ...repo, state: 'open', base: 'main', head: `${headRepo.owner.login}:${branch}`
             });
@@ -63,9 +63,15 @@ jobs:
               }
               return { iterations: iterations ?? '—', status };
             }
+
+            function formatChange(pct) {
+              const change = pct !== 0 && Math.abs(pct) < 0.01 ? pct.toPrecision(2) : pct.toFixed(2);
+              return `${pct > 0 ? '+' : ''}${change}%`;
+            }
+
             const marker = '<!-- cpo3-instruction-counts -->';
             const lines = [marker, '### Solver instruction counts', '',
-              `main \`${baseSha.slice(0, 8)}\` → PR \`${sha.slice(0, 8)}\` · single-thread Faer · presolve off · [benchmark run](${context.serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId})`, '',
+              `main \`${baseSha.slice(0, 8)}\` → PR \`${sha.slice(0, 8)}\` · single-thread Faer · presolve off · [benchmark run](${runUrl})`, '',
               '| Problem | main instructions | PR instructions | Change | Iterations (main → PR) | Status (main → PR) |',
               '| :--- | ---: | ---: | ---: | :---: | :--- |'];
             for (const [id, name] of Object.entries(problems)) {
@@ -74,10 +80,18 @@ jobs:
               if (![values.old, values.new].every(n => Number.isSafeInteger(n) && n > 0) || !Number.isFinite(pct)) {
                 throw new Error(`Invalid instruction counts for ${id}`);
               }
-              const a = outcome('main', id), b = outcome('head', id);
-              const change = pct !== 0 && Math.abs(pct) < 0.01 ? pct.toPrecision(2) : pct.toFixed(2);
-              const status = a.status === b.status ? a.status : `${a.status} → ${b.status}`;
-              lines.push(`| ${name} | ${values.old.toLocaleString('en-US')} | ${values.new.toLocaleString('en-US')} | ${pct > 0 ? '+' : ''}${change}% | ${a.iterations} → ${b.iterations} | ${status} |`);
+              const base = outcome('main', id);
+              const head = outcome('head', id);
+              const status = base.status === head.status ? base.status : `${base.status} → ${head.status}`;
+              const cells = [
+                name,
+                values.old.toLocaleString('en-US'),
+                values.new.toLocaleString('en-US'),
+                formatChange(pct),
+                `${base.iterations} → ${head.iterations}`,
+                status,
+              ];
+              lines.push(`| ${cells.join(' | ')} |`);
             }
             const body = lines.join('\n');
             const issue = { ...repo, issue_number: pr.number };
