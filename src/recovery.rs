@@ -10,6 +10,7 @@ use crate::{
     },
     presolve::{self, Presolved},
     ruiz::EquilibratedProblem,
+    solution::Point,
 };
 
 // CPO3's floor when recovering homogeneous iterates and measuring rays.
@@ -154,34 +155,11 @@ impl Measures {
     }
 }
 
-/// Unscaled point and its metrics. `Recovery::into_point` supplies original coordinates.
-#[derive(Debug)]
-pub(crate) struct RecoveredSolution {
-    pub(crate) x: Vec<f64>,
-    pub(crate) y: Vec<f64>,
-    pub(crate) s: Vec<f64>,
-    pub(crate) metrics: ConvergenceMetrics,
-}
-
 /// Original-problem stopping measures and the homogeneous ratio for one iterate.
 #[derive(Debug)]
 pub(crate) struct ConvergenceMetrics {
     pub(crate) ktratio: f64,
     pub(crate) measures: Measures,
-}
-
-impl RecoveredSolution {
-    fn empty() -> Self {
-        Self {
-            x: Vec::new(),
-            y: Vec::new(),
-            s: Vec::new(),
-            metrics: ConvergenceMetrics {
-                ktratio: 0.0,
-                measures: Measures::nan(),
-            },
-        }
-    }
 }
 
 impl ConvergenceMetrics {
@@ -355,7 +333,8 @@ pub(crate) struct Recovery<'a> {
     presolve: Option<PresolveRecovery<'a>>,
     products: Products,
     norms: DataNorms,
-    point: RecoveredSolution,
+    point: Point,
+    metrics: ConvergenceMetrics,
 }
 
 /// Original-data mapping and its buffers, present only after presolve reduction.
@@ -387,7 +366,11 @@ impl<'a> Recovery<'a> {
             }),
             products: Products::default(),
             norms: DataNorms::new(original.map_or(problem, |(problem, _, _)| problem)),
-            point: RecoveredSolution::empty(),
+            point: Point::default(),
+            metrics: ConvergenceMetrics {
+                ktratio: 0.0,
+                measures: Measures::nan(),
+            },
         }
     }
 
@@ -446,24 +429,24 @@ impl<'a> Recovery<'a> {
                 )
             }
         };
-        point.metrics = ConvergenceMetrics {
+        self.metrics = ConvergenceMetrics {
             measures: Measures::from_products(problem, x, y, s, &self.products, self.norms),
             ktratio,
         };
-        &point.metrics
+        &self.metrics
     }
 
     pub(crate) fn presolve_mapping(&self) -> Option<(&Problem, &Presolved)> {
         self.presolve.as_ref().map(|p| (p.problem, p.presolved))
     }
 
-    /// Return the original-coordinate point used to compute the latest metrics.
-    pub(crate) fn into_point(mut self) -> RecoveredSolution {
+    /// Return the original-coordinate point and the measures computed for it.
+    pub(crate) fn into_point_and_measures(mut self) -> (Point, Measures) {
         if let Some(presolve) = self.presolve {
             (self.point.x, self.point.y) = presolve.workspace.into_recovered_xy();
             self.point.s = presolve.slack;
         }
-        self.point
+        (self.point, self.metrics.measures)
     }
 }
 
@@ -608,7 +591,7 @@ mod tests {
             assert!(!metrics.is_solved(&settings));
             assert!(metrics.measures.dres / metrics.measures.dual_scale > 1e-6);
         }
-        let point = recovery.into_point();
+        let (point, _) = recovery.into_point_and_measures();
         let (x, y) = presolved.expand_point(state.x(), state.y());
         let ax = matrix_mul(problem.a(), &x);
         let s = presolved.expand_s_from_ax(&problem, &original_geometry, state.s(), &ax);
@@ -792,6 +775,7 @@ mod tests {
         let metrics = recovery.update(&state, dot(state.s(), state.y()));
         // The equality-derived slack would be b - A x = 0.75.
         assert_eq!(metrics.measures.pres, 0.25);
-        assert_eq!(recovery.into_point().s, [0.5]);
+        let (point, _) = recovery.into_point_and_measures();
+        assert_eq!(point.s, [0.5]);
     }
 }

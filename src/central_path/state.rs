@@ -29,13 +29,34 @@ pub(crate) enum StateError {
     NonFiniteResult,
 }
 
-/// Homogeneous coordinates `(x, s, y, tau)` for the lifted embedding.
+/// Embedding point u = (x, y, τ), with x and y stored in one buffer.
+/// A trial can have τ = 0. Accepted states require τ > 0.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct EmbeddingPoint {
+    pub(super) xy: Vec<f64>,
+    pub(super) x_len: usize,
+    pub(super) tau: f64,
+}
+
+impl EmbeddingPoint {
+    pub(super) fn x(&self) -> &[f64] {
+        &self.xy[..self.x_len]
+    }
+
+    pub(super) fn y(&self) -> &[f64] {
+        &self.xy[self.x_len..]
+    }
+
+    fn y_mut(&mut self) -> &mut [f64] {
+        &mut self.xy[self.x_len..]
+    }
+}
+
+/// The current embedding point and its slack.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct State {
-    xy: Vec<f64>,
-    x_len: usize,
+    pub(super) embedding: EmbeddingPoint,
     s: Vec<f64>,
-    tau: f64,
 }
 
 impl State {
@@ -43,34 +64,32 @@ impl State {
         let x_len = x.len();
         let mut xy = x;
         xy.extend(y);
-        Self::from_parts(xy, x_len, s, tau)
+        Self::from_parts(EmbeddingPoint { xy, x_len, tau }, s)
     }
 
     /// Adopt an accepted KKT point and floor its cone components in place.
-    pub(crate) fn from_stacked(
-        xy: Vec<f64>,
-        x_len: usize,
+    fn from_step(
+        embedding: EmbeddingPoint,
         s: Vec<f64>,
-        tau: f64,
         geometry: &CompositeCone,
     ) -> Result<Self, StateError> {
-        let mut state = Self::from_parts(xy, x_len, s, tau)?;
-        geometry.floor_interior(&mut state.s, &mut state.xy[x_len..]);
+        let mut state = Self::from_parts(embedding, s)?;
+        geometry.floor_interior(&mut state.s, state.embedding.y_mut());
         Ok(state)
     }
 
-    fn from_parts(xy: Vec<f64>, x_len: usize, s: Vec<f64>, tau: f64) -> Result<Self, StateError> {
-        if !tau.is_finite() || tau <= 0.0 {
+    fn from_parts(embedding: EmbeddingPoint, s: Vec<f64>) -> Result<Self, StateError> {
+        if !embedding.tau.is_finite() || embedding.tau <= 0.0 {
             return Err(StateError::NonPositiveTau);
         }
-        if !xy.iter().chain(&s).all(|value| value.is_finite()) {
+        if !embedding.xy.iter().chain(&s).all(|value| value.is_finite()) {
             return Err(StateError::NonFiniteState);
         }
-        Ok(Self { xy, x_len, s, tau })
+        Ok(Self { embedding, s })
     }
 
     pub(crate) fn x(&self) -> &[f64] {
-        &self.xy[..self.x_len]
+        self.embedding.x()
     }
 
     pub(crate) fn s(&self) -> &[f64] {
@@ -78,11 +97,11 @@ impl State {
     }
 
     pub(crate) fn y(&self) -> &[f64] {
-        &self.xy[self.x_len..]
+        self.embedding.y()
     }
 
     pub(crate) fn tau(&self) -> f64 {
-        self.tau
+        self.embedding.tau
     }
 
     /// Move a fraction `alpha` toward the trial, reusing its buffers for the next iterate.
@@ -92,17 +111,16 @@ impl State {
         alpha: f64,
         geometry: &CompositeCone,
     ) -> Result<Self, StateError> {
-        let mut xy_next = trial.embedding.xy;
-        let x_len = trial.embedding.x_len;
-        let (x_next, y_next) = xy_next.split_at_mut(x_len);
+        let mut embedding = trial.embedding;
+        let (x_next, y_next) = embedding.xy.split_at_mut(embedding.x_len);
         let mut s_next = trial.s;
 
         interpolate(self.x(), x_next, alpha);
         interpolate(self.s(), &mut s_next, alpha);
         interpolate(self.y(), y_next, alpha);
-        let tau_next = damped_tau(self.tau(), trial.embedding.tau, alpha)?;
+        embedding.tau = damped_tau(self.tau(), embedding.tau, alpha)?;
 
-        Self::from_stacked(xy_next, x_len, s_next, tau_next, geometry)
+        Self::from_step(embedding, s_next, geometry)
     }
 
     /// Normalize all homogeneous coordinates using the floored sphere norm.
@@ -110,13 +128,22 @@ impl State {
     // Paper: eq:iterate_normalisation; scale s along with u = (x, y, tau).
     pub(crate) fn normalize_sphere(&mut self, cg: &CompositeCone) -> Result<(), StateError> {
         let nu = cg.barrier_parameter();
-        let norm = faer::ColRef::from_slice(&self.xy).norm_l2().hypot(self.tau);
+        let embedding = &mut self.embedding;
+        let norm = faer::ColRef::from_slice(&embedding.xy)
+            .norm_l2()
+            .hypot(embedding.tau);
         let scale = if norm.is_infinite() {
             // Preserve representable normalized coordinates even if the norm
             // exceeds f64::MAX. This exceptional path needs scaled squares.
-            let maximum = faer::ColRef::from_slice(&self.xy).norm_max().max(self.tau);
-            let sum = self.xy.iter().map(|v| (v / maximum).powi(2)).sum::<f64>()
-                + (self.tau / maximum).powi(2);
+            let maximum = faer::ColRef::from_slice(&embedding.xy)
+                .norm_max()
+                .max(embedding.tau);
+            let sum = embedding
+                .xy
+                .iter()
+                .map(|v| (v / maximum).powi(2))
+                .sum::<f64>()
+                + (embedding.tau / maximum).powi(2);
             ((nu as f64 + 1.0) / sum).sqrt() / maximum
         } else {
             (nu as f64 + 1.0).sqrt() / norm.max(1e-15_f64.sqrt())
@@ -124,19 +151,19 @@ impl State {
         if !scale.is_finite() || scale <= 0.0 {
             return Err(StateError::NonFiniteResult);
         }
-        if !(self.tau * scale).is_finite()
-            || !self
+        if !(embedding.tau * scale).is_finite()
+            || !embedding
                 .xy
                 .iter()
                 .chain(&self.s)
-                .all(|value| (value * scale).is_finite())
+                .fold(true, |finite, value| finite & (value * scale).is_finite())
         {
             return Err(StateError::NonFiniteResult);
         }
-        crate::linear_algebra::scale(&mut self.xy, scale);
+        crate::linear_algebra::scale(&mut embedding.xy, scale);
         crate::linear_algebra::scale(&mut self.s, scale);
-        cg.floor_interior(&mut self.s, &mut self.xy[self.x_len..]);
-        self.tau = (self.tau * scale).max(INTERIOR_FLOOR);
+        cg.floor_interior(&mut self.s, embedding.y_mut());
+        embedding.tau = (embedding.tau * scale).max(INTERIOR_FLOOR);
         Ok(())
     }
 
@@ -234,13 +261,26 @@ mod tests {
                 Err(error.clone())
             );
             assert_eq!(
-                State::from_stacked(vec![x, y], 1, vec![s], tau, &geometry),
+                State::from_step(
+                    EmbeddingPoint {
+                        xy: vec![x, y],
+                        x_len: 1,
+                        tau
+                    },
+                    vec![s],
+                    &geometry
+                ),
                 Err(error)
             );
         }
         let initial = State::new(vec![0.0], vec![0.0], vec![0.0], 1.0).unwrap();
         assert_eq!((initial.s(), initial.y()), (&[0.0][..], &[0.0][..]));
-        let accepted = State::from_stacked(vec![0.0; 2], 1, vec![0.0], 1.0, &geometry).unwrap();
+        let embedding = EmbeddingPoint {
+            xy: vec![0.0; 2],
+            x_len: 1,
+            tau: 1.0,
+        };
+        let accepted = State::from_step(embedding, vec![0.0], &geometry).unwrap();
         assert_eq!(accepted.s(), [INTERIOR_FLOOR]);
         assert_eq!(accepted.y(), [INTERIOR_FLOOR]);
     }

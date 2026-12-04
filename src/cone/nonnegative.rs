@@ -67,9 +67,9 @@ impl ConeKernel for NonnegativeCone {
     }
 
     fn floor_interior(&self, s: &mut [f64], y: &mut [f64], floor: f64) {
-        for value in s.iter_mut().chain(y) {
-            *value = value.max(floor);
-        }
+        s.iter_mut()
+            .chain(y)
+            .for_each(|value| *value = value.max(floor));
     }
 
     fn update_scaling(&self, s: &[f64], y: &[f64], diagonal: &mut [f64], _data: &mut [f64]) {

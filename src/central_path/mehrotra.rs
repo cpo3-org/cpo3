@@ -76,7 +76,9 @@ pub(crate) fn predictor_corrector_step(
     with_clamp_retries(kkt, mu_k, cache, |kkt, cache| {
         let mut resolvent = Resolvent::factor(problem, state, &scaling, mu_k, kkt, cache)?;
 
-        let (predictor, ds_p, dy_p) = resolvent.solve_trial(state, 0.0, None)?.into_steps(state);
+        let (predictor, ds_p, dy_p) = resolvent
+            .solve_trial(&state.embedding, 0.0, None)?
+            .into_steps(state);
         let alpha_affine = step_size(state, geometry, &ds_p, &dy_p, StepFractions::UNIT)?;
         let sigma = (1.0 - alpha_affine).powi(3);
 

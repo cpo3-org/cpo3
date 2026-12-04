@@ -106,6 +106,7 @@ impl SolutionInfo {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct Point {
     pub(crate) x: Vec<f64>,
     pub(crate) y: Vec<f64>,
@@ -195,13 +196,8 @@ pub(crate) fn build_solution(
     });
     let (status, point, measures) = match termination {
         Termination::Point(status) => {
-            let recovered = recovery.into_point();
-            let point = Point {
-                x: recovered.x,
-                y: recovered.y,
-                s: recovered.s,
-            };
-            (status, point, recovered.metrics.measures)
+            let (point, measures) = recovery.into_point_and_measures();
+            (status, point, measures)
         }
         Termination::Certificate(certificate) => {
             let (status, point) = build_certificate(certificate, original);
