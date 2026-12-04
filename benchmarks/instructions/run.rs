@@ -66,7 +66,6 @@ fn soc_case(id: &'static str, cost: f64, row: usize, value: f64, b: Vec<f64>) ->
 #[bench::soc3d(soc_case("soc3d", 20.0, 1, 1.0, vec![122.0, 0.0, 120.0]))]
 fn solve(case: Case) -> (Case, Result<Solution, SolveError>) {
     let solution = cpo3::solve(&case.problem, &case.settings);
-    // Drop the input and solution in teardown, outside the instruction count.
     (case, solution)
 }
 
