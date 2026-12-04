@@ -409,6 +409,7 @@ pub(crate) fn time_limit_reached(started: Instant, time_limit: Option<Duration>)
 mod tests {
     use super::*;
     use crate::{Cone, CscMatrix};
+    use approx::assert_relative_eq;
 
     #[test]
     fn the_core_keeps_time_already_spent_in_presolve() {
@@ -581,16 +582,7 @@ mod tests {
                 };
                 let solution = solve(&problem, &settings).unwrap();
                 assert_eq!(solution.status(), SolverStatus::Solved, "seed {seed}");
-                assert!(
-                    approx::relative_eq!(
-                        solution.info().pobj,
-                        objective,
-                        epsilon = 1e-6,
-                        max_relative = 1e-6
-                    ),
-                    "seed {seed}: {} vs {objective}",
-                    solution.info().pobj
-                );
+                assert_relative_eq!(solution.info().pobj, objective, max_relative = 1e-6);
             }
         }
     }
