@@ -40,17 +40,11 @@ use super::{
     state::State,
 };
 
-use crate::{
-    Problem,
-    cone::ConeScaling,
-    linear_solvers::{KktSettings, LinearSystemError},
-};
+use crate::{Problem, cone::ConeScaling, linear_solvers::KktSettings};
 
 /// Failures while constructing or evaluating the resolvent.
 #[derive(Clone, Debug, Error, PartialEq)]
 pub(crate) enum ResolventError {
-    #[error(transparent)]
-    LinearSystem(#[from] LinearSystemError),
     #[error(transparent)]
     Kkt(#[from] KktError),
     #[error("the resolvent tau polynomial has invalid coefficients")]
@@ -61,7 +55,6 @@ impl ResolventError {
     /// Failures that a larger shift or best-effort refinement may cure.
     pub(crate) fn is_numerical(&self) -> bool {
         match self {
-            Self::LinearSystem(error) => error.is_numerical(),
             Self::Kkt(error) => error.is_numerical(),
             Self::InvalidTauPolynomial => true,
         }
@@ -281,10 +274,7 @@ impl<'a> Resolvent<'a> {
 
     /// Solve for z(τ_k) − z_k. Batch the first RHS with K_k z″ = (−c, b)
     /// from Eq. (27), then reuse z″ and its quadratic terms for the second trial.
-    fn solve_kkt_columns(
-        &mut self,
-        rhs: &[f64],
-    ) -> Result<(Vec<f64>, DataColumnTerms), LinearSystemError> {
+    fn solve_kkt_columns(&mut self, rhs: &[f64]) -> Result<(Vec<f64>, DataColumnTerms), KktError> {
         let d_factor = self.d_factor.as_deref().unwrap_or(&self.d_diagonal);
         if let Some(terms) = self.data_column_terms {
             let dz_at_tau_k = self.cache.solve(
