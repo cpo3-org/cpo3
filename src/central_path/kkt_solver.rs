@@ -156,8 +156,6 @@ struct KktWorkspace {
     refinement: RefinementWorkspace,
     /// The perturbation is shared by every RHS of the current factorization.
     perturbation_ready: bool,
-    /// Scratch storage reused by predictor/corrector reconstruction within a solve.
-    reconstruction: Vec<f64>,
     /// Coupled KKT entries of the latest scaling, refreshed by each `prepare`.
     coupling: Coupling,
 }
@@ -366,14 +364,6 @@ impl KktCache {
 
     pub(crate) fn direction(&self) -> &[f64] {
         &self.direction
-    }
-
-    pub(crate) fn take_reconstruction(&mut self) -> Vec<f64> {
-        std::mem::take(&mut self.workspace.reconstruction)
-    }
-
-    pub(crate) fn put_reconstruction(&mut self, buffer: Vec<f64>) {
-        self.workspace.reconstruction = buffer;
     }
 
     /// Commit the new constant column, or restore the seed of a failed step.

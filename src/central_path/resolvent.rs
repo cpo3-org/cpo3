@@ -1,10 +1,34 @@
 //! Closed-form trial point for the Josephy--Newton step (Proposition 5.1).
 //!
-//! Write z = (x, y). Proposition 5.1 gives z(τ) = z′ + τ z″.
-//! With the same KKT matrix, we solve for d = z(τ_k) − z_k and recover
-//! the step as Δz = d + Δτ z″. In the paper's formula, a large z″ amplifies
-//! any rounding error in τ. Solving directly for Δτ = τ − τ_k lets us use
-//! that small change even when τ_k + Δτ rounds back to τ_k.
+//! Write z_k = (x_k, y_k) for the current iterate. For a fixed trial right-hand
+//! side, Proposition 5.1 gives z(τ) = z′ + τ z″. Evaluating the trial equations
+//! at the current τ_k gives z(τ_k), so d = z(τ_k) − z_k is the step in (x, y)
+//! we would take if τ stayed at τ_k.
+//!
+//! With Δτ = τ − τ_k, subtracting the two evaluations gives
+//!
+//! ```text
+//! z(τ) − z(τ_k) = (z′ + τ z″) − (z′ + τ_k z″) = Δτ z″.
+//! ```
+//!
+//! The full step from the current iterate is therefore
+//!
+//! ```text
+//! Δz = z(τ) − z_k
+//!    = (z(τ_k) − z_k) + (z(τ) − z(τ_k))
+//!    = d + Δτ z″.
+//! ```
+//!
+//! The paper's two column solves satisfy K_k z′ = (r_x, −r_y) and
+//! K_k z″ = (−c, b). We can solve for d with the same factorization because
+//!
+//! ```text
+//! K_k d = K_k (z′ + τ_k z″ − z_k)
+//!       = (r_x, −r_y) + τ_k (−c, b) − K_k z_k.
+//! ```
+//!
+//! In z′ + τ z″, a large z″ amplifies rounding error in τ. Solving directly
+//! for Δτ lets us use that change even when τ_k + Δτ rounds back to τ_k.
 //!
 //! Both trials share the column z″. The cone scaling H represents the paper's D_k.
 
@@ -140,12 +164,13 @@ pub(crate) struct Resolvent<'a> {
     fallback: OnceCell<TauFallback>,
 }
 
+/// Shared projections for §6.7, with p_k = P x_k and q(z) = cᵀx + bᵀy.
 struct TauFallback {
-    q_direction: f64,
-    px: Option<Vec<f64>>,
-    q_z: f64,
-    x_px: f64,
-    px_kinv_q: f64,
+    p_k: Option<Vec<f64>>,
+    q_z_k: f64,
+    q_z_double_prime: f64,
+    x_k_p_k: f64,
+    p_k_x_double_prime: f64,
 }
 
 impl<'a> Resolvent<'a> {
@@ -223,9 +248,11 @@ impl<'a> Resolvent<'a> {
             return Err(ResolventError::InvalidTauPolynomial);
         }
         let (dz_at_tau_k, terms) = self.solve_kkt_columns(&rhs)?;
-        let (delta_tau, tau) = self.solve_trial_tau(&dz_at_tau_k, r_tau, target_mu, terms);
+        let mut scratch = rhs;
+        let (delta_tau, tau) =
+            self.solve_trial_tau(&dz_at_tau_k, r_tau, target_mu, terms, &mut scratch);
         let (embedding, dy) = self.recover_embedding(dz_at_tau_k, delta_tau, tau);
-        let s = self.recover_slack(&dy, centering.as_deref(), correction, rhs);
+        let s = self.recover_slack(&dy, centering.as_deref(), correction, scratch);
         Ok(TrialPoint { embedding, s, dy })
     }
 
@@ -309,33 +336,29 @@ impl<'a> Resolvent<'a> {
     }
 
     fn solve_trial_tau(
-        &mut self,
+        &self,
         dz_at_tau_k: &[f64],
         r_tau: f64,
         target_mu: f64,
         terms: DataColumnTerms,
+        z_at_tau_k: &mut [f64],
     ) -> (f64, f64) {
         let n = self.problem.variable_count();
         let tau_k = self.state.tau();
-        let mut z_at_tau_k = self.cache.take_reconstruction();
-        z_at_tau_k.clear();
-        z_at_tau_k.extend_from_slice(dz_at_tau_k);
+        z_at_tau_k.copy_from_slice(dz_at_tau_k);
         let (x, y) = z_at_tau_k.split_at_mut(n);
         crate::linear_algebra::add_assign(x, self.state.x());
         crate::linear_algebra::add_assign(y, self.state.y());
-        let solution = self
-            .quadratic_tau_step(&z_at_tau_k, r_tau, target_mu, terms)
-            .unwrap_or_else(|| {
-                // Section 6.7 uses z′ = z(τ_k) − τ_k z″.
-                let z_prime = &mut z_at_tau_k;
-                for (value, &direction) in z_prime.iter_mut().zip(self.cache.direction()) {
-                    *value = (-tau_k).mul_add(direction, *value);
-                }
-                let tau = self.linearized_tau(z_prime, r_tau, target_mu);
-                (tau - tau_k, tau)
-            });
-        self.cache.put_reconstruction(z_at_tau_k);
-        solution
+        if let Some(step) = self.quadratic_tau_step(z_at_tau_k, r_tau, target_mu, terms) {
+            return step;
+        }
+        // Section 6.7 uses z′ = z(τ_k) − τ_k z″.
+        let z_prime = z_at_tau_k;
+        for (value, &direction) in z_prime.iter_mut().zip(self.cache.direction()) {
+            *value = (-tau_k).mul_add(direction, *value);
+        }
+        let tau = self.fallback_tau(z_prime, dz_at_tau_k, r_tau, target_mu);
+        (tau - tau_k, tau)
     }
 
     /// For F(τ) = θ₂ τ² + θ₁ τ − θ₀, solve the translated polynomial
@@ -374,49 +397,54 @@ impl<'a> Resolvent<'a> {
         }
     }
 
-    fn linearized_tau(&self, z_prime: &[f64], r_tau: f64, mu: f64) -> f64 {
-        let q_z_prime = q_dot(self.problem, z_prime);
+    fn fallback_tau(&self, z_prime: &[f64], d: &[f64], r_tau: f64, mu: f64) -> f64 {
         let n = self.problem.variable_count();
-        let tau = self.state.tau();
+        let tau_k = self.state.tau();
         let cached = self.fallback.get_or_init(|| {
-            let px = self.problem.p_mul_opt(self.state.x());
+            let p_k = self.problem.p_mul_opt(self.state.x());
             TauFallback {
-                q_direction: q_dot(self.problem, self.cache.direction()),
-                q_z: dot(self.problem.c(), self.state.x()) + dot(self.problem.b(), self.state.y()),
-                x_px: px.as_ref().map_or(0.0, |px| dot(self.state.x(), px)),
-                px_kinv_q: px
+                q_z_k: dot(self.problem.c(), self.state.x())
+                    + dot(self.problem.b(), self.state.y()),
+                q_z_double_prime: q_dot(self.problem, self.cache.direction()),
+                x_k_p_k: p_k.as_ref().map_or(0.0, |p| dot(self.state.x(), p)),
+                p_k_x_double_prime: p_k
                     .as_ref()
-                    .map_or(0.0, |px| -dot(px, &self.cache.direction()[..n])),
-                px,
+                    .map_or(0.0, |p| dot(p, &self.cache.direction()[..n])),
+                p_k,
             }
         });
-        let q_kinv_q = -cached.q_direction;
-        let px_kinv_r = cached.px.as_ref().map_or(0.0, |px| dot(px, &z_prime[..n]));
-        // Linearize x'Px at the current x but retain the quadratic in tau.
-        // Unlike the primary solve, any finite root is clamped to the bounds.
-        let candidate = quadratic_root(
-            self.shift + q_kinv_q,
-            -r_tau - q_z_prime + 2.0 * cached.px_kinv_q,
-            -mu + cached.x_px - 2.0 * px_kinv_r,
-            0.0,
-        );
-        if let Some(candidate) = candidate {
-            return candidate.max(0.1 * tau).min(10.0 * tau);
+        // First linearize xᵀPx at x_k and substitute z = z′ + τ z″.
+        let q_z_prime = q_dot(self.problem, z_prime);
+        let p_k_x_prime = cached.p_k.as_ref().map_or(0.0, |p| dot(p, &z_prime[..n]));
+        let a = self.shift - cached.q_z_double_prime;
+        let b = -r_tau - q_z_prime - 2.0 * cached.p_k_x_double_prime;
+        let c = -mu + cached.x_k_p_k - 2.0 * p_k_x_prime;
+        let candidate = quadratic_root(a, b, c, 0.0).unwrap_or_else(|| {
+            // Linearize g at u_k along Δz = d + Δτ z″ using the solved increment d.
+            let q_d = q_dot(self.problem, d);
+            let p_k_d_x = cached.p_k.as_ref().map_or(0.0, |p| dot(p, &d[..n]));
+            let g_k = self.shift * tau_k * tau_k
+                - r_tau * tau_k
+                - tau_k * cached.q_z_k
+                - mu
+                - cached.x_k_p_k;
+            let numerator = g_k - tau_k * q_d - 2.0 * p_k_d_x;
+            let denominator = 2.0 * self.shift * tau_k
+                - r_tau
+                - cached.q_z_k
+                - tau_k * cached.q_z_double_prime
+                - 2.0 * cached.p_k_x_double_prime;
+            if denominator.abs() < 1e-16 {
+                tau_k
+            } else {
+                tau_k - numerator / denominator
+            }
+        });
+        if candidate.is_finite() {
+            candidate.max(0.1 * tau_k).min(10.0 * tau_k)
+        } else {
+            tau_k
         }
-
-        // If that quadratic fails, take CPO3's first-order correction.
-        let q_rz = q_z_prime - tau * q_kinv_q - cached.q_z;
-        let px_rz = px_kinv_r - tau * cached.px_kinv_q - cached.x_px;
-        // r_tau retains the caller's anchor even though we linearize at state.
-        let g = self.shift * tau * tau - r_tau * tau - tau * cached.q_z - mu - cached.x_px;
-        let num = g - tau * q_rz - 2.0 * px_rz;
-        let den =
-            2.0 * self.shift * tau - r_tau - cached.q_z + tau * q_kinv_q + 2.0 * cached.px_kinv_q;
-        let candidate = tau + if den.abs() < 1e-16 { 0.0 } else { -num / den };
-        if !candidate.is_finite() {
-            return tau;
-        }
-        candidate.max(0.1 * tau).min(10.0 * tau)
     }
 
     /// Recover Δz = (z(τ_k) − z_k) + Δτ z″ and the trial point z_k + Δz.
@@ -454,11 +482,11 @@ impl<'a> Resolvent<'a> {
         dy: &[f64],
         centering: Option<&[f64]>,
         correction: Option<Vec<f64>>,
-        mut rhs: Vec<f64>,
+        mut h_dy: Vec<f64>,
     ) -> Vec<f64> {
-        rhs.truncate(dy.len());
-        self.scaling.mul(dy, &mut rhs);
-        let slack = rhs
+        h_dy.truncate(dy.len());
+        self.scaling.mul(dy, &mut h_dy);
+        let slack = h_dy
             .into_iter()
             .enumerate()
             .map(|(i, h_dy)| match centering {
@@ -544,4 +572,44 @@ fn quadratic_root(a: f64, b: f64, c: f64, negative_discriminant_tolerance: f64) 
         }
     };
     tau.is_finite().then_some(tau)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Cone, CscMatrix, LinearSolver, cone::CompositeCone, linear_algebra::test_matrix};
+
+    #[test]
+    fn first_order_tau_fallback_preserves_the_kkt_increment() {
+        // Both quadratics have leading and linear coefficients below 1e-15.
+        let rho = f64::EPSILON;
+        let problem = Problem::new(
+            Some(test_matrix(1, 1, vec![2.0 * rho]).unwrap()),
+            vec![-rho],
+            CscMatrix::zeros(1, 1).unwrap(),
+            vec![0.0],
+            vec![Cone::Nonnegative(1)],
+        )
+        .unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
+        let state = State::new(vec![1.0], vec![rho], vec![1.0], 1.0).unwrap();
+        let scaling = geometry.scaling(state.s(), state.y()).unwrap();
+        let kkt = KktSettings {
+            diagonal_floor: 0.0,
+            ..KktSettings::new(LinearSolver::Faer)
+        };
+        let mut cache = KktCache::new();
+        let mut resolvent =
+            Resolvent::factor(&problem, &state, &scaling, rho, &kkt, &mut cache).unwrap();
+        let surrogate = SurrogatePoint {
+            x: &[2.0_f64.next_down()],
+            y: state.y(),
+            tau: 0.0,
+        };
+        let trial = resolvent.solve_trial(surrogate, 0.0, None).unwrap();
+
+        // The KKT row gives 3ρ d_x = −ρ². The tangent equation gives
+        // Δτ = 3 d_x / 2 = −ρ/2, exactly one float below 1 when added to τ_k.
+        assert_eq!(trial.embedding.tau, 1.0_f64.next_down());
+    }
 }
