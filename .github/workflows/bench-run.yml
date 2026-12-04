@@ -1,0 +1,54 @@
+name: Instruction counts
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: instructions-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      GUNGRAUN_HOME: ${{ github.workspace }}/profiles
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: main
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: gungraun/setup-gungraun@v1
+        with:
+          valgrind-strategy: system
+      - name: Benchmark main
+        working-directory: main
+        env:
+          SOLVE_RESULTS: ${{ github.workspace }}/results/main
+        run: |
+          mkdir -p "$SOLVE_RESULTS"
+          cargo bench --locked --features mps --bench instructions -- --save-baseline=main
+          git rev-parse HEAD > "$SOLVE_RESULTS/sha"
+      - name: Benchmark PR head
+        env:
+          SOLVE_RESULTS: ${{ github.workspace }}/results/head
+        run: |
+          mkdir -p "$SOLVE_RESULTS"
+          cargo bench --locked --features mps --bench instructions -- --baseline=main --output-format=json > "$SOLVE_RESULTS/summaries.jsonl"
+          git rev-parse HEAD > "$SOLVE_RESULTS/sha"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instruction-counts
+          path: |
+            results/*/sha
+            results/*/*.json
+            results/head/summaries.jsonl
+          if-no-files-found: error
