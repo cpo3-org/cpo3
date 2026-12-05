@@ -6,6 +6,7 @@ on:
     types: [completed]
 
 permissions:
+  contents: read
   actions: read
   pull-requests: write
 
@@ -18,6 +19,12 @@ jobs:
     concurrency:
       group: instruction-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
     steps:
+      - name: Check out the publisher from the default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/workflows
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: instruction-counts
@@ -25,84 +32,6 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
       - name: Update benchmark comment
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const { readFileSync } = require('node:fs');
-            const read = path => readFileSync(`results/${path}`, 'utf8').trim();
-            const baseSha = read('main/sha');
-            const repo = context.repo;
-            const { head_repository: headRepo, head_branch: branch, head_sha: sha, html_url: runUrl } = context.payload.workflow_run;
-            const { data: prs } = await github.rest.pulls.list({
-              ...repo, state: 'open', base: 'main', head: `${headRepo.owner.login}:${branch}`
-            });
-            const pr = prs.find(p => p.head.repo?.id === headRepo.id && p.head.sha === sha);
-            if (!/^[0-9a-f]{40}$/.test(baseSha) || read('head/sha') !== sha) {
-              throw new Error('Artifact revisions do not match the benchmark run');
-            }
-            if (!pr) {
-              core.notice('The PR closed or its head revision changed.');
-              return;
-            }
-
-            // The artifact is untrusted data. Render only known cases, statuses and numeric fields.
-            const problems = {
-              sc50a: 'SC50A', lotfi: 'LOTFI', afiro: 'AFIRO', scfxm1: 'SCFXM1',
-              primalc5: 'PRIMALC5', qafiro: 'QAFIRO', cvxqp1_s: 'CVXQP1_S',
-              soc2d: 'SOC-2D', soc3d: 'SOC-3D',
-            };
-            const statuses = ['solved', 'max_iterations', 'primal_infeasible', 'dual_infeasible', 'time_limit', 'solve_error'];
-            const instructions = new Map();
-            for (const line of read('head/summaries.jsonl').split('\n')) {
-              const { id, profiles } = JSON.parse(line);
-              if (instructions.has(id)) throw new Error(`Duplicate benchmark: ${id}`);
-              instructions.set(id, profiles.find(p => p.tool === 'Callgrind').data.total.metrics.Ir);
-            }
-            function outcome(revision, id) {
-              const { iterations, status } = JSON.parse(read(`${revision}/${id}.json`));
-              const validIterations = status === 'solve_error' ? iterations === null :
-                Number.isSafeInteger(iterations) && iterations >= 0;
-              if (!statuses.includes(status) || !validIterations) {
-                throw new Error(`Invalid result for ${id} on ${revision}`);
-              }
-              return { iterations: iterations ?? '—', status };
-            }
-
-            function formatChange(pct) {
-              const change = pct !== 0 && Math.abs(pct) < 0.01 ? pct.toPrecision(2) : pct.toFixed(2);
-              return `${pct > 0 ? '+' : ''}${change}%`;
-            }
-
-            const marker = '<!-- cpo3-instruction-counts -->';
-            const lines = [marker, '### Solver instruction counts', '',
-              `main \`${baseSha.slice(0, 8)}\` → PR \`${sha.slice(0, 8)}\` · single-thread Faer · presolve off · [benchmark run](${runUrl})`, '',
-              '| Problem | main instructions | PR instructions | Change | Iterations (main → PR) | Status (main → PR) |',
-              '| :--- | ---: | ---: | ---: | :---: | :--- |'];
-            for (const [id, name] of Object.entries(problems)) {
-              const { values, change: { diff_pct } } = instructions.get(id);
-              const pct = Number(diff_pct);
-              if (![values.old, values.new].every(n => Number.isSafeInteger(n) && n > 0) || !Number.isFinite(pct)) {
-                throw new Error(`Invalid instruction counts for ${id}`);
-              }
-              const base = outcome('main', id);
-              const head = outcome('head', id);
-              const status = base.status === head.status ? base.status : `${base.status} → ${head.status}`;
-              const cells = [
-                name,
-                values.old.toLocaleString('en-US'),
-                values.new.toLocaleString('en-US'),
-                formatChange(pct),
-                `${base.iterations} → ${head.iterations}`,
-                status,
-              ];
-              lines.push(`| ${cells.join(' | ')} |`);
-            }
-            const body = lines.join('\n');
-            const issue = { ...repo, issue_number: pr.number };
-            const comments = await github.paginate(github.rest.issues.listComments, issue);
-            const previous = comments.find(c => c.user.login === 'github-actions[bot]' && c.body.startsWith(marker));
-            if (previous) {
-              await github.rest.issues.updateComment({ ...repo, comment_id: previous.id, body });
-            } else {
-              await github.rest.issues.createComment({ ...issue, body });
-            }
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/workflows/bench-comment.py
