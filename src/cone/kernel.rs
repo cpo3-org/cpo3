@@ -4,6 +4,12 @@
 
 use super::CompositeConeError;
 
+/// A common positive multiplier preserves every cone block under Ruiz row scaling.
+pub(super) fn uniform_row_scaling(scales: &mut [f64]) {
+    let mean = scales.iter().sum::<f64>() / scales.len() as f64;
+    scales.fill(mean);
+}
+
 /// Fractions of the step to each block's boundary that an iteration takes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct StepFractions {

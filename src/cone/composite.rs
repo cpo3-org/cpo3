@@ -20,6 +20,8 @@ pub(crate) enum CompositeConeError {
     },
     #[error("{argument} contains a non-finite value")]
     NonFiniteInput { argument: &'static str },
+    #[error("PSD cone geometry failed: {0}")]
+    PsdGeometry(&'static str),
 }
 
 /// One cone block and the consecutive rows it occupies.

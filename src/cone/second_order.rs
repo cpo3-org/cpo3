@@ -228,8 +228,7 @@ impl ConeKernel for SecondOrderCone {
 
     fn rectify_row_scaling(&self, scales: &mut [f64]) {
         // The cone is invariant only under a common positive scale.
-        let mean = scales.iter().sum::<f64>() / scales.len() as f64;
-        scales.fill(mean);
+        super::kernel::uniform_row_scaling(scales);
     }
 
     fn is_primal_interior(&self, s: &[f64]) -> bool {

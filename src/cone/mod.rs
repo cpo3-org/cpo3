@@ -9,6 +9,11 @@
 mod composite;
 mod kernel;
 mod nonnegative;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "PSD geometry awaits the scaling kernel")
+)]
+mod positive_semidefinite;
 mod scaling;
 mod second_order;
 mod zero;
@@ -35,7 +40,8 @@ pub enum Cone {
     Nonnegative(usize),
     /// A second-order cone of the given vector dimension.
     SecondOrder(usize),
-    /// A positive-semidefinite cone with matrices of the given order.
+    /// A positive-semidefinite cone of the given matrix order. Pack the upper
+    /// triangle by columns, multiplying off-diagonal entries by `sqrt(2)`.
     PositiveSemidefinite(usize),
 }
 
