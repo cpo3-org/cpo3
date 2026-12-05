@@ -1,5 +1,8 @@
 //! cpo3's Ax+s=b convention at the standalone presolve boundary.
-use crate::{Cone, Point, Problem, cone::CompositeCone};
+use crate::{
+    Cone, Point, Problem,
+    cone::{CompositeCone, CompositeConeError},
+};
 use ::presolve as native;
 use std::time::Duration;
 
@@ -54,33 +57,36 @@ pub(crate) fn domains(
     let mut offset = 0;
     for cone in input_cones {
         let n = cone.vector_dim();
-        match cone {
-            Cone::Zero(_) => {
-                rows.extend(b[offset..offset + n].iter().map(|&b| {
-                    native::problem::Constraint::Linear(native::problem::Bounds::fixed(b))
-                }))
-            }
-            Cone::Nonnegative(_) => rows.extend(b[offset..offset + n].iter().map(|&b| {
-                native::problem::Constraint::Linear(native::problem::Bounds {
-                    lower: f64::NEG_INFINITY,
-                    upper: b,
-                })
-            })),
-            Cone::SecondOrder(_) | Cone::RotatedSecondOrder(_) => {
-                let block = cones.len();
-                cones.push(if matches!(cone, Cone::RotatedSecondOrder(_)) {
-                    native::problem::Cone::RotatedSecondOrder(n)
-                } else {
-                    native::problem::Cone::SecondOrder(n)
-                });
-                rows.extend(
-                    b[offset..offset + n]
-                        .iter()
-                        .map(|&rhs| native::problem::Constraint::Cone { rhs, block }),
-                );
-            }
-        }
+        let rhs = &b[offset..offset + n];
         offset += n;
+        let block_cone = match *cone {
+            Cone::Zero(_) => {
+                rows.extend(rhs.iter().map(|&b| {
+                    native::problem::Constraint::Linear(native::problem::Bounds::fixed(b))
+                }));
+                continue;
+            }
+            Cone::Nonnegative(_) => {
+                rows.extend(rhs.iter().map(|&b| {
+                    native::problem::Constraint::Linear(native::problem::Bounds {
+                        lower: f64::NEG_INFINITY,
+                        upper: b,
+                    })
+                }));
+                continue;
+            }
+            Cone::SecondOrder(n) => native::problem::Cone::SecondOrder(n),
+            Cone::RotatedSecondOrder(n) => native::problem::Cone::RotatedSecondOrder(n),
+            Cone::PositiveSemidefinite(order) => {
+                native::problem::Cone::PositiveSemidefinite { order }
+            }
+        };
+        let block = cones.len();
+        cones.push(block_cone);
+        rows.extend(
+            rhs.iter()
+                .map(|&rhs| native::problem::Constraint::Cone { rhs, block }),
+        );
     }
     (rows, cones)
 }
@@ -123,7 +129,7 @@ fn original_dual(original: &Problem, y: &[f64], w: &[f64]) -> Vec<f64> {
             Cone::Zero(_) | Cone::Nonnegative(_) => {
                 out.extend(y.by_ref().take(n).map(|v| -v));
             }
-            Cone::SecondOrder(_) | Cone::RotatedSecondOrder(_) => {
+            Cone::SecondOrder(_) | Cone::RotatedSecondOrder(_) | Cone::PositiveSemidefinite(_) => {
                 out.extend(w.by_ref().take(n).copied())
             }
         }
@@ -182,6 +188,9 @@ pub(crate) fn presolve(
                     native::problem::Cone::Nonnegative(n) => Cone::Nonnegative(n),
                     native::problem::Cone::SecondOrder(n) => Cone::SecondOrder(n),
                     native::problem::Cone::RotatedSecondOrder(n) => Cone::RotatedSecondOrder(n),
+                    native::problem::Cone::PositiveSemidefinite { order } => {
+                        Cone::PositiveSemidefinite(order)
+                    }
                     _ => unreachable!("presolve introduced an unexpected cone type {cone:?}"),
                 })
                 .collect();
@@ -288,10 +297,10 @@ impl Presolved {
         cone: &CompositeCone,
         s: &[f64],
         ax: &[f64],
-    ) -> Vec<f64> {
+    ) -> Result<Vec<f64>, CompositeConeError> {
         let mut full = Vec::new();
-        self.expand_s_into(original, cone, s, ax, &mut full);
-        full
+        self.expand_s_into(original, cone, s, ax, &mut full)?;
+        Ok(full)
     }
 
     pub(crate) fn expand_s_into(
@@ -301,8 +310,8 @@ impl Presolved {
         s: &[f64],
         ax: &[f64],
         full: &mut Vec<f64>,
-    ) {
-        cone.reconstruct_slack(original.b(), ax, full);
+    ) -> Result<(), CompositeConeError> {
+        cone.reconstruct_slack(original.b(), ax, full)?;
         for &row in self.postsolve.original_conic_rows() {
             full[row] = original.b()[row] - ax[row];
         }
@@ -314,10 +323,15 @@ impl Presolved {
         // interior coordinates can leave a cone block outside its cone by the
         // primal residual; project the assembled blocks back.
         if !self.postsolve.original_conic_rows().is_empty() {
-            cone.project_primal(full);
+            cone.project_primal(full)?;
         }
+        Ok(())
     }
-    pub(crate) fn reduce_warm_start(&self, cone: &CompositeCone, warm: &Point) -> Point {
+    pub(crate) fn reduce_warm_start(
+        &self,
+        cone: &CompositeCone,
+        warm: &Point,
+    ) -> Result<Point, CompositeConeError> {
         let y: Vec<_> = self
             .postsolve
             .original_linear_rows()
@@ -349,9 +363,9 @@ impl Presolved {
         let mut y = self.map.warm_dual(&p);
         let ax = crate::linear_algebra::matmul(self.problem.a(), &p.x);
         let mut s = Vec::new();
-        cone.reconstruct_slack(self.problem.b(), &ax, &mut s);
-        cone.project_dual(&mut y);
-        Point { x: p.x, y, s }
+        cone.reconstruct_slack(self.problem.b(), &ax, &mut s)?;
+        cone.project_dual(&mut y)?;
+        Ok(Point { x: p.x, y, s })
     }
 }
 

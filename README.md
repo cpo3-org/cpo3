@@ -36,6 +36,7 @@ following cone blocks:
 | Nonnegative                 | `{ s ∈ ℝⁿ : sᵢ ≥ 0 for all i }`                     |
 | Second-order (SOC)          | `{ (t, z) ∈ ℝ × ℝⁿ⁻¹ : ‖z‖₂ ≤ t }`                  |
 | Rotated second-order (RSOC) | `{ (u, v, z) ∈ ℝ² × ℝⁿ⁻² : u, v ≥ 0, ‖z‖₂² ≤ 2uv }` |
+| Positive semidefinite (PSD) | Symmetric `X ⪰ 0`, packed by upper-triangular columns with off-diagonals scaled by `√2`. |
 
 Zero-cone rows represent equalities `Ax = b`, and nonnegative-cone rows
 represent inequalities `Ax ≤ b`.
@@ -117,7 +118,6 @@ the [installation guide](https://cpo3-org.github.io/installation/).
 
 Planned extensions to the solver include:
 
-- [ ] Additional cones, including positive semidefinite cones.
 - [ ] Iterative linear solvers.
 - [ ] GPU support.
 

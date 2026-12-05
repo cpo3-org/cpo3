@@ -1,9 +1,8 @@
-//! A sparse interior-point solver for convex linear, quadratic and
-//! second-order cone programs.
+//! A sparse interior-point solver for convex conic quadratic programs.
 //!
 //! Solve `min ½ xᵀPx + cᵀx` subject to `Ax + s = b`, with positive
-//! semidefinite `P` and slack `s` in a product of zero, nonnegative and
-//! second-order cones.
+//! semidefinite `P` and slack `s` in a product of zero, nonnegative,
+//! ordinary and rotated second-order, and positive-semidefinite cones.
 //! The API is experimental.
 //!
 //! # Example

@@ -75,6 +75,23 @@ class RotatedSecondOrderCone(Cone):
         return self.dim
 
 
+@dataclass(frozen=True, slots=True)
+class PositiveSemidefiniteCone(Cone):
+    """PSD block of the given matrix order, packed by upper-triangular columns.
+
+    Multiply off-diagonal entries by sqrt(2) when packing a symmetric matrix.
+    """
+
+    order: int
+
+    def __post_init__(self) -> None:
+        _validate_positive(self.order, "positive-semidefinite-cone order")
+
+    @property
+    def vector_dim(self) -> int:
+        return self.order * (self.order + 1) // 2
+
+
 def _cone_from_parts(name: str, size: int) -> Cone:
     if name == "zero":
         return ZeroCone(size)
@@ -84,6 +101,8 @@ def _cone_from_parts(name: str, size: int) -> Cone:
         return SecondOrderCone(size)
     if name == "rotated_second_order":
         return RotatedSecondOrderCone(size)
+    if name == "positive_semidefinite":
+        return PositiveSemidefiniteCone(size)
     raise ValueError(f"unknown cone {name!r}")
 
 
@@ -96,6 +115,8 @@ def _native_cone(cone: Cone) -> tuple[str, int]:
         return "second_order", cone.dim
     if isinstance(cone, RotatedSecondOrderCone):
         return "rotated_second_order", cone.dim
+    if isinstance(cone, PositiveSemidefiniteCone):
+        return "positive_semidefinite", cone.order
     raise TypeError(f"unsupported cone descriptor {cone!r}")
 
 

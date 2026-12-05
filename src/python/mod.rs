@@ -130,7 +130,7 @@ impl PyProblem {
         self.inner
             .cones()
             .iter()
-            .map(|cone| (cone.name(), cone.vector_dim()))
+            .map(|cone| (cone.name(), cone.parameter()))
             .collect()
     }
 }
@@ -158,6 +158,7 @@ fn parse_cone(name: &str, dim: usize) -> PyResult<Cone> {
         "nonnegative" => Ok(Cone::Nonnegative(dim)),
         "second_order" => Ok(Cone::SecondOrder(dim)),
         "rotated_second_order" => Ok(Cone::RotatedSecondOrder(dim)),
+        "positive_semidefinite" => Ok(Cone::PositiveSemidefinite(dim)),
         _ => Err(PyValueError::new_err(format!("unknown cone type {name:?}"))),
     }
 }

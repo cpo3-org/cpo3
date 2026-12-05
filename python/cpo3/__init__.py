@@ -5,6 +5,7 @@ from .bindings import Solution, SolutionInfo
 from .cones import (
     Cone,
     NonnegativeCone,
+    PositiveSemidefiniteCone,
     RotatedSecondOrderCone,
     SecondOrderCone,
     ZeroCone,
@@ -18,6 +19,7 @@ __all__ = [
     "LinearSolver",
     "NonnegativeCone",
     "Point",
+    "PositiveSemidefiniteCone",
     "Problem",
     "RotatedSecondOrderCone",
     "SecondOrderCone",

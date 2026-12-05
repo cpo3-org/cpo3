@@ -110,6 +110,21 @@ impl LorentzCone {
     }
 
     /// Move strictly inside the cone even when rounding absorbs the requested shift.
+    fn interior_margin(&self, v: &[f64]) -> f64 {
+        match self.coordinates {
+            Coordinates::Ordinary => v[0] - norm(&v[1..]),
+            Coordinates::Rotated => {
+                let (t, d) = self.soc_heads(v);
+                let r = d.hypot(norm(&v[2..]));
+                if t > 0.0 {
+                    self.determinant(v) / (t + r)
+                } else {
+                    t - r
+                }
+            }
+        }
+    }
+
     fn floor_margin(&self, x: &mut [f64], floor: f64) {
         match self.coordinates {
             Coordinates::Ordinary => {
@@ -123,7 +138,7 @@ impl LorentzCone {
                 }
             }
             Coordinates::Rotated => {
-                let gap = self.margin(x);
+                let gap = self.interior_margin(x);
                 if gap < floor {
                     self.shift(x, floor - gap);
                     // Rounding can absorb the shift or cancel the smaller coordinate.
@@ -136,6 +151,25 @@ impl LorentzCone {
                     }
                 }
             }
+        }
+    }
+
+    fn write_centering_target(&self, y: &[f64], mu: f64, out: &mut [f64]) {
+        let scale = mu / self.determinant(y);
+        // The Jordan conjugate negates the tail and swaps the two rotated heads.
+        let first_tail = match self.coordinates {
+            Coordinates::Ordinary => {
+                out[0] = scale * y[0];
+                1
+            }
+            Coordinates::Rotated => {
+                out[0] = scale * y[1];
+                out[1] = scale * y[0];
+                2
+            }
+        };
+        for (out, y) in out[first_tail..].iter_mut().zip(&y[first_tail..]) {
+            *out = -scale * y;
         }
     }
 
@@ -274,48 +308,57 @@ impl ConeKernel for LorentzCone {
         self.write_diagonal(&nt, diagonal);
     }
 
-    fn margin(&self, v: &[f64]) -> f64 {
-        match self.coordinates {
-            Coordinates::Ordinary => v[0] - norm(&v[1..]),
-            Coordinates::Rotated => {
-                let (t, d) = self.soc_heads(v);
-                let r = d.hypot(norm(&v[2..]));
-                if t > 0.0 {
-                    self.determinant(v) / (t + r)
-                } else {
-                    t - r
-                }
-            }
-        }
+    fn margin(&self, v: &[f64]) -> Result<f64, CompositeConeError> {
+        Ok(self.interior_margin(v))
     }
 
     fn unit_shift(&self, v: &mut [f64], alpha: f64, _side: ConeSide) {
         self.shift(v, alpha);
     }
 
-    fn reconstruct_slack(&self, b: &[f64], ax: &[f64], out: &mut [f64]) {
+    fn reconstruct_slack(
+        &self,
+        b: &[f64],
+        ax: &[f64],
+        out: &mut [f64],
+    ) -> Result<(), CompositeConeError> {
         for ((out, b), ax) in out.iter_mut().zip(b).zip(ax) {
             *out = b - ax;
         }
         self.project(out);
+        Ok(())
     }
 
-    fn project_dual(&self, y: &mut [f64]) {
+    fn project_dual(&self, y: &mut [f64]) -> Result<(), CompositeConeError> {
         self.project(y);
+        Ok(())
     }
 
-    fn floor_interior(&self, s: &mut [f64], y: &mut [f64], floor: f64) {
+    fn floor_interior(
+        &self,
+        s: &mut [f64],
+        y: &mut [f64],
+        floor: f64,
+    ) -> Result<(), CompositeConeError> {
         self.floor_margin(s, floor);
         self.floor_margin(y, floor);
+        Ok(())
     }
 
     fn scaling_len(&self, dim: usize) -> usize {
         NtScaling::storage_len(dim)
     }
 
-    fn update_scaling(&self, s: &[f64], y: &[f64], diagonal: &mut [f64], data: &mut [f64]) {
+    fn update_scaling(
+        &self,
+        s: &[f64],
+        y: &[f64],
+        diagonal: &mut [f64],
+        data: &mut [f64],
+    ) -> Result<(), CompositeConeError> {
         let nt = NtScaling::update(self, s, y, data);
         self.write_diagonal(&nt, diagonal);
+        Ok(())
     }
 
     fn mul_scaling(&self, scaling: BlockScaling<'_>, v: &[f64], out: &mut [f64]) {
@@ -336,23 +379,8 @@ impl ConeKernel for LorentzCone {
         self.write_coupling(&nt, off_diagonal, expansion_diagonal);
     }
 
-    fn centering_target(&self, y: &[f64], mu: f64, out: &mut [f64]) {
-        let scale = mu / self.determinant(y);
-        // The Jordan conjugate negates the tail and swaps the two rotated heads.
-        let first_tail = match self.coordinates {
-            Coordinates::Ordinary => {
-                out[0] = scale * y[0];
-                1
-            }
-            Coordinates::Rotated => {
-                out[0] = scale * y[1];
-                out[1] = scale * y[0];
-                2
-            }
-        };
-        for (out, y) in out[first_tail..].iter_mut().zip(&y[first_tail..]) {
-            *out = -scale * y;
-        }
+    fn centering_target(&self, _scaling: BlockScaling<'_>, y: &[f64], mu: f64, out: &mut [f64]) {
+        self.write_centering_target(y, mu, out);
     }
 
     fn correction(
@@ -398,7 +426,7 @@ impl ConeKernel for LorentzCone {
         // the eigenvalues of P(y): lambda_k^2 on (1, +-y_1 / ‖y_1‖) / sqrt(2)
         // for lambda = y_0 +- ‖y_1‖, and det(y) on the complement.
         let mut target = vec![0.0; y.len()];
-        self.centering_target(y, mu, &mut target);
+        self.write_centering_target(y, mu, &mut target);
         for (r, t) in residual_out.iter_mut().zip(&target) {
             *r -= t;
         }
@@ -491,7 +519,7 @@ mod tests {
     pub(super) fn scaling_for(cone: &LorentzCone, s: &[f64], y: &[f64]) -> (Vec<f64>, Vec<f64>) {
         let mut diagonal = vec![0.0; s.len()];
         let mut data = vec![0.0; cone.scaling_len(s.len())];
-        cone.update_scaling(s, y, &mut diagonal, &mut data);
+        cone.update_scaling(s, y, &mut diagonal, &mut data).unwrap();
         (diagonal, data)
     }
 
@@ -500,7 +528,7 @@ mod tests {
         for (_, y) in pairs() {
             let cone = LorentzCone::ordinary(y.len());
             let mut out = vec![0.0; y.len()];
-            cone.centering_target(&y, 2.0, &mut out);
+            cone.write_centering_target(&y, 2.0, &mut out);
             let mut product = vec![0.0; y.len()];
             circ(&y, &out, &mut product);
             let mut expected = vec![0.0; y.len()];
@@ -627,14 +655,14 @@ mod tests {
     fn rotated_projection_and_step_length() {
         let cone = LorentzCone::rotated(3);
         let mut x = [0.0, 0.0, 2.0];
-        cone.project_dual(&mut x);
+        cone.project_dual(&mut x).unwrap();
         assert_abs_diff_eq!(
             x.as_slice(),
             &[FRAC_1_SQRT_2, FRAC_1_SQRT_2, 1.0][..],
             epsilon = 1e-14
         );
         let mut polar = [-2., -3., 1.];
-        cone.project_dual(&mut polar);
+        cone.project_dual(&mut polar).unwrap();
         assert_eq!(polar, [0.; 3]);
 
         let point = [1., 2., 1.];

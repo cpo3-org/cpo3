@@ -30,22 +30,29 @@ impl<'a> ConeScaling<'a> {
         cone.ensure_length("y", y)?;
         debug_assert!(cone.is_primal_interior(s).unwrap_or(false));
         debug_assert!(cone.is_dual_interior(y).unwrap_or(false));
-        Ok(Self::build(cone, |kernel, rows, diagonal, data| {
-            kernel.update_scaling(&s[rows.clone()], &y[rows], diagonal, data);
-        }))
+        Self::build(cone, |kernel, rows, diagonal, data| {
+            kernel.update_scaling(&s[rows.clone()], &y[rows], diagonal, data)
+        })
     }
 
     /// Computes H for H e = e, where e is the jordan identity of the composite cone.
     pub(super) fn identity(cone: &'a CompositeCone) -> Self {
         Self::build(cone, |kernel, _, diagonal, data| {
             kernel.identity_scaling(diagonal, data);
+            Ok::<_, std::convert::Infallible>(())
         })
+        .unwrap()
     }
 
-    fn build(
+    fn build<E>(
         cone: &'a CompositeCone,
-        mut write: impl FnMut(&dyn super::ConeKernel, Range<usize>, &mut [f64], &mut [f64]),
-    ) -> Self {
+        mut write: impl FnMut(
+            &dyn super::ConeKernel,
+            Range<usize>,
+            &mut [f64],
+            &mut [f64],
+        ) -> Result<(), E>,
+    ) -> Result<Self, E> {
         let mut diagonal = vec![0.0; cone.dim()];
         let mut data = vec![0.0; cone.scaling_len()];
         let mut coupled = false;
@@ -56,14 +63,14 @@ impl<'a> ConeScaling<'a> {
                 rows.clone(),
                 &mut diagonal[rows],
                 &mut data[block_data],
-            );
+            )?;
         }
-        Self {
+        Ok(Self {
             cone,
             diagonal,
             data,
             coupled,
-        }
+        })
     }
 
     pub(crate) fn cone(&self) -> &'a CompositeCone {
@@ -223,8 +230,13 @@ impl<'a> ConeScaling<'a> {
             out.fill(0.0);
             return;
         }
-        for (rows, _, kernel) in self.cone.scaling_blocks() {
-            kernel.centering_target(&y[rows.clone()], mu, &mut out[rows]);
+        for (rows, data, kernel) in self.cone.scaling_blocks() {
+            kernel.centering_target(
+                self.block(rows.clone(), data),
+                &y[rows.clone()],
+                mu,
+                &mut out[rows],
+            );
         }
     }
 
