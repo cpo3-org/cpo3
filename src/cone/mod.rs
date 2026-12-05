@@ -11,7 +11,7 @@ mod kernel;
 mod nonnegative;
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "PSD geometry awaits the scaling kernel")
+    expect(dead_code, reason = "PSD cone awaits KKT integration")
 )]
 mod positive_semidefinite;
 mod scaling;

@@ -4,13 +4,21 @@
 
 use std::f64::consts::SQRT_2;
 
-use faer::{Mat, MatRef, Side};
+use faer::{Col, Mat, MatRef, Side};
 
 use super::CompositeConeError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PositiveSemidefiniteCone {
     order: usize,
+}
+
+/// Nesterov–Todd factors at one interior pair. In scaled coordinates,
+/// Rᵀ Y R = Λ = R⁻¹ S R⁻ᵀ.
+pub(super) struct NtScaling {
+    r: Mat<f64>,
+    r_inv: Mat<f64>,
+    lambda: Col<f64>,
 }
 
 impl PositiveSemidefiniteCone {
@@ -137,6 +145,69 @@ impl PositiveSemidefiniteCone {
         let min = smallest_eigenvalue(direction.as_ref())?;
         Ok(if min < -1.0 { -1.0 / min } else { 1.0 })
     }
+
+    /// Compute the PSD scaling as in Vandenberghe, *The CVXOPT linear and
+    /// quadratic cone program solvers*, [§4.3](https://www.seas.ucla.edu/~vandenbe/publications/coneprog.pdf#page=10).
+    pub(super) fn update_scaling(
+        &self,
+        s: &[f64],
+        y: &[f64],
+    ) -> Result<NtScaling, CompositeConeError> {
+        let s_chol = self
+            .unpack(s, "s")?
+            .llt(Side::Lower)
+            .map_err(|_| CompositeConeError::PsdGeometry("scaling requires positive-definite S"))?;
+        let y_chol = self
+            .unpack(y, "y")?
+            .llt(Side::Lower)
+            .map_err(|_| CompositeConeError::PsdGeometry("scaling requires positive-definite Y"))?;
+        let (ls, ly) = (s_chol.L(), y_chol.L());
+
+        // L_yᵀ L_s = U Λ Vᵀ. The singular values are the scaled point.
+        let product = ly.transpose() * ls;
+        if !product.is_all_finite() {
+            return Err(CompositeConeError::PsdGeometry(
+                "non-finite Cholesky product",
+            ));
+        }
+        let svd = product
+            .svd()
+            .map_err(|_| CompositeConeError::PsdGeometry("scaling SVD failed"))?;
+        let lambda = svd.S().column_vector().to_owned();
+        if !lambda.iter().all(|&v| v.is_finite() && v > 0.0) {
+            return Err(CompositeConeError::PsdGeometry(
+                "invalid scaling singular value",
+            ));
+        }
+        let inv_sqrt = Col::from_fn(self.order, |i| lambda[i].sqrt().recip());
+
+        // R = L_s V Λ⁻¹ᐟ² and R⁻¹ = Λ⁻¹ᐟ² Uᵀ L_yᵀ.
+        let r = (ls * svd.V()) * inv_sqrt.as_diagonal();
+        let r_inv = inv_sqrt.as_diagonal() * (svd.U().transpose() * ly.transpose());
+        if !r.is_all_finite() || !r_inv.is_all_finite() {
+            return Err(CompositeConeError::PsdGeometry("non-finite scaling factor"));
+        }
+        Ok(NtScaling { r, r_inv, lambda })
+    }
+
+    /// Apply H = Wᵀ W to a packed direction, with W[X] = Rᵀ X R.
+    pub(super) fn mul_scaling(
+        &self,
+        nt: &NtScaling,
+        v: &[f64],
+        out: &mut [f64],
+    ) -> Result<(), CompositeConeError> {
+        let x = self.unpack(v, "v")?;
+        let wx = nt.r.transpose() * &x * &nt.r;
+        let hx = &nt.r * wx * nt.r.transpose();
+        self.pack(hx.as_ref(), out);
+        if !out.iter().all(|v| v.is_finite()) {
+            return Err(CompositeConeError::PsdGeometry(
+                "non-finite scaling product",
+            ));
+        }
+        Ok(())
+    }
 }
 
 const EIGEN_ERROR: CompositeConeError =
@@ -241,5 +312,49 @@ mod tests {
         assert_eq!(cone.step_length(&v, &[0., 0., -0.5]).unwrap(), 1.);
         assert!(cone.step_length(&[0.; 3], &dv).is_err());
         assert!(cone.step_length(&v, &[0., f64::INFINITY, 0.]).is_err());
+    }
+
+    #[test]
+    fn nt_scaling_maps_a_noncommuting_pair_to_the_same_diagonal() {
+        let cone = PositiveSemidefiniteCone::new(3);
+        // Choose G ≻ 0 and Y ≻ 0, then set S = G Y G so the expected H is known.
+        let g = faer::mat![[2., 1., 0.], [1., 2., 1.], [0., 1., 2.]];
+        let y = faer::mat![[3., 1., 0.], [1., 2., 0.], [0., 0., 1.]];
+        let s = &g * &y * &g;
+        assert_ne!(&s * &y, &y * &s);
+        let mut packed_s = [0.; 6];
+        let mut packed_y = [0.; 6];
+        cone.pack(s.as_ref(), &mut packed_s);
+        cone.pack(y.as_ref(), &mut packed_y);
+        let nt = cone.update_scaling(&packed_s, &packed_y).unwrap();
+
+        let mut lambda = Mat::zeros(3, 3);
+        lambda
+            .diagonal_mut()
+            .column_vector_mut()
+            .copy_from(&nt.lambda);
+        let dual_scaled = nt.r.transpose() * &y * &nt.r;
+        let primal_scaled = &nt.r_inv * &s * nt.r_inv.transpose();
+        assert!((dual_scaled - &lambda).norm_max() < 1e-12);
+        assert!((primal_scaled - &lambda).norm_max() < 1e-12);
+        assert!((&nt.r_inv * &nt.r - Mat::<f64>::identity(3, 3)).norm_max() < 1e-12);
+        assert!((&nt.r * nt.r.transpose() - &g).norm_max() < 1e-12);
+
+        let mut out = [0.; 6];
+        cone.mul_scaling(&nt, &packed_y, &mut out).unwrap();
+        assert!((cone.unpack(&out, "out").unwrap() - &s).norm_max() < 1e-12);
+        let direction = [0., 0., -1., SQRT_2, 0., 0.];
+        let x = cone.unpack(&direction, "direction").unwrap();
+        cone.mul_scaling(&nt, &direction, &mut out).unwrap();
+        assert!((cone.unpack(&out, "out").unwrap() - &g * x * &g).norm_max() < 1e-12);
+    }
+
+    #[test]
+    fn nt_scaling_requires_two_interior_points() {
+        let cone = PositiveSemidefiniteCone::new(2);
+        let identity = [1., 0., 1.];
+        let boundary = [1., 0., 0.];
+        assert!(cone.update_scaling(&boundary, &identity).is_err());
+        assert!(cone.update_scaling(&identity, &boundary).is_err());
     }
 }
