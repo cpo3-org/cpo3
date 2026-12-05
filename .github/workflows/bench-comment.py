@@ -20,13 +20,12 @@ PROBLEMS = {
     "soc2d": "SOC-2D",
     "soc3d": "SOC-3D",
 }
-STATUSES = {
+SOLVER_STATUSES = {
     "solved",
     "max_iterations",
     "primal_infeasible",
     "dual_infeasible",
     "time_limit",
-    "solve_error",
 }
 
 
@@ -34,15 +33,14 @@ def valid_count(value: object, minimum: int) -> bool:
     return type(value) is int and minimum <= value < 2**53
 
 
-def outcome(results: Path, revision: str, problem: str) -> tuple[str, str]:
+def read_outcome(results: Path, revision: str, problem: str) -> tuple[str, str]:
     data = json.loads((results / revision / f"{problem}.json").read_text())
     iterations, status = data["iterations"], data["status"]
-    valid_iterations = (
-        iterations is None if status == "solve_error" else valid_count(iterations, 0)
-    )
-    if status not in STATUSES or not valid_iterations:
-        raise ValueError(f"Invalid result for {problem} on {revision}")
-    return "—" if iterations is None else str(iterations), status
+    if status == "solve_error" and iterations is None:
+        return "—", status
+    if status in SOLVER_STATUSES and valid_count(iterations, 0):
+        return str(iterations), status
+    raise ValueError(f"Invalid result for {problem} on {revision}")
 
 
 def format_change(pct: float) -> str:
@@ -54,16 +52,20 @@ def format_change(pct: float) -> str:
         return f"{Decimal.from_float(pct):+{precision}}%"
 
 
-def render_comment(results: Path, base_sha: str, head_sha: str, run_url: str) -> str:
+def read_instruction_metrics(path: Path) -> dict[str, dict]:
     instructions = {}
-    for line in (results / "head/summaries.jsonl").read_text().splitlines():
+    for line in path.read_text().splitlines():
         summary = json.loads(line)
         problem = summary["id"]
         if problem in instructions:
             raise ValueError(f"Duplicate benchmark: {problem}")
         callgrind = next(p for p in summary["profiles"] if p["tool"] == "Callgrind")
         instructions[problem] = callgrind["data"]["total"]["metrics"]["Ir"]
+    return instructions
 
+
+def render_comment(results: Path, base_sha: str, head_sha: str, run_url: str) -> str:
+    instructions = read_instruction_metrics(results / "head/summaries.jsonl")
     lines = [
         MARKER,
         "### Solver instruction counts",
@@ -79,12 +81,17 @@ def render_comment(results: Path, base_sha: str, head_sha: str, run_url: str) ->
     # The artifact comes from the PR. Render only known cases, statuses and numeric fields.
     for problem, name in PROBLEMS.items():
         metric = instructions[problem]
-        old, new = metric["values"]["old"], metric["values"]["new"]
+        base_count = metric["values"]["old"]
+        head_count = metric["values"]["new"]
         pct = float(metric["change"]["diff_pct"])
-        if not (valid_count(old, 1) and valid_count(new, 1) and math.isfinite(pct)):
+        if not (
+            valid_count(base_count, 1)
+            and valid_count(head_count, 1)
+            and math.isfinite(pct)
+        ):
             raise ValueError(f"Invalid instruction counts for {problem}")
-        base_iters, base_status = outcome(results, "main", problem)
-        head_iters, head_status = outcome(results, "head", problem)
+        base_iters, base_status = read_outcome(results, "main", problem)
+        head_iters, head_status = read_outcome(results, "head", problem)
         status = (
             base_status
             if base_status == head_status
@@ -92,8 +99,8 @@ def render_comment(results: Path, base_sha: str, head_sha: str, run_url: str) ->
         )
         cells = [
             name,
-            f"{old:,}",
-            f"{new:,}",
+            f"{base_count:,}",
+            f"{head_count:,}",
             format_change(pct),
             f"{base_iters} → {head_iters}",
             status,
@@ -110,15 +117,7 @@ def github_items(endpoint: str, *filters: str) -> list[dict]:
     return [item for page in pages for item in page]
 
 
-def main() -> None:
-    run = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["workflow_run"]
-    repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
-    results = Path("results")
-    base_sha = (results / "main/sha").read_text().strip()
-    head_sha = (results / "head/sha").read_text().strip()
-    if not re.fullmatch(r"[0-9a-f]{40}", base_sha) or head_sha != run["head_sha"]:
-        raise ValueError("Artifact revisions do not match the benchmark run")
-
+def find_pr_number(repo: str, run: dict) -> int | None:
     head_repo = run["head_repository"]
     pulls = github_items(
         f"{repo}/pulls",
@@ -129,16 +128,29 @@ def main() -> None:
     for pr in pulls:
         head = pr["head"]
         if (
-            head["sha"] == head_sha
+            head["sha"] == run["head_sha"]
             and (head["repo"] or {}).get("id") == head_repo["id"]
         ):
-            break
-    else:
+            return pr["number"]
+    return None
+
+
+def main() -> None:
+    run = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["workflow_run"]
+    repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
+    results = Path("results")
+    base_sha = (results / "main/sha").read_text().strip()
+    head_sha = (results / "head/sha").read_text().strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", base_sha) or head_sha != run["head_sha"]:
+        raise ValueError("Artifact revisions do not match the benchmark run")
+
+    pr_number = find_pr_number(repo, run)
+    if pr_number is None:
         print("::notice::The PR closed or its head revision changed.")
         return
 
     body = render_comment(results, base_sha, head_sha, run["html_url"])
-    endpoint = f"{repo}/issues/{pr['number']}/comments"
+    endpoint = f"{repo}/issues/{pr_number}/comments"
     method = "POST"
     for comment in github_items(endpoint):
         is_bot = comment["user"]["login"] == "github-actions[bot]"

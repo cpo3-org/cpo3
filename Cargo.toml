@@ -61,7 +61,7 @@ serde_json = "1"
 
 [[bench]]
 name = "instructions"
-path = "benchmarks/instructions/run.rs"
+path = "benchmarks/bench-run.rs"
 harness = false
 required-features = ["mps"]
 
