@@ -17,8 +17,9 @@ PROBLEMS = {
     "primalc5": "PRIMALC5",
     "qafiro": "QAFIRO",
     "cvxqp1_s": "CVXQP1_S",
-    "soc2d": "SOC-2D",
-    "soc3d": "SOC-3D",
+    "sambal": "sambal",
+    "nql30": "nql30",
+    "chainsing_1000_3": "chainsing-1000-3",
 }
 SOLVER_STATUSES = {
     "solved",
@@ -90,8 +91,8 @@ def render_comment(results: Path, base_sha: str, head_sha: str, run_url: str) ->
             and math.isfinite(pct)
         ):
             raise ValueError(f"Invalid instruction counts for {problem}")
-        base_iters, base_status = read_outcome(results, "main", problem)
-        head_iters, head_status = read_outcome(results, "head", problem)
+        base_iters, base_status = read_outcome(results, "main", name)
+        head_iters, head_status = read_outcome(results, "head", name)
         status = (
             base_status
             if base_status == head_status

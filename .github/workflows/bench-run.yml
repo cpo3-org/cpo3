@@ -35,14 +35,14 @@ jobs:
           SOLVE_RESULTS: ${{ github.workspace }}/results/main
         run: |
           mkdir -p "$SOLVE_RESULTS"
-          cargo bench --locked --features mps --bench instructions -- --save-baseline=main
+          cargo bench --locked -p cpo3-benchmark --bench instructions -- --save-baseline=main
           git rev-parse HEAD > "$SOLVE_RESULTS/sha"
       - name: Benchmark PR head
         env:
           SOLVE_RESULTS: ${{ github.workspace }}/results/head
         run: |
           mkdir -p "$SOLVE_RESULTS"
-          cargo bench --locked --features mps --bench instructions -- --baseline=main --output-format=json > "$SOLVE_RESULTS/summaries.jsonl"
+          cargo bench --locked -p cpo3-benchmark --bench instructions -- --baseline=main --output-format=json > "$SOLVE_RESULTS/summaries.jsonl"
           git rev-parse HEAD > "$SOLVE_RESULTS/sha"
       - uses: actions/upload-artifact@v4
         with:

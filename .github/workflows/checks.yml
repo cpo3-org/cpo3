@@ -30,7 +30,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.14"
-      - run: cargo fmt --check
+      - run: cargo fmt --all --check
       - run: uv sync --locked
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync ruff format --check .
@@ -47,8 +47,8 @@ jobs:
         with:
           toolchain: ${{ matrix.toolchain }}
       - run: cargo test --locked
-      - run: cargo test --locked --features mps
-      - run: cargo doc --locked --no-deps --features mps
+      - run: cargo test --locked --workspace --features io
+      - run: cargo doc --locked --no-deps --features io
         if: matrix.toolchain == 'stable'
         env:
           RUSTDOCFLAGS: -D warnings
@@ -94,10 +94,10 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             echo "LD_LIBRARY_PATH=$native_prefix/lib" >> "$GITHUB_ENV"
           fi
-      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - run: cargo test --locked --features mps,accelerate,cholmod,pardiso
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --features io,accelerate,cholmod,pardiso
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.14"
-      - run: uv sync --locked --config-setting "build-args=--features=python,mps,accelerate,cholmod,pardiso"
+      - run: uv sync --locked --config-setting "build-args=--features=python,io,accelerate,cholmod,pardiso"
       - run: uv run --no-sync pytest -ra

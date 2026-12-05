@@ -1,7 +1,7 @@
 //! Conversion from parsed MPS/QPS models into cpo3's canonical problem form.
 
 use std::collections::HashMap;
-use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use ::mps::Parser;
@@ -116,7 +116,7 @@ pub struct MpsOptions {
     pub first_named_set: bool,
 }
 
-/// Read an MPS/QPS file and convert it into a sparse cpo3 problem.
+/// Read a plain or gzip-compressed MPS/QPS file into a sparse cpo3 problem.
 pub fn read(path: impl AsRef<Path>) -> Result<Problem, MpsError> {
     read_with(path, MpsOptions::default())
 }
@@ -124,10 +124,13 @@ pub fn read(path: impl AsRef<Path>) -> Result<Problem, MpsError> {
 /// [`read`] with explicit reader options.
 pub fn read_with(path: impl AsRef<Path>, options: MpsOptions) -> Result<Problem, MpsError> {
     let path = path.as_ref();
-    let contents = fs::read_to_string(path).map_err(|error| MpsError::Read {
-        path: path.to_path_buf(),
-        message: error.to_string(),
-    })?;
+    let mut contents = String::new();
+    super::open(path)
+        .and_then(|mut file| file.read_to_string(&mut contents))
+        .map_err(|error| MpsError::Read {
+            path: path.to_path_buf(),
+            message: error.to_string(),
+        })?;
     let parsed = Parser::<f64>::parse(&contents).map_err(|error| MpsError::Parse {
         path: path.to_path_buf(),
         message: error.to_string(),

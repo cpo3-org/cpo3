@@ -1,0 +1,2 @@
+[alias]
+benchmark = "run --quiet --locked -p cpo3-benchmark --"

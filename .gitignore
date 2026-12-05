@@ -27,5 +27,5 @@ experiments/
 .env
 .env.*
 .envrc
-/benchmarks/.cache/
-/benchmarks/refactor/
+/benchmark/.cache/
+/benchmark/refactor/
