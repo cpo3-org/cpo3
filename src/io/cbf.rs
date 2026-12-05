@@ -1,12 +1,14 @@
-//! Read continuous linear and second-order cone problems in Conic Benchmark Format.
+//! Read continuous linear, second-order and semidefinite programs in Conic Benchmark Format.
 //!
-//! Both variable and constraint domains may be free, zero, nonnegative,
-//! nonpositive, quadratic, or rotated quadratic. Maximization objectives are
-//! negated and objective constants are omitted, as in the MPS reader.
+//! Scalar variables keep their CBF indices. The packed entries of each `PSDVAR`
+//! matrix follow in declaration order, using cpo3's upper triangle by columns
+//! with off-diagonals scaled by `√2`. Maximization objectives are negated and
+//! objective constants are omitted, as in the MPS reader.
 
 use std::collections::HashSet;
-use std::f64::consts::FRAC_1_SQRT_2;
+use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
 use std::io::{self, BufRead};
+use std::ops::Range;
 use std::path::Path;
 
 use crate::{Cone, CscMatrix, Problem};
@@ -33,25 +35,17 @@ pub fn from_reader(reader: impl BufRead) -> io::Result<Problem> {
 fn parse(lines: &mut Lines<impl BufRead>) -> io::Result<Problem> {
     let mut model = Model::default();
     let mut constraints = Vec::new();
+    let mut psd_variable_orders = Vec::new();
+    let mut psd_constraint_orders = Vec::new();
     let mut seen = HashSet::new();
-    let mut data_started = false;
     let mut maximize = false;
 
-    while let Some(keyword) = lines.next()? {
-        let keyword = keyword.to_owned();
-        if seen.is_empty() && keyword != "VER" {
-            return Err(invalid("expected VER as the first block"));
+    let mut keyword = lines.keyword(&mut seen)?;
+    while let Some(key) = keyword.as_deref() {
+        if key.ends_with("COORD") {
+            break;
         }
-        if !seen.insert(keyword.clone()) {
-            return Err(invalid(format!("duplicate {keyword} block")));
-        }
-        let data = keyword.ends_with("COORD");
-        if data_started && !data {
-            return Err(invalid(format!("unexpected {keyword} after problem data")));
-        }
-        data_started |= data;
-
-        match keyword.as_str() {
+        match key {
             "VER" => {
                 if !(1..=4).contains(&lines.count()?) {
                     return Err(invalid("unsupported CBF version"));
@@ -76,10 +70,82 @@ fn parse(lines: &mut Lines<impl BufRead>) -> io::Result<Problem> {
                 }
             }
             "CON" => constraints = model.domains(lines)?,
+            "PSDVAR" => psd_variable_orders = lines.psd_orders()?,
+            "PSDCON" => psd_constraint_orders = lines.psd_orders()?,
+            "INT" => {
+                if lines.count()? != 0 {
+                    return Err(invalid("unsupported nonempty INT block"));
+                }
+            }
+            _ => return Err(invalid(format!("unsupported CBF block {key}"))),
+        }
+        keyword = lines.keyword(&mut seen)?;
+    }
+    if !seen.contains("VER") || !seen.contains("OBJSENSE") {
+        return Err(invalid("expected VER and OBJSENSE blocks"));
+    }
+
+    let scalar_count = model.c.len();
+    let mut psd_variables = Vec::new();
+    for order in psd_variable_orders {
+        let rows = model.psd_rows(order)?;
+        let columns = append_zeros(&mut model.c, rows.len())?;
+        psd_variables.push(PsdBlock {
+            start: columns.start,
+            order,
+        });
+        // The slack in these rows is svec(X) itself.
+        for (row, col) in rows.zip(columns) {
+            model.coefficient(Row::Single(row, 1.0), col, 1.0);
+        }
+    }
+    let mut psd_constraints = Vec::new();
+    for order in psd_constraint_orders {
+        psd_constraints.push(PsdBlock {
+            start: model.psd_rows(order)?.start,
+            order,
+        });
+    }
+
+    while let Some(key) = keyword {
+        let mut positions = HashSet::new();
+        match key.as_str() {
+            "OBJFCOORD" => {
+                for _ in 0..lines.count()? {
+                    let (col, value) =
+                        matrix_entry(&psd_variables, lines.record()?, 0, &mut positions)?;
+                    model.c[col] = value;
+                }
+            }
+            "FCOORD" => {
+                for _ in 0..lines.count()? {
+                    let [row, block, i, j, v] = lines.record()?;
+                    let row = index(row, constraints.len())?;
+                    let (col, value) =
+                        matrix_entry(&psd_variables, [block, i, j, v], row, &mut positions)?;
+                    model.coefficient(constraints[row], col, value);
+                }
+            }
+            "HCOORD" => {
+                for _ in 0..lines.count()? {
+                    let [block, col, i, j, v] = lines.record()?;
+                    let col = index(col, scalar_count)?;
+                    let (row, value) =
+                        matrix_entry(&psd_constraints, [block, i, j, v], col, &mut positions)?;
+                    model.coefficient(Row::Single(row, 1.0), col, value);
+                }
+            }
+            "DCOORD" => {
+                for _ in 0..lines.count()? {
+                    let (row, value) =
+                        matrix_entry(&psd_constraints, lines.record()?, 0, &mut positions)?;
+                    model.b[row] = value;
+                }
+            }
             "OBJACOORD" => {
                 for _ in 0..lines.count()? {
                     let [col, value] = lines.record()?;
-                    let col = index(col, model.c.len())?;
+                    let col = index(col, scalar_count)?;
                     model.c[col] += real(value)?;
                 }
             }
@@ -91,7 +157,7 @@ fn parse(lines: &mut Lines<impl BufRead>) -> io::Result<Problem> {
                 for _ in 0..lines.count()? {
                     let [row, col, value] = lines.record()?;
                     let row = constraints[index(row, constraints.len())?];
-                    model.coefficient(row, index(col, model.c.len())?, real(value)?);
+                    model.coefficient(row, index(col, scalar_count)?, real(value)?);
                 }
             }
             "BCOORD" => {
@@ -101,16 +167,9 @@ fn parse(lines: &mut Lines<impl BufRead>) -> io::Result<Problem> {
                     row.apply(real(value)?, |i, v| model.b[i] += v);
                 }
             }
-            "INT" | "PSDVAR" | "PSDCON" | "OBJFCOORD" | "FCOORD" | "HCOORD" | "DCOORD" => {
-                if lines.count()? != 0 {
-                    return Err(invalid(format!("unsupported nonempty {keyword} block")));
-                }
-            }
-            _ => return Err(invalid(format!("unsupported CBF block {keyword}"))),
+            _ => return Err(invalid(format!("unexpected {key} in problem data"))),
         }
-    }
-    if !seen.contains("VER") || !seen.contains("OBJSENSE") {
-        return Err(invalid("expected VER and OBJSENSE blocks"));
+        keyword = lines.keyword(&mut seen)?;
     }
     if maximize {
         for c in &mut model.c {
@@ -151,6 +210,23 @@ impl Model {
             if size == 0 || size > dim - rows.len() {
                 return Err(invalid("invalid cone dimensions"));
             }
+            rows.try_reserve(size)
+                .map_err(|_| invalid("cone dimension too large"))?;
+            if kind == "SVECPSD" {
+                // For size = n(n+1)/2, the discriminant 8·size+1 is (2n+1)².
+                let discriminant = 8 * size as u128 + 1;
+                let root = discriminant.isqrt();
+                if root * root != discriminant {
+                    return Err(invalid("SVECPSD dimension must be triangular"));
+                }
+                let order = (root / 2) as usize;
+                let start = self.psd_rows(order)?.start;
+                // CBF has already scaled the off-diagonals, in lower-triangular column order.
+                for j in 0..order {
+                    rows.extend((j..order).map(|i| Row::Single(start + packed_index(i, j), 1.0)));
+                }
+                continue;
+            }
             let start = self.b.len();
             let cone = match kind {
                 "F" => None,
@@ -161,13 +237,8 @@ impl Model {
                 "Q" | "QR" => return Err(invalid(format!("invalid {kind} dimension {size}"))),
                 _ => return Err(invalid(format!("unsupported CBF cone {kind}"))),
             };
-            rows.try_reserve(size)
-                .map_err(|_| invalid("cone dimension too large"))?;
             if let Some(cone) = cone {
-                self.b
-                    .try_reserve(size)
-                    .map_err(|_| invalid("too many constraint rows"))?;
-                self.b.resize(start + size, 0.0);
+                append_zeros(&mut self.b, size)?;
                 self.cones.push(cone);
             }
             rows.extend((0..size).map(|i| match (kind, i) {
@@ -184,6 +255,17 @@ impl Model {
         Ok(rows)
     }
 
+    fn psd_rows(&mut self, order: usize) -> io::Result<Range<usize>> {
+        let dim = order
+            .checked_add(1)
+            .and_then(|next| order.checked_mul(next))
+            .ok_or_else(|| invalid("PSD order too large"))?
+            / 2;
+        let rows = append_zeros(&mut self.b, dim)?;
+        self.cones.push(Cone::PositiveSemidefinite(order));
+        Ok(rows)
+    }
+
     fn coefficient(&mut self, row: Row, col: usize, value: f64) {
         // A_cbf x + b ∈ K becomes -A_cbf x + s = b.
         row.apply(-value, |i, v| {
@@ -192,6 +274,43 @@ impl Model {
             self.values.push(v);
         });
     }
+}
+
+fn append_zeros(values: &mut Vec<f64>, count: usize) -> io::Result<Range<usize>> {
+    let start = values.len();
+    values
+        .try_reserve(count)
+        .map_err(|_| invalid("cone dimension too large"))?;
+    values.resize(start + count, 0.0);
+    Ok(start..values.len())
+}
+
+struct PsdBlock {
+    start: usize,
+    order: usize,
+}
+
+// Index in cpo3's packed upper triangle. The larger index selects the column.
+fn packed_index(i: usize, j: usize) -> usize {
+    let col = i.max(j);
+    col * (col + 1) / 2 + i.min(j)
+}
+
+fn matrix_entry(
+    blocks: &[PsdBlock],
+    [block, i, j, value]: [&str; 4],
+    scalar: usize,
+    positions: &mut HashSet<(usize, usize)>,
+) -> io::Result<(usize, f64)> {
+    let block = &blocks[index(block, blocks.len())?];
+    let (i, j) = (index(i, block.order)?, index(j, block.order)?);
+    let packed = block.start + packed_index(i, j);
+    if !positions.insert((scalar, packed)) {
+        return Err(invalid("duplicate symmetric matrix coordinate"));
+    }
+    // svec(F)ᵀ svec(X) = tr(FX). The same packing gives the slack svec(Hx + D).
+    let value = real(value)?;
+    Ok((packed, if i == j { value } else { SQRT_2 * value }))
 }
 
 #[derive(Clone, Copy)]
@@ -235,6 +354,31 @@ impl<R: BufRead> Lines<R> {
                 return Ok(Some(self.text.trim()));
             }
         }
+    }
+
+    fn keyword(&mut self, seen: &mut HashSet<String>) -> io::Result<Option<String>> {
+        let Some(key) = self.next()? else {
+            return Ok(None);
+        };
+        if seen.is_empty() && key != "VER" {
+            return Err(invalid("expected VER as the first block"));
+        }
+        if !seen.insert(key.to_owned()) {
+            return Err(invalid(format!("duplicate {key} block")));
+        }
+        Ok(Some(key.to_owned()))
+    }
+
+    fn psd_orders(&mut self) -> io::Result<Vec<usize>> {
+        (0..self.count()?)
+            .map(|_| {
+                let order = self.count()?;
+                if order == 0 {
+                    return Err(invalid("PSD order must be positive"));
+                }
+                Ok(order)
+            })
+            .collect()
     }
 
     fn record<const N: usize>(&mut self) -> io::Result<[&str; N]> {
@@ -318,11 +462,51 @@ mod tests {
     }
 
     #[test]
+    fn maps_matrix_coefficients_to_their_own_blocks() {
+        let cbf = b"VER\n3\nOBJSENSE\nMAX\nVAR\n1 1\nF 1\nPSDVAR\n2\n1\n3\n\
+            CON\n1 1\nL- 1\nPSDCON\n2\n2\n3\nOBJFCOORD\n1\n1 0 2 3\n\
+            FCOORD\n1\n0 1 2 0 5\nHCOORD\n1\n1 0 2 1 -6\nDCOORD\n1\n1 1 2 7\n";
+        let p = from_reader(&cbf[..]).unwrap();
+        // Scalar column 0, order-one matrix column 1, order-three matrix columns 2..8.
+        assert_eq!(p.c(), &[0., 0., 0., 0., 0., -3. * SQRT_2, 0., 0.]);
+        assert_eq!(p.a().get(0, 5), Some(5. * SQRT_2));
+        assert_eq!(p.a().get(5, 5), Some(-1.0));
+        // The second PSD constraint starts at row 11, and (1, 2) is packed entry 4.
+        assert_eq!(p.a().get(15, 0), Some(6. * SQRT_2));
+        assert_eq!(p.b()[15], 7. * SQRT_2);
+    }
+
+    #[test]
+    fn svecpsd_reorders_lower_triangle_columns_without_rescaling() {
+        let cbf = b"VER\n4\nOBJSENSE\nMIN\nVAR\n6 1\nSVECPSD 6\n\
+            CON\n6 1\nSVECPSD 6\nBCOORD\n2\n2 7\n3 9\nACOORD\n1\n2 1 3\n";
+        let p = from_reader(&cbf[..]).unwrap();
+        assert_eq!(
+            p.cones(),
+            [Cone::PositiveSemidefinite(3), Cone::PositiveSemidefinite(3)]
+        );
+        for (col, row) in [0, 1, 3, 2, 4, 5].into_iter().enumerate() {
+            assert_eq!(p.a().get(row, col), Some(-1.0));
+        }
+        assert_eq!(&p.b()[6..], [0., 0., 9., 7., 0., 0.]);
+        assert_eq!(p.a().get(9, 1), Some(-3.0));
+    }
+
+    #[test]
     fn rejects_unsupported_and_malformed_records() {
+        let oversized = format!("PSDVAR\n1\n{}", usize::MAX);
         for (data, expected) in [
             ("INT\n1\n0", "INT"),
             ("CON\n3 1\nEXP 3", "EXP"),
-            ("PSDVAR\n1\n2", "PSDVAR"),
+            ("PSDVAR\n1\n0", "PSD order"),
+            (oversized.as_str(), "PSD order too large"),
+            ("CON\n5 1\nSVECPSD 5", "triangular"),
+            ("PSDVAR\n1\n2\nOBJFCOORD\n1\n0 2 0 1", "index 2"),
+            ("PSDVAR\n1\n2\nOBJACOORD\n1\n1 1", "index 1"),
+            (
+                "PSDCON\n1\n2\nDCOORD\n2\n0 0 1 0\n0 1 0 2",
+                "duplicate symmetric",
+            ),
             ("CON\n3 1\nQ 2", "dimensions"),
             ("OBJACOORD\n1\n2 1", "index 2"),
             ("OBJACOORD\n1\n0 NaN", "finite"),
