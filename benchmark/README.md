@@ -1,15 +1,21 @@
 # Benchmark data
 
-The `data/` directory contains 487 of the original 511 problems as
-gzip-compressed MPS files. Quadratic objectives use the `QUADOBJ` section.
+The instruction benchmarks read seven gzip-compressed MPS fixtures from
+`fixtures/`. SC50A, LOTFI, AFIRO and SCFXM1 come from Netlib. PRIMALC5, QAFIRO
+and CVXQP1_S come from Maros–Mészáros and use the `QUADOBJ` section for
+their quadratic objectives. The harness constructs its two SOC problems in
+Rust, so all nine cases run with local inputs.
 
-| Collection | Directory | Problems | Source |
-| --- | --- | ---: | --- |
-| Netlib | `data/netlib` | 98 | [Netlib LP collection](https://www.netlib.org/lp/data/) |
-| Kennington | `data/kennington` | 16 | [Netlib Kennington collection](https://www.netlib.org/lp/data/kennington/) |
-| Maros–Mészáros | `data/maros-meszaros` | 138 | [Convex QP collection](https://www.doc.ic.ac.uk/~im/#DATA) |
-| QPLIB | `data/qplib` | 16 | [QPLIB](https://qplib.zib.de/) |
-| MIPLIB | `data/miplib` | 219 | [MIPLIB 2017 benchmark set, version 2](https://miplib.zib.de/download.html) |
+Use `cargo benchmark fetch` for other problems or a full collection.
+
+| Collection | Problems | Source |
+| --- | ---: | --- |
+| `netlib` | 98 | [Netlib LP collection](https://www.netlib.org/lp/data/) |
+| `kennington` | 16 | [Netlib Kennington collection](https://www.netlib.org/lp/data/kennington/) |
+| `maros-meszaros` | 138 | [Convex QP collection](https://www.doc.ic.ac.uk/~im/#DATA) |
+| `qplib` | 19 | [QPLIB](https://qplib.zib.de/) |
+| `miplib` | 240 | [MIPLIB 2017 benchmark set, version 2](https://miplib.zib.de/download.html) |
+| `cblib` | 934 | [Continuous CBLIB problems](https://cblib.zib.de/download/all/) |
 
 ## Preparation
 
@@ -32,9 +38,7 @@ Run `cargo benchmark fetch maros-meszaros/qafiro` for one quadratic problem or
 `unzip` to read the requested QPS files from the authors’ three ZIP archives.
 It converts DOS line endings to LF, verifies each file against
 `maros-meszaros.sha256`, and caches it in `benchmark/.cache/maros-meszaros/`.
-The authors' `EXDATA.QPS` uses `values` on its `NAME` line. The existing
-`EXDATA.mps.gz` fixture uses `EXDATA` and adds comments. The two files are
-byte-identical from `ROWS` through `ENDATA`.
+The authors' `EXDATA.QPS` uses `values` on its `NAME` line.
 
 Run `cargo benchmark fetch qplib` for all 19 convex continuous QPs or
 `cargo benchmark fetch qplib/QPLIB_8790` for one. The command downloads the
