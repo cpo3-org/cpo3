@@ -1,97 +1,30 @@
 use std::fs::{self, File};
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, ensure};
-use flate2::{Compression, read::MultiGzDecoder, write::GzEncoder};
-use sha2::{Digest, Sha256};
-use tempfile::{NamedTempFile, tempdir};
+use anyhow::Result;
 
-const CATALOG: &str = include_str!("../netlib.sha256");
+use crate::fetch::{self, check_hash, run};
 
 pub fn fetch(problem: Option<&str>) -> Result<()> {
-    let requested = problem.map(|id| format!("{}.mps", id.to_ascii_uppercase()));
-    let mut cases = CATALOG
-        .lines()
-        .map(|line| line.split_once("  ").unwrap())
-        .filter(|(_, file)| requested.as_deref().is_none_or(|name| name == *file))
-        .peekable();
-    ensure!(
-        cases.peek().is_some(),
-        "unknown Netlib problem '{}'",
-        problem.unwrap_or("")
-    );
-
-    let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join(".cache/netlib");
-    fs::create_dir_all(&cache)?;
-    let work = tempdir()?;
-    for (digest, filename) in cases {
-        let archive = cache.join(format!("{filename}.gz"));
-        if !is_cached(&archive, digest)? {
-            let id = filename.strip_suffix(".mps").unwrap().to_ascii_lowercase();
-            let mut mps =
-                expand(&id, work.path()).with_context(|| format!("fetching netlib/{id}"))?;
+    fetch::collection(
+        "netlib",
+        problem,
+        include_str!("../netlib.sha256"),
+        |source, work| {
+            let id = source.strip_suffix(".mps").unwrap().to_ascii_lowercase();
+            let mut mps = expand(&id, work)?;
             // Native Windows generators write CRLF. The reference MPS files use LF.
             if cfg!(windows) {
                 mps.retain(|&byte| byte != b'\r');
             }
-            check_hash(&mps, digest, filename)?;
-            let mut tmp = NamedTempFile::new_in(&cache)?;
-            let mut gz = GzEncoder::new(&mut tmp, Compression::default());
-            gz.write_all(&mps)?;
-            gz.finish()?;
-            tmp.persist(&archive)?;
-        }
-        println!("{}", archive.display());
-    }
-    Ok(())
-}
-
-fn is_cached(path: &Path, expected: &str) -> Result<bool> {
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error.into()),
-    };
-    let mut hash = Sha256::new();
-    Ok(io::copy(&mut MultiGzDecoder::new(file), &mut hash).is_ok()
-        && format!("{:x}", hash.finalize()) == expected)
-}
-
-fn run(cmd: &mut Command) -> Result<Vec<u8>> {
-    let program = cmd.get_program().to_string_lossy().into_owned();
-    let output = cmd
-        .output()
-        .with_context(|| format!("starting {program}"))?;
-    ensure!(
-        output.status.success(),
-        "{program} {}: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(output.stdout)
+            Ok(mps)
+        },
+    )
 }
 
 fn download(path: &str) -> Result<Vec<u8>> {
-    let url = format!("https://netlib.org/lp/{path}");
-    run(Command::new("curl").args([
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--compressed",
-        &url,
-    ]))
-    .with_context(|| format!("downloading {url}"))
-}
-
-fn check_hash(bytes: &[u8], digest: &str, name: &str) -> Result<()> {
-    ensure!(
-        format!("{:x}", Sha256::digest(bytes)) == digest,
-        "SHA-256 mismatch for {name}"
-    );
-    Ok(())
+    fetch::download(&format!("https://netlib.org/lp/{path}"))
 }
 
 // Verify executable source from Netlib before compiling or unpacking it.

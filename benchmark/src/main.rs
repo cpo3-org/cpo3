@@ -1,6 +1,8 @@
+mod fetch;
+mod maros_meszaros;
 mod netlib;
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail};
 use clap::Parser;
 
 #[derive(Parser)]
@@ -8,7 +10,7 @@ use clap::Parser;
 enum Cli {
     /// Download one problem or a whole collection into benchmark/.cache/.
     Fetch {
-        /// For example, netlib/afiro or netlib.
+        /// A netlib or maros-meszaros collection or problem, e.g. maros-meszaros/qafiro.
         #[arg(value_name = "COLLECTION[/PROBLEM]")]
         target: String,
     },
@@ -19,6 +21,9 @@ fn main() -> Result<()> {
     let (collection, problem) = target
         .split_once('/')
         .map_or((target.as_str(), None), |(c, p)| (c, Some(p)));
-    ensure!(collection == "netlib", "unknown collection '{collection}'");
-    netlib::fetch(problem)
+    match collection {
+        "netlib" => netlib::fetch(problem),
+        "maros-meszaros" => maros_meszaros::fetch(problem),
+        _ => bail!("unknown collection '{collection}'"),
+    }
 }

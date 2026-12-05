@@ -1,0 +1,97 @@
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::Command;
+
+use anyhow::{Context, Result, ensure};
+use flate2::{Compression, read::MultiGzDecoder, write::GzEncoder};
+use sha2::{Digest, Sha256};
+use tempfile::{NamedTempFile, tempdir};
+
+pub fn collection(
+    collection: &str,
+    problem: Option<&str>,
+    catalog: &str,
+    load: impl Fn(&str, &Path) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let mut cases = catalog
+        .lines()
+        .map(|line| {
+            let (digest, source) = line.split_once("  ").unwrap();
+            let id = Path::new(source).file_stem().unwrap().to_str().unwrap();
+            (id, digest, source)
+        })
+        .filter(|(id, _, _)| problem.is_none_or(|p| id.eq_ignore_ascii_case(p)))
+        .peekable();
+    ensure!(
+        cases.peek().is_some(),
+        "unknown {collection} problem '{}'",
+        problem.unwrap_or("")
+    );
+
+    let cache = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(".cache")
+        .join(collection);
+    fs::create_dir_all(&cache)?;
+    let work = tempdir()?;
+    for (id, digest, source) in cases {
+        let archive = cache.join(format!("{id}.mps.gz"));
+        if !is_cached(&archive, digest)? {
+            let mps =
+                load(source, work.path()).with_context(|| format!("fetching {collection}/{id}"))?;
+            check_hash(&mps, digest, id)?;
+            let mut tmp = NamedTempFile::new_in(&cache)?;
+            let mut gz = GzEncoder::new(&mut tmp, Compression::default());
+            gz.write_all(&mps)?;
+            gz.finish()?;
+            tmp.persist(&archive)?;
+        }
+        println!("{}", archive.display());
+    }
+    Ok(())
+}
+
+fn is_cached(path: &Path, expected: &str) -> Result<bool> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let mut hash = Sha256::new();
+    Ok(io::copy(&mut MultiGzDecoder::new(file), &mut hash).is_ok()
+        && format!("{:x}", hash.finalize()) == expected)
+}
+
+pub fn run(cmd: &mut Command) -> Result<Vec<u8>> {
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let output = cmd
+        .output()
+        .with_context(|| format!("starting {program}"))?;
+    ensure!(
+        output.status.success(),
+        "{program} {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(output.stdout)
+}
+
+pub fn download(url: &str) -> Result<Vec<u8>> {
+    run(Command::new("curl").args([
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--compressed",
+        url,
+    ]))
+    .with_context(|| format!("downloading {url}"))
+}
+
+pub fn check_hash(bytes: &[u8], digest: &str, name: &str) -> Result<()> {
+    ensure!(
+        format!("{:x}", Sha256::digest(bytes)) == digest,
+        "SHA-256 mismatch for {name}"
+    );
+    Ok(())
+}
