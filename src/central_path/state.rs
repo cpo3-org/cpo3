@@ -74,7 +74,7 @@ impl State {
         geometry: &CompositeCone,
     ) -> Result<Self, StateError> {
         let mut state = Self::from_parts(embedding, s)?;
-        geometry.floor_interior(&mut state.s, state.embedding.y_mut());
+        geometry.floor_interior(&mut state.s, state.embedding.y_mut())?;
         Ok(state)
     }
 
@@ -162,7 +162,7 @@ impl State {
         }
         crate::linear_algebra::scale(&mut embedding.xy, scale);
         crate::linear_algebra::scale(&mut self.s, scale);
-        cg.floor_interior(&mut self.s, embedding.y_mut());
+        cg.floor_interior(&mut self.s, embedding.y_mut())?;
         embedding.tau = (embedding.tau * scale).max(INTERIOR_FLOOR);
         Ok(())
     }

@@ -1,7 +1,7 @@
 //! cpo3's Ax+s=b convention at the standalone presolve boundary.
 use crate::{
     Cone, Problem, WarmStart,
-    cone::{CompositeCone, PresolveForm},
+    cone::{CompositeCone, CompositeConeError, PresolveForm},
 };
 use ::presolve as native;
 use std::time::Duration;
@@ -281,10 +281,10 @@ impl Presolved {
         geometry: &CompositeCone,
         s: &[f64],
         ax: &[f64],
-    ) -> Vec<f64> {
+    ) -> Result<Vec<f64>, CompositeConeError> {
         let mut full = Vec::new();
-        self.expand_s_into(original, geometry, s, ax, &mut full);
-        full
+        self.expand_s_into(original, geometry, s, ax, &mut full)?;
+        Ok(full)
     }
 
     pub(crate) fn expand_s_into(
@@ -294,8 +294,8 @@ impl Presolved {
         s: &[f64],
         ax: &[f64],
         full: &mut Vec<f64>,
-    ) {
-        geometry.reconstruct_slack(original.b(), ax, full);
+    ) -> Result<(), CompositeConeError> {
+        geometry.reconstruct_slack(original.b(), ax, full)?;
         for &row in self.postsolve.original_conic_rows() {
             full[row] = original.b()[row] - ax[row];
         }
@@ -307,14 +307,15 @@ impl Presolved {
         // interior coordinates can leave a cone block outside its cone by the
         // primal residual; project the assembled blocks back.
         if !self.postsolve.original_conic_rows().is_empty() {
-            geometry.project_primal(full);
+            geometry.project_primal(full)?;
         }
+        Ok(())
     }
     pub(crate) fn reduce_warm_start(
         &self,
         geometry: &CompositeCone,
         warm: &WarmStart,
-    ) -> WarmStart {
+    ) -> Result<WarmStart, CompositeConeError> {
         let y: Vec<_> = self
             .postsolve
             .original_linear_rows()
@@ -346,9 +347,9 @@ impl Presolved {
         let mut y = self.map.warm_dual(&p);
         let ax = crate::linear_algebra::matrix_mul(self.problem.a(), &p.x);
         let mut s = Vec::new();
-        geometry.reconstruct_slack(self.problem.b(), &ax, &mut s);
-        geometry.project_dual(&mut y);
-        WarmStart { x: p.x, y, s }
+        geometry.reconstruct_slack(self.problem.b(), &ax, &mut s)?;
+        geometry.project_dual(&mut y)?;
+        Ok(WarmStart { x: p.x, y, s })
     }
 }
 

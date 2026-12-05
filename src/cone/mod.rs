@@ -9,10 +9,6 @@
 mod composite;
 mod kernel;
 mod nonnegative;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "PSD cone awaits KKT integration")
-)]
 mod positive_semidefinite;
 mod scaling;
 mod second_order;
@@ -24,6 +20,7 @@ pub(crate) use composite::{CompositeCone, CompositeConeError};
 use kernel::{BlockScaling, ConeKernel};
 pub(crate) use kernel::{ConeSide, ScalingShape, StepFractions};
 use nonnegative::NonnegativeCone;
+use positive_semidefinite::PositiveSemidefiniteCone;
 pub(crate) use scaling::ConeScaling;
 use second_order::SecondOrderCone;
 use zero::ZeroCone;
@@ -128,6 +125,7 @@ enum SupportedCone {
     Zero(ZeroCone),
     Nonnegative(NonnegativeCone),
     SecondOrder(SecondOrderCone),
+    PositiveSemidefinite(PositiveSemidefiniteCone),
 }
 
 impl SupportedCone {
@@ -137,7 +135,9 @@ impl SupportedCone {
             Cone::Zero(_) => Some(Self::Zero(ZeroCone)),
             Cone::Nonnegative(dim) => Some(Self::Nonnegative(NonnegativeCone::new(dim))),
             Cone::SecondOrder(dim) => Some(Self::SecondOrder(SecondOrderCone::new(dim))),
-            Cone::PositiveSemidefinite(_) => None,
+            Cone::PositiveSemidefinite(n) => {
+                Some(Self::PositiveSemidefinite(PositiveSemidefiniteCone::new(n)))
+            }
         }
     }
 
@@ -146,6 +146,7 @@ impl SupportedCone {
             Self::Zero(cone) => cone,
             Self::Nonnegative(cone) => cone,
             Self::SecondOrder(cone) => cone,
+            Self::PositiveSemidefinite(cone) => cone,
         }
     }
 }

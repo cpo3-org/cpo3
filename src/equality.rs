@@ -39,14 +39,14 @@ pub(crate) fn solve(
         .chain(scaled.b().iter().copied())
         .collect::<Vec<_>>();
 
-    let mut check_optimal_or_timeout = |point: &[f64]| {
+    let mut check_optimal_or_timeout = |point: &[f64]| -> Result<_, SolveError> {
         let (x, y) = point.split_at(n);
-        let metrics = recovery.update_coordinates(x, y, &zero_slack, 1.0, 0.0);
+        let metrics = recovery.update_coordinates(x, y, &zero_slack, 1.0, 0.0)?;
         if metrics.is_solved(settings) {
-            return Some(Termination::Point(SolverStatus::Solved));
+            return Ok(Some(Termination::Point(SolverStatus::Solved)));
         }
-        time_limit_reached(started, settings.time_limit)
-            .then_some(Termination::Point(SolverStatus::TimeLimit))
+        Ok(time_limit_reached(started, settings.time_limit)
+            .then_some(Termination::Point(SolverStatus::TimeLimit)))
     };
 
     let mut workspace = EqualityWorkspace {
@@ -55,7 +55,7 @@ pub(crate) fn solve(
     };
     // Check time limit before attempting factorization; use this opportunity
     // to check if 0 is an optimal point.
-    if let Some(termination) = check_optimal_or_timeout(&workspace.point) {
+    if let Some(termination) = check_optimal_or_timeout(&workspace.point)? {
         return Ok(termination);
     }
 
@@ -87,7 +87,7 @@ pub(crate) fn solve(
             if let Some(cert) =
                 certs.certificate_from_residual(problem, equilibrated, settings, residual)
             {
-                return Some(Termination::Certificate(cert));
+                return Ok(Some(Termination::Certificate(cert)));
             }
             check_optimal_or_timeout(point)
         },
@@ -123,7 +123,7 @@ fn solve_and_refine(
     stats: &mut LinearAlgebraStats,
     workspace: &mut EqualityWorkspace,
     refine_iters: usize,
-    mut check: impl FnMut(&[f64]) -> Option<Termination>,
+    mut check: impl FnMut(&[f64]) -> Result<Option<Termination>, SolveError>,
 ) -> Result<Option<Termination>, SolveError> {
     let size = rhs.len();
     let par = preconditioner.parallelism();
@@ -140,7 +140,7 @@ fn solve_and_refine(
         if !point.iter().all(|v| v.is_finite()) {
             break;
         }
-        if let Some(termination) = check(point) {
+        if let Some(termination) = check(point)? {
             return Ok(Some(termination));
         }
         if correction == refine_iters {
@@ -164,7 +164,7 @@ fn solve_lsmr(
     stats: &mut LinearAlgebraStats,
     workspace: &mut EqualityWorkspace,
     max_iters: Option<usize>,
-    mut check: impl FnMut(&[f64], &[f64]) -> Option<Termination>,
+    mut check: impl FnMut(&[f64], &[f64]) -> Result<Option<Termination>, SolveError>,
 ) -> Result<Termination, SolveError> {
     let size = operator.nrows();
     let EqualityWorkspace { point, residual } = workspace;
@@ -187,9 +187,9 @@ fn solve_lsmr(
                 )));
             }
             operator.residual(rhs, point, residual);
-            match check(point, residual) {
+            match check(point, residual).transpose() {
                 None => ControlFlow::Continue(()),
-                Some(termination) => ControlFlow::Break(Ok(termination)),
+                Some(termination) => ControlFlow::Break(termination),
             }
         },
         par,

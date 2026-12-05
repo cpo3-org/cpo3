@@ -205,6 +205,14 @@ fn step_length(x: &[f64], dx: &[f64]) -> f64 {
     alpha_max.min(positive(2.0 * c / t).min(positive(t / (2.0 * a))))
 }
 
+fn centering_target(y: &[f64], mu: f64, out: &mut [f64]) {
+    let scale = mu / residual(y);
+    out[0] = scale * y[0];
+    for (out, y) in out[1..].iter_mut().zip(&y[1..]) {
+        *out = -scale * y;
+    }
+}
+
 impl ConeKernel for SecondOrderCone {
     fn barrier_parameter(&self) -> usize {
         1
@@ -250,35 +258,54 @@ impl ConeKernel for SecondOrderCone {
         self.write_scaling(1.0, &e, &e, diagonal, data);
     }
 
-    fn margin(&self, v: &[f64]) -> f64 {
-        v[0] - norm(&v[1..])
+    fn margin(&self, v: &[f64]) -> Result<f64, CompositeConeError> {
+        Ok(v[0] - norm(&v[1..]))
     }
 
     fn unit_shift(&self, v: &mut [f64], alpha: f64, _side: ConeSide) {
         v[0] += alpha;
     }
 
-    fn reconstruct_slack(&self, b: &[f64], ax: &[f64], out: &mut [f64]) {
+    fn reconstruct_slack(
+        &self,
+        b: &[f64],
+        ax: &[f64],
+        out: &mut [f64],
+    ) -> Result<(), CompositeConeError> {
         for ((out, b), ax) in out.iter_mut().zip(b).zip(ax) {
             *out = b - ax;
         }
         project(out);
+        Ok(())
     }
 
-    fn project_dual(&self, y: &mut [f64]) {
+    fn project_dual(&self, y: &mut [f64]) -> Result<(), CompositeConeError> {
         project(y);
+        Ok(())
     }
 
-    fn floor_interior(&self, s: &mut [f64], y: &mut [f64], floor: f64) {
+    fn floor_interior(
+        &self,
+        s: &mut [f64],
+        y: &mut [f64],
+        floor: f64,
+    ) -> Result<(), CompositeConeError> {
         floor_margin(s, floor);
         floor_margin(y, floor);
+        Ok(())
     }
 
     fn scaling_len(&self) -> usize {
         1 + 2 * self.dim
     }
 
-    fn update_scaling(&self, s: &[f64], y: &[f64], diagonal: &mut [f64], data: &mut [f64]) {
+    fn update_scaling(
+        &self,
+        s: &[f64],
+        y: &[f64],
+        diagonal: &mut [f64],
+        data: &mut [f64],
+    ) -> Result<(), CompositeConeError> {
         let y_scale = sqrt_residual(y);
         let s_scale = sqrt_residual(s);
         let eta = (s_scale / y_scale).sqrt();
@@ -311,6 +338,7 @@ impl ConeKernel for SecondOrderCone {
             *lambda *= root;
         }
         self.write_scaling(eta, &w, &lambda, diagonal, data);
+        Ok(())
     }
 
     fn mul_scaling(&self, scaling: BlockScaling<'_>, v: &[f64], out: &mut [f64]) {
@@ -364,12 +392,8 @@ impl ConeKernel for SecondOrderCone {
         expansion_diagonal.copy_from_slice(&[-eta2, eta2]);
     }
 
-    fn centering_target(&self, y: &[f64], mu: f64, out: &mut [f64]) {
-        let scale = mu / residual(y);
-        out[0] = scale * y[0];
-        for (out, y) in out[1..].iter_mut().zip(&y[1..]) {
-            *out = -scale * y;
-        }
+    fn centering_target(&self, _scaling: BlockScaling<'_>, y: &[f64], mu: f64, out: &mut [f64]) {
+        centering_target(y, mu, out);
     }
 
     fn correction(
@@ -421,7 +445,7 @@ impl ConeKernel for SecondOrderCone {
         // the eigenvalues of P(y): lambda_k^2 on (1, +-y_1 / ||y_1||) / sqrt(2)
         // for lambda = y_0 +- ||y_1||, and det(y) on the complement.
         let mut target = vec![0.0; self.dim];
-        self.centering_target(y, mu, &mut target);
+        centering_target(y, mu, &mut target);
         for (r, t) in residual_out.iter_mut().zip(&target) {
             *r -= t;
         }
@@ -510,7 +534,7 @@ mod tests {
         let cone = SecondOrderCone::new(s.len());
         let mut diagonal = vec![0.0; s.len()];
         let mut data = vec![0.0; cone.scaling_len()];
-        cone.update_scaling(s, y, &mut diagonal, &mut data);
+        cone.update_scaling(s, y, &mut diagonal, &mut data).unwrap();
         (cone, diagonal, data)
     }
 
@@ -698,9 +722,8 @@ mod tests {
     #[test]
     fn centering_target_is_the_jordan_inverse() {
         for (_, y) in pairs() {
-            let cone = SecondOrderCone::new(y.len());
             let mut out = vec![0.0; y.len()];
-            cone.centering_target(&y, 2.0, &mut out);
+            centering_target(&y, 2.0, &mut out);
             let mut product = vec![0.0; y.len()];
             circ(&y, &out, &mut product);
             let mut expected = vec![0.0; y.len()];

@@ -112,7 +112,7 @@ impl Context<'_> {
         let ax = matrix_mul(self.problem.a(), &x);
         let mut s = Vec::new();
         let cone_layout = CompositeCone::new(self.problem)?;
-        cone_layout.reconstruct_slack(self.problem.b(), &ax, &mut s);
+        cone_layout.reconstruct_slack(self.problem.b(), &ax, &mut s)?;
         Ok(self.solution_from_presolve(SolverStatus::Solved, Point { x, y, s }, log))
     }
 
@@ -144,7 +144,7 @@ impl Context<'_> {
         if presolved.problem().variable_count() == 0 {
             let (x, y) = presolved.expand_point(&[], &[]);
             let ax = matrix_mul(self.problem.a(), &x);
-            let s = presolved.expand_s_from_ax(self.problem, &cone_layout, &[], &ax);
+            let s = presolved.expand_s_from_ax(self.problem, &cone_layout, &[], &ax)?;
             return Ok(self.solution_from_presolve(SolverStatus::Solved, Point { x, y, s }, log));
         }
 
@@ -240,7 +240,7 @@ impl Context<'_> {
 
         let reduced_warm_start = match (original, warm_start) {
             (Some((_, presolved, _)), Some(warm)) => {
-                Some(presolved.reduce_warm_start(cone_layout, warm))
+                Some(presolved.reduce_warm_start(cone_layout, warm)?)
             }
             _ => None,
         };
@@ -258,7 +258,7 @@ impl Context<'_> {
         )?;
         let mut iteration = 0;
         let diagnostics = StepDiagnostics::new(cone_layout, &state, None);
-        let metrics = recovery.update(&state, diagnostics.sy);
+        let metrics = recovery.update(&state, diagnostics.sy)?;
 
         log.header(problem, settings, presolve_summary);
         log.iteration(metrics.iteration_record(iteration, started.elapsed(), diagnostics));
@@ -300,7 +300,7 @@ impl Context<'_> {
                 iteration += 1;
 
                 let diagnostics = StepDiagnostics::new(cone_layout, &state, Some(step.parameters));
-                let metrics = recovery.update(&state, diagnostics.sy);
+                let metrics = recovery.update(&state, diagnostics.sy)?;
                 log.iteration(metrics.iteration_record(iteration, started.elapsed(), diagnostics));
 
                 if let Some(termination) =
@@ -465,6 +465,57 @@ mod tests {
                     }
                     assert!((solution.info().pobj + root).abs() < 1e-6);
                     assert!((solution.y()[0] - root).abs() < 1e-5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn small_sdp_recovers_the_primal_and_dual_optima() {
+        use std::f64::consts::SQRT_2;
+
+        // min t subject to S = [[t, 1], [1, 2]] ⪰ 0. The Schur complement
+        // gives t* = 1/2. Stationarity fixes Y₀₀ = 1, and S Y = 0 fixes the rest.
+        let problem = Problem::new(
+            None,
+            vec![1.0],
+            CscMatrix::from_triplets(3, 1, vec![0], vec![0], vec![-1.0]).unwrap(),
+            vec![0.0, SQRT_2, 2.0],
+            vec![Cone::PositiveSemidefinite(2)],
+        )
+        .unwrap();
+        for linear_solver in [
+            crate::LinearSolver::Faer,
+            crate::LinearSolver::Accelerate,
+            crate::LinearSolver::Cholmod,
+            crate::LinearSolver::Pardiso,
+        ]
+        .into_iter()
+        .filter(|s| s.is_available())
+        {
+            for presolve in [false, true] {
+                let settings = Settings {
+                    linear_solver,
+                    presolve,
+                    ..Settings::default()
+                };
+                let sol = solve(&problem, &settings).unwrap();
+                let info = sol.info();
+                assert_eq!(
+                    sol.status(),
+                    SolverStatus::Solved,
+                    "{linear_solver:?}, presolve={presolve}"
+                );
+                if !presolve {
+                    assert!(info.linear_algebra.factorizations > 0);
+                }
+                assert!((sol.x()[0] - 0.5).abs() < 1e-7);
+                assert!((info.pobj - 0.5).abs() < 1e-7 && (info.dobj - 0.5).abs() < 1e-7);
+                for (s, expected) in sol.s().iter().zip([0.5, SQRT_2, 2.0]) {
+                    assert!((s - expected).abs() < 1e-7);
+                }
+                for (y, expected) in sol.y().iter().zip([1.0, -0.5 * SQRT_2, 0.25]) {
+                    assert!((y - expected).abs() < 1e-4);
                 }
             }
         }
