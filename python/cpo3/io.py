@@ -7,7 +7,7 @@ from .problem import Problem
 
 
 def read_cbf(path: str | PathLike[str]) -> Problem:
-    """Read a plain or gzip-compressed continuous LP or SOCP in CBF format."""
+    """Read a plain or gzip-compressed continuous LP, SOCP, or SDP in CBF format."""
     return Problem.wrap(bindings._read_cbf(path))
 
 
