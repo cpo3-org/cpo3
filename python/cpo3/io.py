@@ -6,8 +6,13 @@ from . import bindings
 from .problem import Problem
 
 
+def read_cbf(path: str | PathLike[str]) -> Problem:
+    """Read a plain or gzip-compressed continuous LP or SOCP in CBF format."""
+    return Problem.wrap(bindings._read_cbf(path))
+
+
 def read_mps(path: str | PathLike[str], *, first_named_set: bool = False) -> Problem:
-    """Read an MPS or QPS file into a sparse problem.
+    """Read a plain or gzip-compressed MPS or QPS file into a sparse problem.
 
     Files with several named RHS, RANGES, or BOUNDS sets are rejected unless
     ``first_named_set`` keeps the first set of each section.

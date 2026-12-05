@@ -1,10 +1,10 @@
 mod settings;
 
-#[cfg(feature = "mps")]
+#[cfg(feature = "io")]
 use std::path::PathBuf;
 
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
-#[cfg(feature = "mps")]
+#[cfg(feature = "io")]
 use pyo3::exceptions::PyOSError;
 use pyo3::{
     exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError},
@@ -335,7 +335,19 @@ fn solve_py(
     }
 }
 
-#[cfg(feature = "mps")]
+#[cfg(feature = "io")]
+#[pyfunction(name = "_read_cbf")]
+fn read_cbf_py(py: Python<'_>, path: PathBuf) -> PyResult<PyProblem> {
+    match py.detach(move || crate::cbf::read(path)) {
+        Ok(inner) => Ok(PyProblem { inner }),
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+            Err(PyValueError::new_err(err.to_string()))
+        }
+        Err(err) => Err(PyOSError::new_err(err.to_string())),
+    }
+}
+
+#[cfg(feature = "io")]
 #[pyfunction(name = "_read_mps")]
 #[pyo3(signature = (path, *, first_named_set = false))]
 fn read_mps_py(py: Python<'_>, path: PathBuf, first_named_set: bool) -> PyResult<PyProblem> {
@@ -356,7 +368,10 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PySolution>()?;
     module.add_class::<PySolutionInfo>()?;
     module.add_function(wrap_pyfunction!(solve_py, module)?)?;
-    #[cfg(feature = "mps")]
-    module.add_function(wrap_pyfunction!(read_mps_py, module)?)?;
+    #[cfg(feature = "io")]
+    {
+        module.add_function(wrap_pyfunction!(read_cbf_py, module)?)?;
+        module.add_function(wrap_pyfunction!(read_mps_py, module)?)?;
+    }
     Ok(())
 }

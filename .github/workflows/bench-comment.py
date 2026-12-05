@@ -17,8 +17,8 @@ PROBLEMS = {
     "primalc5": "PRIMALC5",
     "qafiro": "QAFIRO",
     "cvxqp1_s": "CVXQP1_S",
-    "soc2d": "SOC-2D",
-    "soc3d": "SOC-3D",
+    "sambal": "sambal",
+    "nql30": "nql30",
 }
 SOLVER_STATUSES = {
     "solved",

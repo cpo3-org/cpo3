@@ -23,7 +23,7 @@ exclude = [
 ]
 
 [package.metadata.docs.rs]
-features = ["mps"]
+features = ["io"]
 
 [lib]
 name = "cpo3"
@@ -31,7 +31,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-mps = ["dep:mps"]
+io = ["dep:flate2", "dep:mps"]
 accelerate = ["dep:cc"]
 cholmod = ["dep:cc", "dep:pkg-config", "dep:libloading"]
 pardiso = ["dep:libloading"]
@@ -45,6 +45,7 @@ python = [
 [dependencies]
 presolve = { git = "https://github.com/matteosantama/presolve.git", rev = "0d3e0bc99b4704a2771768023a13678e766223e7", version = "0.1.0" }
 faer = { version = "0.24.4", default-features = false, features = ["linalg", "sparse", "rayon", "std"] }
+flate2 = { version = "1", default-features = false, features = ["zlib"], optional = true }
 libloading = { version = "0.9.0", optional = true }
 mps = { version = "1.0.1", optional = true }
 numpy = { version = "0.30.0", optional = true }

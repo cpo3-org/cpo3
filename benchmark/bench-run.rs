@@ -1,9 +1,7 @@
-use std::{env, fs, io::Read, path::PathBuf};
+use std::{env, fs, path::PathBuf};
 
-use cpo3::{Cone, CscMatrix, LinearSolver, Problem, Settings, Solution, SolveError};
-use flate2::read::GzDecoder;
+use cpo3::{LinearSolver, Problem, Settings, Solution, SolveError};
 use gungraun::{LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main};
-use mps::Parser;
 use serde_json::json;
 
 struct Case {
@@ -25,46 +23,32 @@ fn settings() -> Settings {
     }
 }
 
-fn mps_case(id: &'static str, fixture: &str) -> Case {
+fn fixture_case(id: &'static str, fixture: &str) -> Case {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures")
         .join(fixture);
-    let mut contents = String::new();
-    GzDecoder::new(fs::File::open(path).unwrap())
-        .read_to_string(&mut contents)
-        .unwrap();
-    let parsed = Parser::parse(&contents).unwrap();
+    let problem = if fixture.ends_with(".cbf.gz") {
+        cpo3::cbf::read(path).unwrap()
+    } else {
+        cpo3::mps::read(path).unwrap()
+    };
     Case {
         id,
-        problem: cpo3::mps::from_parser(&parsed).unwrap(),
+        problem,
         settings: settings(),
     }
 }
 
-fn soc_case(id: &'static str, cost: f64, row: usize, value: f64, b: Vec<f64>) -> Case {
-    let dim = b.len();
-    let a = CscMatrix::from_parts(dim, 1, vec![0, 1], vec![row], vec![value]);
-    Case {
-        id,
-        problem: Problem::new(None, vec![cost], a, b, vec![Cone::SecondOrder(dim)]).unwrap(),
-        settings: Settings {
-            ruiz_iters: 10,
-            max_iters: 20,
-            ..settings()
-        },
-    }
-}
-
 #[library_benchmark(teardown = record)]
-#[bench::sc50a(mps_case("sc50a", "SC50A.mps.gz"))]
-#[bench::lotfi(mps_case("lotfi", "LOTFI.mps.gz"))]
-#[bench::afiro(mps_case("afiro", "AFIRO.mps.gz"))]
-#[bench::scfxm1(mps_case("scfxm1", "SCFXM1.mps.gz"))]
-#[bench::primalc5(mps_case("primalc5", "PRIMALC5.mps.gz"))]
-#[bench::qafiro(mps_case("qafiro", "QAFIRO.mps.gz"))]
-#[bench::cvxqp1_s(mps_case("cvxqp1_s", "CVXQP1_S.mps.gz"))]
-#[bench::soc2d(soc_case("soc2d", 50.0, 0, -1.0, vec![300.0, 300.0]))]
-#[bench::soc3d(soc_case("soc3d", 20.0, 1, 1.0, vec![122.0, 0.0, 120.0]))]
+#[bench::sc50a(fixture_case("sc50a", "SC50A.mps.gz"))]
+#[bench::lotfi(fixture_case("lotfi", "LOTFI.mps.gz"))]
+#[bench::afiro(fixture_case("afiro", "AFIRO.mps.gz"))]
+#[bench::scfxm1(fixture_case("scfxm1", "SCFXM1.mps.gz"))]
+#[bench::primalc5(fixture_case("primalc5", "PRIMALC5.mps.gz"))]
+#[bench::qafiro(fixture_case("qafiro", "QAFIRO.mps.gz"))]
+#[bench::cvxqp1_s(fixture_case("cvxqp1_s", "CVXQP1_S.mps.gz"))]
+#[bench::sambal(fixture_case("sambal", "sambal.cbf.gz"))]
+#[bench::nql30(fixture_case("nql30", "nql30.cbf.gz"))]
 fn solve(case: Case) -> (Case, Result<Solution, SolveError>) {
     let solution = cpo3::solve(&case.problem, &case.settings);
     (case, solution)

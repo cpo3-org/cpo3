@@ -273,6 +273,7 @@ version = "0.0.1"
 dependencies = [
  "cc",
  "faer",
+ "flate2",
  "libloading",
  "mps",
  "numpy",
@@ -293,7 +294,6 @@ dependencies = [
  "cpo3",
  "flate2",
  "gungraun",
- "mps",
  "serde_json",
  "sha2",
  "tempfile",

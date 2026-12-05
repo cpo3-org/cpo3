@@ -65,7 +65,7 @@ impl Problem {
     }
 
     /// Construct from upper-triangular P, validating data without a symmetry check.
-    #[cfg(any(feature = "mps", test))]
+    #[cfg(any(feature = "io", test))]
     pub(crate) fn from_upper_triangle(
         p: Option<CscMatrix>,
         c: Vec<f64>,

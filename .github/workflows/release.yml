@@ -53,25 +53,25 @@ jobs:
         include:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            features: python,mps,cholmod,pardiso
+            features: python,io,cholmod,pardiso
             packages: libcholmod>=5.2,<5.4 mkl
             interpreter: python3.10
             python-path: bin/python
           - os: windows-2022
             target: x86_64-pc-windows-msvc
-            features: python,mps,cholmod,pardiso
+            features: python,io,cholmod,pardiso
             packages: libcholmod>=5.2,<5.4 mkl
             interpreter: python
             python-path: Scripts/python.exe
           - os: macos-15-intel
             target: x86_64-apple-darwin
-            features: python,mps,accelerate,cholmod
+            features: python,io,accelerate,cholmod
             packages: libcholmod>=5.2,<5.4
             interpreter: python
             python-path: bin/python
           - os: macos-15
             target: aarch64-apple-darwin
-            features: python,mps,accelerate,cholmod
+            features: python,io,accelerate,cholmod
             packages: libcholmod>=5.2,<5.4
             interpreter: python
             python-path: bin/python
