@@ -36,14 +36,20 @@ The authors' `EXDATA.QPS` uses `values` on its `NAME` line. The existing
 `EXDATA.mps.gz` fixture uses `EXDATA` and adds comments. The two files are
 byte-identical from `ROWS` through `ENDATA`.
 
+Run `cargo benchmark fetch qplib` for all 19 convex continuous QPs or
+`cargo benchmark fetch qplib/QPLIB_8790` for one. The command downloads the
+original `.qplib` files from [QPLIB](https://qplib.zib.de/), converts them to
+MPS, and verifies them against `qplib.sha256` before caching them in
+`benchmark/.cache/qplib/`.
+
 - Netlib contains the main LP collection, excluding the separate infeasible set.
   Kennington files were expanded into standard MPS format.
 - Maros–Mészáros files preserve the original QPS contents.
-- QPLIB and MIPLIB problems are continuous relaxations: integrality is removed
-  while variable bounds are preserved. Integer optima are not reference optima
-  for these relaxations.
-- QPLIB conversion preserves the supplied triangular Hessian coefficients
-  without halving off-diagonal entries; starting points are omitted.
+- MIPLIB problems use continuous relaxations with the original variable bounds.
+  Integer optima do not give reference optima for these relaxations.
+- All 19 QPLIB models already have continuous variables. Conversion preserves
+  their bounds and the supplied triangular Hessian coefficients, including
+  off-diagonal entries, and omits starting points.
 - Solver-reported objectives omit constant objective offsets.
 
 ## QPLIB attribution

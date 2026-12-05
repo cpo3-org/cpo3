@@ -1,6 +1,7 @@
 mod fetch;
 mod maros_meszaros;
 mod netlib;
+mod qplib;
 
 use anyhow::{Result, bail};
 use clap::Parser;
@@ -10,7 +11,7 @@ use clap::Parser;
 enum Cli {
     /// Download one problem or a whole collection into benchmark/.cache/.
     Fetch {
-        /// A collection (netlib, kennington, maros-meszaros) or a problem, e.g. kennington/ken-07.
+        /// A collection (netlib, kennington, maros-meszaros, qplib) or a problem, e.g. netlib/afiro.
         #[arg(value_name = "COLLECTION[/PROBLEM]")]
         target: String,
     },
@@ -25,6 +26,7 @@ fn main() -> Result<()> {
         "netlib" => netlib::fetch(problem),
         "kennington" => netlib::fetch_kennington(problem),
         "maros-meszaros" => maros_meszaros::fetch(problem),
+        "qplib" => qplib::fetch(problem),
         _ => bail!("unknown collection '{collection}'"),
     }
 }
