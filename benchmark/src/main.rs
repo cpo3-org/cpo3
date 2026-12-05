@@ -1,21 +1,24 @@
-use std::{env, process::ExitCode};
+mod netlib;
 
-const USAGE: &str = "Usage: cargo benchmark fetch <collection>[/<problem>]";
+use anyhow::{Result, ensure};
+use clap::Parser;
 
-fn main() -> ExitCode {
-    let mut args = env::args().skip(1);
-    match (args.next().as_deref(), args.next().as_deref()) {
-        (None | Some("-h" | "--help"), None) | (Some("fetch"), Some("-h" | "--help")) => {
-            println!("{USAGE}");
-            ExitCode::SUCCESS
-        }
-        (Some("fetch"), Some(_)) if args.next().is_none() => {
-            eprintln!("Benchmark downloads are not implemented yet.");
-            ExitCode::FAILURE
-        }
-        _ => {
-            eprintln!("{USAGE}");
-            ExitCode::from(2)
-        }
-    }
+#[derive(Parser)]
+#[command(bin_name = "cargo benchmark", about = "Manage cpo3 benchmark data")]
+enum Cli {
+    /// Download one problem or a whole collection into benchmark/.cache/.
+    Fetch {
+        /// For example, netlib/afiro or netlib.
+        #[arg(value_name = "COLLECTION[/PROBLEM]")]
+        target: String,
+    },
+}
+
+fn main() -> Result<()> {
+    let Cli::Fetch { target } = Cli::parse();
+    let (collection, problem) = target
+        .split_once('/')
+        .map_or((target.as_str(), None), |(c, p)| (c, Some(p)));
+    ensure!(collection == "netlib", "unknown collection '{collection}'");
+    netlib::fetch(problem)
 }

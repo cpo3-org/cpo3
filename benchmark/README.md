@@ -14,6 +14,15 @@ keep the repository smaller. Quadratic objectives use the `QUADOBJ` section.
 
 ## Preparation
 
+Run `cargo benchmark fetch netlib/afiro` for one problem or
+`cargo benchmark fetch netlib` for the full collection. The command downloads
+from Netlib, verifies each expanded MPS against `netlib.sha256`, and caches it
+as `benchmark/.cache/netlib/<NAME>.mps.gz`. Subsequent runs reuse cached files.
+
+Fetching requires `curl` and a C compiler (`cc`) for Netlib's EMPS expander.
+QAP8, QAP12, QAP15, TRUSS and STOCFOR3 use Netlib's Fortran generators and
+require `gfortran`. The TRUSS and STOCFOR3 bundles also use `sh` and `sed`.
+
 - Netlib contains the main LP collection, excluding the separate infeasible set.
   Kennington files were expanded into standard MPS format.
 - Maros–Mészáros files preserve the original QPS contents.
