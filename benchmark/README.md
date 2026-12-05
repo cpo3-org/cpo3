@@ -49,6 +49,15 @@ one ZIP archive and uses `unzip`. A single-problem fetch downloads only that
 instance. The command verifies each expanded MPS against `miplib.sha256`
 before caching it in `benchmark/.cache/miplib/`.
 
+Run `cargo benchmark fetch cblib` for the 934 continuous problems (5.4 GiB),
+or `cargo benchmark fetch cblib/nql30` for one. These models declare zero
+integer variables in CBF. The command downloads their original `.cbf.gz`
+files from the [CBLIB catalogue](https://cblib.zib.de/download/all/), verifies
+the compressed bytes against `cblib.sha256`, and caches them in
+`benchmark/.cache/cblib/`. See the
+[source notes](https://cblib.zib.de/download/readme.txt) and
+[CBLIB data license](https://cblib.zib.de/).
+
 - Netlib contains the main LP collection, excluding the separate infeasible set.
   Kennington files were expanded into standard MPS format.
 - Maros–Mészáros files preserve the original QPS contents.

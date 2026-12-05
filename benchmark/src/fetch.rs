@@ -69,9 +69,13 @@ fn is_cached(path: &Path, expected: &str) -> Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.into()),
     };
+    Ok(matches_hash(MultiGzDecoder::new(file), expected).unwrap_or(false))
+}
+
+pub fn matches_hash(mut reader: impl io::Read, expected: &str) -> io::Result<bool> {
     let mut hash = Sha256::new();
-    Ok(io::copy(&mut MultiGzDecoder::new(file), &mut hash).is_ok()
-        && format!("{:x}", hash.finalize()) == expected)
+    io::copy(&mut reader, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()) == expected)
 }
 
 pub fn run(cmd: &mut Command) -> Result<Vec<u8>> {
