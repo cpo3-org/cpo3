@@ -1,12 +1,14 @@
 # Benchmark data
 
-The nine instruction benchmarks read compressed files from `fixtures/`.
+The instruction benchmarks read compressed files from `fixtures/`.
 SC50A, LOTFI, AFIRO and SCFXM1 come from Netlib. PRIMALC5, QAFIRO and
 CVXQP1_S come from Maros–Mészáros and use the MPS `QUADOBJ` section.
-The two CBLIB fixtures exercise second-order cones at different sizes.
-[`sambal`](https://cblib.zib.de/download/all/sambal.cbf.gz) has 13 SOC blocks
-and [`nql30`](https://cblib.zib.de/download/all/nql30.cbf.gz) has 900.
-Both archives are included under the [CBLIB data license](fixtures/CBLIB-LICENSE.txt).
+The CBLIB fixtures [`sambal`](https://cblib.zib.de/download/all/sambal.cbf.gz)
+and [`nql30`](https://cblib.zib.de/download/all/nql30.cbf.gz) have 13 and 900
+second-order cone blocks on constraints, respectively.
+[`chainsing-1000-3`](https://cblib.zib.de/download/all/chainsing-1000-3.cbf.gz)
+has 998 three-dimensional rotated cone blocks on variables.
+These archives are included under the [CBLIB data license](fixtures/CBLIB-LICENSE.txt).
 
 Use `cargo benchmark fetch` for other problems or a full collection.
 

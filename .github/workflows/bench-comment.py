@@ -19,6 +19,7 @@ PROBLEMS = {
     "cvxqp1_s": "CVXQP1_S",
     "sambal": "sambal",
     "nql30": "nql30",
+    "chainsing_1000_3": "chainsing-1000-3",
 }
 SOLVER_STATUSES = {
     "solved",
