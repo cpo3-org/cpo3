@@ -10,7 +10,7 @@ use clap::Parser;
 enum Cli {
     /// Download one problem or a whole collection into benchmark/.cache/.
     Fetch {
-        /// A netlib or maros-meszaros collection or problem, e.g. maros-meszaros/qafiro.
+        /// A collection (netlib, kennington, maros-meszaros) or a problem, e.g. kennington/ken-07.
         #[arg(value_name = "COLLECTION[/PROBLEM]")]
         target: String,
     },
@@ -23,6 +23,7 @@ fn main() -> Result<()> {
         .map_or((target.as_str(), None), |(c, p)| (c, Some(p)));
     match collection {
         "netlib" => netlib::fetch(problem),
+        "kennington" => netlib::fetch_kennington(problem),
         "maros-meszaros" => maros_meszaros::fetch(problem),
         _ => bail!("unknown collection '{collection}'"),
     }

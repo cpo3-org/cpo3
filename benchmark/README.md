@@ -22,6 +22,11 @@ Fetching requires `curl` and a C compiler (`cc`) for Netlib's EMPS expander.
 QAP8, QAP12, QAP15, TRUSS and STOCFOR3 use Netlib's Fortran generators and
 require `gfortran`. The TRUSS and STOCFOR3 bundles also use `sh` and `sed`.
 
+Run `cargo benchmark fetch kennington` for all 16 problems or
+`cargo benchmark fetch kennington/ken-07` for one. The command decompresses
+Netlib's gzip files, expands them with EMPS, and verifies the MPS files against
+`kennington.sha256` before caching them in `benchmark/.cache/kennington/`.
+
 Run `cargo benchmark fetch maros-meszaros/qafiro` for one quadratic problem or
 `cargo benchmark fetch maros-meszaros` for all 138. The command uses `curl` and
 `unzip` to read the requested QPS files from the authors’ three ZIP archives.

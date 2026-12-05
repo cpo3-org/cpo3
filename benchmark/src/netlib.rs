@@ -1,8 +1,10 @@
 use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::Result;
+use flate2::read::MultiGzDecoder;
 
 use crate::fetch::{self, check_hash, run};
 
@@ -13,14 +15,30 @@ pub fn fetch(problem: Option<&str>) -> Result<()> {
         include_str!("../netlib.sha256"),
         |source, work| {
             let id = source.strip_suffix(".mps").unwrap().to_ascii_lowercase();
-            let mut mps = expand(&id, work)?;
-            // Native Windows generators write CRLF. The reference MPS files use LF.
-            if cfg!(windows) {
-                mps.retain(|&byte| byte != b'\r');
-            }
-            Ok(mps)
+            expand(&id, work).map(normalize_line_endings)
         },
     )
+}
+
+pub fn fetch_kennington(problem: Option<&str>) -> Result<()> {
+    fetch::collection(
+        "kennington",
+        problem,
+        include_str!("../kennington.sha256"),
+        |source, work| {
+            let id = source.strip_suffix(".mps").unwrap().to_ascii_lowercase();
+            let gzip = download(&format!("data/kennington/{id}.gz"))?;
+            expand_emps(work, MultiGzDecoder::new(gzip.as_slice())).map(normalize_line_endings)
+        },
+    )
+}
+
+fn normalize_line_endings(mut mps: Vec<u8>) -> Vec<u8> {
+    // Native Windows generators write CRLF. The reference MPS files use LF.
+    if cfg!(windows) {
+        mps.retain(|&byte| byte != b'\r');
+    }
+    mps
 }
 
 fn download(path: &str) -> Result<Vec<u8>> {
@@ -58,6 +76,12 @@ fn emps(work: &Path) -> Result<PathBuf> {
     )
 }
 
+fn expand_emps(work: &Path, mut data: impl Read) -> Result<Vec<u8>> {
+    let input = work.join("input.emps");
+    io::copy(&mut data, &mut File::create(&input)?)?;
+    run(Command::new(emps(work)?).arg(input))
+}
+
 fn expand(id: &str, work: &Path) -> Result<Vec<u8>> {
     match id {
         "qap8" | "qap12" | "qap15" => {
@@ -76,11 +100,7 @@ fn expand(id: &str, work: &Path) -> Result<Vec<u8>> {
             run(Command::new(exe).current_dir(work).stdin(File::open(data)?))
         }
         "truss" | "stocfor3" => from_bundle(id, work),
-        _ => {
-            let input = work.join("input.emps");
-            fs::write(&input, download(&format!("data/{id}"))?)?;
-            run(Command::new(emps(work)?).arg(input))
-        }
+        _ => expand_emps(work, download(&format!("data/{id}"))?.as_slice()),
     }
 }
 
