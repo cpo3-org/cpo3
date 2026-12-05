@@ -25,7 +25,7 @@ fn settings() -> Settings {
 
 fn mps_case(id: &'static str, fixture: &str) -> Case {
     let archive = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("benchmarks/data")
+        .join("data")
         .join(fixture);
     let inputs = results_dir().join("inputs");
     fs::create_dir_all(&inputs).unwrap();

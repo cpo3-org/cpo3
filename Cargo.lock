@@ -162,7 +162,6 @@ version = "0.0.1"
 dependencies = [
  "cc",
  "faer",
- "gungraun",
  "libloading",
  "mps",
  "numpy",
@@ -170,9 +169,17 @@ dependencies = [
  "presolve",
  "pulp",
  "pyo3",
- "serde_json",
  "tabled",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "cpo3-benchmark"
+version = "0.0.0"
+dependencies = [
+ "cpo3",
+ "gungraun",
+ "serde_json",
 ]
 
 [[package]]

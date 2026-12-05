@@ -30,7 +30,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.14"
-      - run: cargo fmt --check
+      - run: cargo fmt --all --check
       - run: uv sync --locked
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync ruff format --check .
@@ -47,7 +47,7 @@ jobs:
         with:
           toolchain: ${{ matrix.toolchain }}
       - run: cargo test --locked
-      - run: cargo test --locked --features mps
+      - run: cargo test --locked --workspace --features mps
       - run: cargo doc --locked --no-deps --features mps
         if: matrix.toolchain == 'stable'
         env:
@@ -94,7 +94,7 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             echo "LD_LIBRARY_PATH=$native_prefix/lib" >> "$GITHUB_ENV"
           fi
-      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --features mps,accelerate,cholmod,pardiso
       - uses: astral-sh/setup-uv@v10.4.2
         with:
