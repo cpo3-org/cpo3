@@ -5,6 +5,11 @@ mod composite;
 mod kernel;
 mod lorentz;
 mod nonnegative;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "PSD geometry awaits the scaling kernel")
+)]
+mod positive_semidefinite;
 mod scaling;
 mod zero;
 

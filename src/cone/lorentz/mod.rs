@@ -253,9 +253,7 @@ impl ConeKernel for LorentzCone {
     }
 
     fn rectify_row_scaling(&self, scales: &mut [f64]) {
-        // A common positive scale preserves both cone types.
-        let mean = scales.iter().sum::<f64>() / scales.len() as f64;
-        scales.fill(mean);
+        super::kernel::uniform_row_scaling(scales);
     }
 
     fn is_primal_interior(&self, s: &[f64]) -> bool {
