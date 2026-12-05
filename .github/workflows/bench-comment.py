@@ -90,8 +90,8 @@ def render_comment(results: Path, base_sha: str, head_sha: str, run_url: str) ->
             and math.isfinite(pct)
         ):
             raise ValueError(f"Invalid instruction counts for {problem}")
-        base_iters, base_status = read_outcome(results, "main", problem)
-        head_iters, head_status = read_outcome(results, "head", problem)
+        base_iters, base_status = read_outcome(results, "main", name)
+        head_iters, head_status = read_outcome(results, "head", name)
         status = (
             base_status
             if base_status == head_status

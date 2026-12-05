@@ -5,7 +5,7 @@ use gungraun::{LibraryBenchmarkConfig, library_benchmark, library_benchmark_grou
 use serde_json::json;
 
 struct Case {
-    id: &'static str,
+    name: &'static str,
     problem: Problem,
     settings: Settings,
 }
@@ -23,32 +23,33 @@ fn settings() -> Settings {
     }
 }
 
-fn fixture_case(id: &'static str, fixture: &str) -> Case {
+fn fixture_case(fixture: &'static str) -> Case {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures")
         .join(fixture);
-    let problem = if fixture.ends_with(".cbf.gz") {
-        cpo3::cbf::read(path).unwrap()
-    } else {
-        cpo3::mps::read(path).unwrap()
+    let (name, format) = fixture.split_once('.').unwrap();
+    let problem = match format {
+        "cbf.gz" => cpo3::cbf::read(path).unwrap(),
+        "mps.gz" => cpo3::mps::read(path).unwrap(),
+        _ => panic!("unsupported fixture format: {fixture}"),
     };
     Case {
-        id,
+        name,
         problem,
         settings: settings(),
     }
 }
 
 #[library_benchmark(teardown = record)]
-#[bench::sc50a(fixture_case("sc50a", "SC50A.mps.gz"))]
-#[bench::lotfi(fixture_case("lotfi", "LOTFI.mps.gz"))]
-#[bench::afiro(fixture_case("afiro", "AFIRO.mps.gz"))]
-#[bench::scfxm1(fixture_case("scfxm1", "SCFXM1.mps.gz"))]
-#[bench::primalc5(fixture_case("primalc5", "PRIMALC5.mps.gz"))]
-#[bench::qafiro(fixture_case("qafiro", "QAFIRO.mps.gz"))]
-#[bench::cvxqp1_s(fixture_case("cvxqp1_s", "CVXQP1_S.mps.gz"))]
-#[bench::sambal(fixture_case("sambal", "sambal.cbf.gz"))]
-#[bench::nql30(fixture_case("nql30", "nql30.cbf.gz"))]
+#[bench::sc50a(fixture_case("SC50A.mps.gz"))]
+#[bench::lotfi(fixture_case("LOTFI.mps.gz"))]
+#[bench::afiro(fixture_case("AFIRO.mps.gz"))]
+#[bench::scfxm1(fixture_case("SCFXM1.mps.gz"))]
+#[bench::primalc5(fixture_case("PRIMALC5.mps.gz"))]
+#[bench::qafiro(fixture_case("QAFIRO.mps.gz"))]
+#[bench::cvxqp1_s(fixture_case("CVXQP1_S.mps.gz"))]
+#[bench::sambal(fixture_case("sambal.cbf.gz"))]
+#[bench::nql30(fixture_case("nql30.cbf.gz"))]
 fn solve(case: Case) -> (Case, Result<Solution, SolveError>) {
     let solution = cpo3::solve(&case.problem, &case.settings);
     (case, solution)
@@ -61,14 +62,14 @@ fn record((case, result): (Case, Result<Solution, SolveError>)) {
             "status": solution.status().as_str(),
         }),
         Err(error) => {
-            eprintln!("{}: {error}", case.id);
+            eprintln!("{}: {error}", case.name);
             json!({ "iterations": null, "status": "solve_error" })
         }
     };
 
     let dir = results_dir();
     fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{}.json", case.id));
+    let path = dir.join(format!("{}.json", case.name));
     fs::write(path, json.to_string()).unwrap();
 }
 
