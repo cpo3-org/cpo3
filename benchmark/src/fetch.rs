@@ -14,6 +14,18 @@ pub fn collection(
     catalog: &str,
     load: impl Fn(&str, &Path) -> Result<Vec<u8>>,
 ) -> Result<()> {
+    write_collection(collection, problem, catalog, |source, work, out| {
+        out.write_all(&load(source, work)?)?;
+        Ok(())
+    })
+}
+
+pub fn write_collection(
+    collection: &str,
+    problem: Option<&str>,
+    catalog: &str,
+    write_mps: impl Fn(&str, &Path, &mut dyn Write) -> Result<()>,
+) -> Result<()> {
     let mut cases = catalog
         .lines()
         .map(|line| {
@@ -37,13 +49,13 @@ pub fn collection(
     for (id, digest, source) in cases {
         let archive = cache.join(format!("{id}.mps.gz"));
         if !is_cached(&archive, digest)? {
-            let mps =
-                load(source, work.path()).with_context(|| format!("fetching {collection}/{id}"))?;
-            check_hash(&mps, digest, id)?;
             let mut tmp = NamedTempFile::new_in(&cache)?;
-            let mut gz = GzEncoder::new(&mut tmp, Compression::default());
-            gz.write_all(&mps)?;
-            gz.finish()?;
+            let gz = GzEncoder::new(&mut tmp, Compression::default());
+            let mut out = io::BufWriter::new(gz);
+            write_mps(source, work.path(), &mut out)
+                .with_context(|| format!("fetching {collection}/{id}"))?;
+            out.into_inner().map_err(|e| e.into_error())?.finish()?;
+            ensure!(is_cached(tmp.path(), digest)?, "SHA-256 mismatch for {id}");
             tmp.persist(&archive)?;
         }
         println!("{}", archive.display());

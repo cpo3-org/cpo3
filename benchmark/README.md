@@ -42,10 +42,19 @@ original `.qplib` files from [QPLIB](https://qplib.zib.de/), converts them to
 MPS, and verifies them against `qplib.sha256` before caching them in
 `benchmark/.cache/qplib/`.
 
+Run `cargo benchmark fetch miplib` for the 240 continuous relaxations in the
+[MIPLIB 2017 benchmark set, version 2](https://miplib.zib.de/download.html),
+or `cargo benchmark fetch miplib/air05` for one. The full fetch downloads
+one ZIP archive and uses `unzip`. A single-problem fetch downloads only that
+instance. The command verifies each expanded MPS against `miplib.sha256`
+before caching it in `benchmark/.cache/miplib/`.
+
 - Netlib contains the main LP collection, excluding the separate infeasible set.
   Kennington files were expanded into standard MPS format.
 - Maros–Mészáros files preserve the original QPS contents.
 - MIPLIB problems use continuous relaxations with the original variable bounds.
+  The conversion writes explicit bounds for binary variables, including those
+  declared only by integer markers, and numbers rows and columns in source order.
   Integer optima do not give reference optima for these relaxations.
 - All 19 QPLIB models already have continuous variables. Conversion preserves
   their bounds and the supplied triangular Hessian coefficients, including
