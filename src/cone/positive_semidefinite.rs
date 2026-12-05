@@ -174,10 +174,14 @@ impl PositiveSemidefiniteCone {
         Ok(NtScaling { r, r_inv, lambda })
     }
 
-    /// Apply H = Wᵀ W to a packed direction, with W[X] = Rᵀ X R.
+    /// Apply W[X] = Rᵀ X R to a packed dual direction.
+    fn scale_dual(&self, r: MatRef<'_, f64>, v: &[f64]) -> Mat<f64> {
+        r.transpose() * self.unpack_matrix(v) * r
+    }
+
+    /// Apply H = Wᵀ W to a packed direction.
     fn apply_h(&self, r: MatRef<'_, f64>, v: &[f64], out: &mut [f64]) {
-        let x = self.unpack_matrix(v);
-        let wx = r.transpose() * x * r;
+        let wx = self.scale_dual(r, v);
         self.pack((r * wx * r.transpose()).as_ref(), out);
     }
 }
@@ -317,6 +321,22 @@ impl ConeKernel for PositiveSemidefiniteCone {
         self.apply_h(ScalingRef::new(self.order, scaling.data).r, v, out);
     }
 
+    fn accumulate_shifted_quadratic_form(
+        &self,
+        scaling: BlockScaling<'_>,
+        shift: f64,
+        v: &[f64],
+        sum: &mut f64,
+        _product: &mut Vec<f64>,
+    ) {
+        // vᵀHv = ‖Rᵀ V R‖²_F. The squared norm avoids cancellation near the PSD boundary.
+        let r = ScalingRef::new(self.order, scaling.data).r;
+        *sum += self.scale_dual(r, v).squared_norm_l2();
+        for &value in v {
+            *sum += (shift * value) * value;
+        }
+    }
+
     fn abs_mul_scaling(&self, scaling: BlockScaling<'_>, v: &[f64], out: &mut [f64]) {
         // Entrywise |G| |X| |G| bounds the absolute packed product.
         let g = ScalingRef::new(self.order, scaling.data).g;
@@ -346,7 +366,7 @@ impl ConeKernel for PositiveSemidefiniteCone {
     ) {
         let nt = ScalingRef::new(self.order, scaling.data);
         let ds = nt.r_inv * self.unpack_matrix(ds) * nt.r_inv.transpose();
-        let dy = nt.r.transpose() * self.unpack_matrix(dy) * nt.r;
+        let dy = self.scale_dual(nt.r, dy);
         // In scaled coordinates Λ Z + Z Λ = -(ΔS ΔY + ΔY ΔS).
         let product = ds * dy;
         let z = Mat::from_fn(self.order, self.order, |i, j| {
@@ -532,6 +552,26 @@ mod tests {
         let x = cone.unpack(&direction, "direction").unwrap();
         cone.apply_h(nt.r.as_ref(), &direction, &mut out);
         assert!((cone.unpack(&out, "out").unwrap() - &g * x * &g).norm_max() < 1e-12);
+    }
+
+    #[test]
+    fn shifted_quadratic_form_preserves_small_terms_near_the_psd_boundary() {
+        let geometry =
+            super::super::test_geometry(vec![super::super::Cone::PositiveSemidefinite(2)]);
+        let a = 2.0_f64.powi(28);
+        let s = [a, SQRT_2 * a, a + 1.0];
+        let y = [1.0 + a.recip(), -SQRT_2, 1.0];
+        let scaling = geometry.scaling(&s, &y).unwrap();
+        let shift = 0.25;
+        let form =
+            |initial| scaling.shifted_quadratic_form(initial, shift, scaling.kkt_diagonal(), &y);
+
+        // Y = S⁻¹ and Hy = s, so yᵀHy = tr(YS) = 2 despite individual terms of order a.
+        let quadratic = form(0.0);
+        let expected = 2.0 + shift * (y[0] * y[0] + 3.0);
+        assert!((quadratic - expected).abs() < 1e-6);
+        let initial = a.recip();
+        assert!((form(initial) - quadratic - initial).abs() < 1e-14);
     }
 
     #[test]

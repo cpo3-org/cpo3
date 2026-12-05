@@ -168,6 +168,22 @@ pub(super) trait ConeKernel: std::fmt::Debug {
         }
     }
 
+    /// Add this coupled block's vᵀ(H + shift I)v to the running sum.
+    fn accumulate_shifted_quadratic_form(
+        &self,
+        scaling: BlockScaling<'_>,
+        shift: f64,
+        v: &[f64],
+        sum: &mut f64,
+        product: &mut Vec<f64>,
+    ) {
+        product.resize(v.len(), 0.0);
+        self.mul_scaling(scaling, v, product);
+        for (&value, &hv) in v.iter().zip(product.iter()) {
+            *sum += shift.mul_add(value, hv) * value;
+        }
+    }
+
     /// Write a componentwise upper bound on `|H| |v|`, the normalizer of the
     /// KKT backward error. The default applies a diagonal `H` exactly.
     fn abs_mul_scaling(&self, scaling: BlockScaling<'_>, v: &[f64], out: &mut [f64]) {

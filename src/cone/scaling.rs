@@ -205,15 +205,13 @@ impl<'a> ConeScaling<'a> {
                 }
                 continue;
             }
-            product.resize(rows.len(), 0.0);
-            kernel.mul_scaling(
+            kernel.accumulate_shifted_quadratic_form(
                 self.block(rows.clone(), block_data),
-                &v[rows.clone()],
+                shift,
+                &v[rows],
+                &mut sum,
                 &mut product,
             );
-            for (offset, i) in rows.enumerate() {
-                sum += shift.mul_add(v[i], product[offset]) * v[i];
-            }
         }
         sum
     }
