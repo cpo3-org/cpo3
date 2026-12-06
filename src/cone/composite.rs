@@ -258,11 +258,15 @@ impl CompositeCone {
         ConeScaling::new(self, s, y)
     }
 
-    /// Total length of the blocks' scaling data beyond the diagonal.
-    pub(super) fn scaling_len(&self) -> usize {
-        self.kernels()
-            .map(|(rows, kernel)| kernel.scaling_len(rows.len()))
-            .sum()
+    /// Scaling data length beyond the diagonal and whether any block is coupled.
+    pub(super) fn scaling_storage(&self) -> (usize, bool) {
+        let mut data_len = 0;
+        let mut coupled = false;
+        for (rows, kernel) in self.kernels() {
+            data_len += kernel.scaling_len(rows.len());
+            coupled |= kernel.scaling_shape().is_coupled();
+        }
+        (data_len, coupled)
     }
 
     /// Each block's rows, the range of its scaling data, and its kernel.
