@@ -55,12 +55,15 @@ impl KktError {
 
 /// Per-solve cache: the KKT sparsity pattern and a reusable factorization.
 ///
-/// Only the diagonal and the coupled cone blocks of the KKT matrix change
-/// between iterations, so the layout and symbolic analysis are retained
+/// The layout also reserves the A entries that vary in PSD coordinates.
+/// Its sparsity pattern and symbolic analysis are retained
 /// before the first numeric attempt and reused on retries, including after
 /// numeric factorization failures.
 #[derive(Default)]
 pub(crate) struct KktCache {
+    // Initialization may use the original rows before the first PSD basis change.
+    rotating: bool,
+    previous_stats: LinearAlgebraStats,
     // Layout and backend storage survive failed numeric factorization attempts.
     pattern: Option<KktPattern>,
     workspace: KktWorkspace,
@@ -248,6 +251,18 @@ impl KktCache {
         factor_diagonal: &[f64],
         kkt: &KktSettings,
     ) -> Result<(), KktError> {
+        let rotating = scaling.uses_principal_axes();
+        if self.rotating || rotating {
+            self.constant_rhs.clear();
+        }
+        if self.rotating != rotating {
+            // Initialization uses the problem's original coordinates.
+            if let Some(factor) = self.factorization.take() {
+                self.previous_stats.absorb(factor.stats());
+            }
+            self.pattern = None;
+            self.rotating = rotating;
+        }
         self.workspace.perturbation_ready = false;
         let coupling = &mut self.workspace.coupling;
         scaling.write_kkt_coupling(&mut coupling.off_diagonal, &mut coupling.expansion_diagonal);
@@ -266,13 +281,18 @@ impl KktCache {
                         factor_diagonal,
                         coupling,
                         kkt.diagonal_floor,
-                    )
+                    );
+                    let sources = &pattern.layout.a_sources;
+                    let start = values.len() - sources.len();
+                    for (entry, &source) in values[start..].iter_mut().zip(sources) {
+                        *entry = problem.a().values()[source];
+                    }
                 })?;
             }
             _ => {
                 let (k, pattern) = assemble_preconditioner(
                     problem,
-                    scaling.geometry(),
+                    scaling,
                     shift,
                     factor_diagonal,
                     coupling,
@@ -321,6 +341,7 @@ impl KktCache {
 
     /// Refresh the constant column and solve the predictor together, retaining
     /// the accepted step's constant-column seed.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_direction(
         &mut self,
         problem: &Problem,
@@ -329,6 +350,7 @@ impl KktCache {
         d_diagonal: &[f64],
         d_factor: &[f64],
         predictor_rhs: &[f64],
+        seed: Option<&[f64]>,
     ) -> Result<Vec<f64>, LinearSystemError> {
         let n = problem.variable_count();
         if self.constant_rhs.is_empty() {
@@ -337,7 +359,8 @@ impl KktCache {
                 .extend(problem.c().iter().map(|value| -value));
             self.constant_rhs.extend_from_slice(problem.b());
         }
-        let initial = (!self.direction.is_empty()).then(|| self.direction.split_at(n));
+        let seed = seed.unwrap_or(&self.direction);
+        let initial = (!seed.is_empty()).then(|| seed.split_at(n));
         let pattern = self
             .pattern
             .as_ref()
@@ -360,6 +383,11 @@ impl KktCache {
         )?;
         self.direction_before_step = Some(std::mem::replace(&mut self.direction, next));
         Ok(predictor)
+    }
+
+    /// Restore the stored column to original coordinates for the next warm start.
+    pub(crate) fn direction_mut(&mut self) -> &mut [f64] {
+        &mut self.direction
     }
 
     pub(crate) fn direction(&self) -> &[f64] {
@@ -390,6 +418,7 @@ impl KktCache {
             .factorization
             .as_ref()
             .map_or_else(LinearAlgebraStats::default, Factorization::stats);
+        stats.absorb(self.previous_stats);
         stats.factorizations = self.factorizations;
         stats
     }
@@ -440,7 +469,7 @@ pub(crate) fn solve_shifted_systems(
 /// Subsequent factorization updates use `KktPattern::write_values` directly.
 fn assemble_preconditioner(
     problem: &Problem,
-    geometry: &CompositeCone,
+    scaling: &ConeScaling<'_>,
     shift: f64,
     d_diagonal: &[f64],
     coupling: &Coupling,
@@ -458,12 +487,16 @@ fn assemble_preconditioner(
     // metadata needed for diagonal updates and bound-row reconstruction.
     // Numeric retries retain this layout and the prepared backend storage.
     let bound_rows = if eliminate_bound_rows {
-        BoundRows::detect(problem, geometry)
+        BoundRows::detect(problem, scaling.geometry())
     } else {
         BoundRows::keep_all(problem.constraint_count())
     };
-    let (mut matrix, layout) =
-        assemble_kkt_pattern(problem, &bound_rows.kept, &geometry.kkt_couplings())?;
+    let (mut matrix, layout) = assemble_kkt_pattern(
+        problem,
+        &bound_rows.kept,
+        &scaling.kkt_couplings(),
+        scaling.uses_principal_axes(),
+    )?;
     let pattern = KktPattern {
         variable_count: problem.variable_count(),
         layout,
@@ -501,7 +534,7 @@ impl KktPattern {
         let dim = constraint_end + self.layout.expansion;
         debug_assert_eq!(coupling.expansion_diagonal.len(), self.layout.expansion);
         debug_assert_eq!(
-            dim + coupling.off_diagonal.len(),
+            dim + coupling.off_diagonal.len() + self.layout.a_sources.len(),
             self.layout.variable_positions.len()
         );
         for index in 0..dim {
@@ -931,7 +964,15 @@ mod cache_tests {
                 .prepare(&problem, &scaling, shift, &[shift], &settings)
                 .unwrap();
             cache
-                .prepare_direction(&problem, &scaling, shift, &[shift], &[shift], &[0.0; 2])
+                .prepare_direction(
+                    &problem,
+                    &scaling,
+                    shift,
+                    &[shift],
+                    &[shift],
+                    &[0.0; 2],
+                    None,
+                )
                 .unwrap();
             assert_eq!(cache.direction(), &[2.0 / shift, -1.0 / shift]);
             cache.finish_step(accepted);
@@ -1000,7 +1041,7 @@ mod cache_tests {
                         .solve(&problem, &scaling, shift, &target, &factor, &rhs)
                         .unwrap();
                     let actual = paired
-                        .prepare_direction(&problem, &scaling, shift, &target, &factor, &rhs)
+                        .prepare_direction(&problem, &scaling, shift, &target, &factor, &rhs, None)
                         .unwrap();
                     for (a, b) in actual
                         .iter()

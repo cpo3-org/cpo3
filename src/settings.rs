@@ -64,6 +64,10 @@ pub struct Settings {
     pub threads: usize,
     /// Eliminate singleton nonnegative-cone rows from the KKT factorization.
     pub eliminate_bounds: bool,
+    /// Diagonalize PSD KKT blocks of order greater than one. Each iteration
+    /// uses an extra SVD per block and rotates the corresponding rows of A.
+    /// If the change of basis fails, use packed coordinates for that factorization.
+    pub diagonalize_psd_blocks: bool,
     /// Initial adaptive floor for full-system factor diagonal magnitudes.
     /// Outer steps adjust this floor; zero starts at the positive lower bound
     /// 1e-20. Refinement always targets the original K(mu) system.
@@ -118,6 +122,7 @@ impl Default for Settings {
             linear_solver: LinearSolver::Faer,
             threads: 0,
             eliminate_bounds: true,
+            diagonalize_psd_blocks: false,
             refine_init_reg: 1e-12,
             refine_iters: 30,
             refine_tol: 1e-7,

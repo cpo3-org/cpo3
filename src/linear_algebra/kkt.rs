@@ -242,8 +242,10 @@ impl DualCoupling {
 pub(crate) struct KktLayout {
     /// Position in the matrix's value storage of every entry that changes
     /// between factorizations: each diagonal entry in column order, then the
-    /// off-diagonal entries of each [`DualCoupling`] in its storage order.
+    /// off-diagonal entries of each [`DualCoupling`] in its storage order, then any variable A entries.
     pub(crate) variable_positions: Vec<usize>,
+    /// Source indices of the variable A entries appended after the cone couplings.
+    pub(crate) a_sources: Vec<usize>,
     /// Original diagonal of P, before shifts or Schur-complement updates.
     pub(crate) p_diagonal: Vec<f64>,
     /// Number of expansion rows appended after the constraint rows.
@@ -253,7 +255,7 @@ pub(crate) struct KktLayout {
 /// Assemble [P, Aᵀ; A, 0] with every constraint row retained.
 pub(crate) fn assemble_unshifted_kkt(problem: &Problem) -> Result<CscMatrix, MatrixError> {
     let kept_rows: Vec<_> = (0..problem.constraint_count()).collect();
-    let (mut matrix, layout) = assemble_kkt_pattern(problem, &kept_rows, &[])?;
+    let (mut matrix, layout) = assemble_kkt_pattern(problem, &kept_rows, &[], false)?;
     for (column, value) in layout.p_diagonal.iter().enumerate() {
         matrix.values_mut()[layout.variable_positions[column]] = *value;
     }
@@ -268,6 +270,7 @@ pub(crate) fn assemble_kkt_pattern(
     problem: &Problem,
     kept_rows: &[usize],
     couplings: &[DualCoupling],
+    variable_a: bool,
 ) -> Result<(CscMatrix, KktLayout), MatrixError> {
     let n = problem.variable_count();
     let m = kept_rows.len();
@@ -295,7 +298,7 @@ pub(crate) fn assemble_kkt_pattern(
     }
     crate::linear_algebra::visit_entries(problem.a(), |source, _, value| {
         let column = reduced_rows[source];
-        if column != usize::MAX && value != 0.0 {
+        if column != usize::MAX && (variable_a || value != 0.0) {
             pointers[column + 1] += 1;
         }
     });
@@ -346,13 +349,21 @@ pub(crate) fn assemble_kkt_pattern(
         variable_positions[column] = next[column];
     }
     // A is visited in primal-column order, so each column of A^T is sorted.
+    let mut a_positions = Vec::new();
+    let mut a_sources = Vec::new();
+    let mut source_at = 0;
     crate::linear_algebra::visit_entries(problem.a(), |source, row, value| {
         let column = reduced_rows[source];
-        if column != usize::MAX && value != 0.0 {
+        if column != usize::MAX && (variable_a || value != 0.0) {
             rows[next[column]] = row;
             values[next[column]] = value;
+            if variable_a {
+                a_sources.push(source_at);
+                a_positions.push(next[column]);
+            }
             next[column] += 1;
         }
+        source_at += 1;
     });
     // Coupling entries follow A^T (rows < n) and precede each diagonal.
     let mut push = |row: usize, column: usize, positions: &mut Vec<usize>| {
@@ -384,10 +395,12 @@ pub(crate) fn assemble_kkt_pattern(
         rows[next[column]] = column;
         variable_positions[column] = next[column];
     }
+    variable_positions.extend(a_positions);
     let matrix = CscMatrix::new(dim, dim, pointers, rows, values)?;
     Ok((
         matrix,
         KktLayout {
+            a_sources,
             variable_positions,
             p_diagonal,
             expansion,
@@ -590,7 +603,7 @@ mod tests {
             vec![Cone::Zero(3)],
         )
         .unwrap();
-        let (matrix, layout) = assemble_kkt_pattern(&problem, &[2, 0], &[]).unwrap();
+        let (matrix, layout) = assemble_kkt_pattern(&problem, &[2, 0], &[], false).unwrap();
         let expected = [
             [0.0, 1.0, 4.0, 1.0],
             [0.0, 0.0, -1.0, 2.0],

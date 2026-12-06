@@ -86,6 +86,7 @@ pub(crate) struct KktSettings {
     pub(crate) strict_refinement: bool,
     /// Fold nonnegative singleton rows of `A` into the `(1,1)` block.
     pub(crate) eliminate_bound_rows: bool,
+    pub(crate) diagonalize_psd_blocks: bool,
     pub(crate) diagonal_floor: f64,
     pub(crate) refine_iters: usize,
     pub(crate) refine_tol: f64,
@@ -108,6 +109,7 @@ impl From<&Settings> for KktSettings {
             threads: settings.threads,
             strict_refinement: false,
             eliminate_bound_rows: settings.eliminate_bounds,
+            diagonalize_psd_blocks: settings.diagonalize_psd_blocks,
             diagonal_floor: settings.refine_init_reg,
             refine_iters: settings.refine_iters,
             refine_tol: settings.refine_tol,

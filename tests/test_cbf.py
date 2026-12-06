@@ -37,7 +37,8 @@ BCOORD
     assert solution.x[0] == pytest.approx(5.0)
 
 
-def test_read_small_sdp(tmp_path: Path) -> None:
+@pytest.mark.parametrize("diagonalize_psd_blocks", [False, True])
+def test_read_small_sdp(tmp_path: Path, diagonalize_psd_blocks: bool) -> None:
     # Minimize tr(X) + X₀₁ with X ⪰ 0, X₀₁ = t and [[1, t-2], [t-2, 1]] ⪰ 0.
     # Thus 1 ≤ t ≤ 3 and tr(X) ≥ 2t, with equality at t = 1 and X all ones.
     path = tmp_path / "small.cbf"
@@ -78,7 +79,10 @@ DCOORD
 0 1 1 1
 """)
     problem = cpo3.io.read_cbf(path)
-    solution = cpo3.solve(problem, settings=cpo3.Settings(presolve=False))
+    settings = cpo3.Settings(
+        presolve=False, diagonalize_psd_blocks=diagonalize_psd_blocks
+    )
+    solution = cpo3.solve(problem, settings=settings)
     assert solution.status is cpo3.SolverStatus.SOLVED
     assert solution.x == pytest.approx([1.0, 1.0, sqrt(2), 1.0], abs=1e-6)
     assert solution.info.pobj == pytest.approx(3.0, abs=1e-7)

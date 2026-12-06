@@ -86,6 +86,17 @@ impl PositiveSemidefiniteCone {
         debug_assert_eq!(k, v.len());
     }
 
+    pub(super) fn scaling_factor(order: usize, data: &[f64]) -> MatRef<'_, f64> {
+        ScalingRef::new(order, data).r
+    }
+
+    /// Replace the packed X by Uᵀ X U, using only order-by-order matrices.
+    pub(super) fn change_basis(u: MatRef<'_, f64>, values: &mut [f64]) {
+        let cone = Self::new(u.nrows());
+        let rotated = u.transpose() * cone.unpack_matrix(values) * u;
+        cone.pack(rotated.as_ref(), values);
+    }
+
     fn is_interior(&self, v: &[f64]) -> bool {
         self.unpack(v, "v")
             .is_ok_and(|x| x.llt(Side::Lower).is_ok())
