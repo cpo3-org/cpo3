@@ -40,11 +40,7 @@ use super::{
     state::{EmbeddingPoint, State},
 };
 
-use crate::{
-    Problem,
-    cone::{ConeScaling, PsdCoordinates},
-    linear_solvers::KktSettings,
-};
+use crate::{Problem, cone::ConeScaling, linear_solvers::KktSettings};
 
 /// Failures while constructing or evaluating the resolvent.
 #[derive(Clone, Debug, Error, PartialEq)]
@@ -108,7 +104,6 @@ pub(crate) struct Resolvent<'a> {
     /// b τ_k − A x_k.
     primal_rhs: Vec<f64>,
     state: &'a State,
-    psd: Option<PsdCoordinates<'a>>,
 }
 
 impl<'a> Resolvent<'a> {
@@ -121,30 +116,19 @@ impl<'a> Resolvent<'a> {
         kkt: &KktSettings,
         cache: &'a mut KktCache,
     ) -> Result<Self, ResolventError> {
-        let psd = if kkt.diagonalize_psd_blocks {
-            PsdCoordinates::new(problem, scaling, shift)
-        } else {
-            None
-        };
-        let (kkt_problem, kkt_scaling) = psd
-            .as_ref()
-            .map_or((problem, scaling), |s| (&s.problem, &s.scaling));
-        let h_diagonal = kkt_scaling.kkt_diagonal();
-        let mut d_diagonal = h_diagonal
+        let h_diagonal = scaling.kkt_diagonal();
+        let d_diagonal = h_diagonal
             .iter()
             .map(|entry| entry + shift)
             .collect::<Vec<_>>();
-        let mut d_factor = (kkt.diagonal_floor > shift).then(|| {
+        let d_factor = (kkt.diagonal_floor > shift).then(|| {
             h_diagonal
                 .iter()
                 .map(|h| (h + shift).max(kkt.diagonal_floor))
                 .collect::<Vec<_>>()
         });
-        if let Some(psd) = &psd {
-            psd.normalize_diagonal(&mut d_diagonal, d_factor.as_deref_mut());
-        }
         let factor_diagonal = d_factor.as_deref().unwrap_or(&d_diagonal);
-        cache.prepare(kkt_problem, kkt_scaling, shift, factor_diagonal, kkt)?;
+        cache.prepare(problem, scaling, shift, factor_diagonal, kkt)?;
         let mut dual_residual = problem.p_mul(state.x());
         for (out, c) in dual_residual.iter_mut().zip(problem.c()) {
             *out += state.tau() * c;
@@ -166,7 +150,6 @@ impl<'a> Resolvent<'a> {
             shift,
             d_diagonal,
             d_factor,
-            psd,
             data_column_terms: None,
             dual_residual,
             primal_rhs,
@@ -247,62 +230,40 @@ impl<'a> Resolvent<'a> {
     /// Solve for z(τ_k) − z_k. Batch the first RHS with K_k z″ = (−c, b)
     /// from Eq. (27), then reuse z″ and its quadratic terms for the second trial.
     fn solve_kkt_columns(&mut self, rhs: &[f64]) -> Result<(Vec<f64>, DataColumnTerms), KktError> {
-        use std::borrow::Cow;
-        let n = self.problem.variable_count();
         let d_factor = self.d_factor.as_deref().unwrap_or(&self.d_diagonal);
-        let (problem, scaling, rhs) = match &self.psd {
-            Some(psd) => (&psd.problem, &psd.scaling, Cow::Owned(psd.rhs(rhs))),
-            None => (self.problem, self.scaling, Cow::Borrowed(rhs)),
-        };
-        let (mut d, terms) = if let Some(terms) = self.data_column_terms {
-            (
-                self.cache.solve(
-                    problem,
-                    scaling,
-                    self.shift,
-                    &self.d_diagonal,
-                    d_factor,
-                    &rhs,
-                )?,
-                terms,
-            )
-        } else {
-            let seed = self
-                .psd
-                .as_ref()
-                .filter(|_| !self.cache.direction().is_empty())
-                .map(|psd| psd.seed(self.cache.direction()));
-            let d = self.cache.prepare_direction(
-                problem,
-                scaling,
+        if let Some(terms) = self.data_column_terms {
+            let dz_at_tau_k = self.cache.solve(
+                self.problem,
+                self.scaling,
                 self.shift,
                 &self.d_diagonal,
                 d_factor,
-                &rhs,
-                seed.as_deref(),
+                rhs,
             )?;
-            let (x2, y2) = self.cache.direction().split_at(n);
-            let terms = DataColumnTerms {
-                theta_2: tau_leading_coefficient(scaling, self.shift, x2, y2, &self.d_diagonal),
-                x2_px2: self
-                    .problem
-                    .p_mul_opt(x2)
-                    .as_ref()
-                    .map_or(0.0, |p| dot(x2, p)),
-            };
-            if let Some(psd) = &mut self.psd {
-                psd.shared_dual.extend_from_slice(y2);
-                psd.restore_rows(&mut self.cache.direction_mut()[n..]);
-            }
-            self.data_column_terms = Some(terms);
-            (d, terms)
-        };
-        if let Some(psd) = &mut self.psd {
-            psd.base_dual.clear();
-            psd.base_dual.extend_from_slice(&d[n..]);
-            psd.restore_rows(&mut d[n..]);
+            return Ok((dz_at_tau_k, terms));
         }
-        Ok((d, terms))
+        let dz_at_tau_k = self.cache.prepare_direction(
+            self.problem,
+            self.scaling,
+            self.shift,
+            &self.d_diagonal,
+            d_factor,
+            rhs,
+        )?;
+        let (x2, y2) = self
+            .cache
+            .direction()
+            .split_at(self.problem.variable_count());
+        let terms = DataColumnTerms {
+            theta_2: tau_leading_coefficient(self.scaling, self.shift, x2, y2, &self.d_diagonal),
+            x2_px2: self
+                .problem
+                .p_mul_opt(x2)
+                .as_ref()
+                .map_or(0.0, |px2| dot(x2, px2)),
+        };
+        self.data_column_terms = Some(terms);
+        Ok((dz_at_tau_k, terms))
     }
 
     fn solve_trial_tau(
@@ -446,8 +407,15 @@ impl<'a> Resolvent<'a> {
         mut h_dy: Vec<f64>,
     ) -> Vec<f64> {
         h_dy.truncate(dy.len());
-        if let Some(psd) = &mut self.psd {
-            psd.mul_step(dy, delta_tau, &mut h_dy);
+        if !self.cache.base_aux.is_empty() {
+            self.scaling.mul_expanded_step(
+                self.problem,
+                dy,
+                &mut self.cache.base_aux,
+                &self.cache.shared_aux,
+                delta_tau,
+                &mut h_dy,
+            );
         } else {
             self.scaling.mul(dy, &mut h_dy);
         }

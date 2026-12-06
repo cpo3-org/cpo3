@@ -10,15 +10,13 @@ use super::{BlockScaling, CompositeCone, CompositeConeError};
 /// The diagonal that the KKT matrix stores for `H` is kept for all rows; see
 /// [`super::ScalingShape`]. Blocks with a non-diagonal `H` keep further data
 /// alongside.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct ConeScaling<'a> {
     geometry: &'a CompositeCone,
-    pub(super) diagonal: Vec<f64>,
-    pub(super) data: Vec<f64>,
+    diagonal: Vec<f64>,
+    data: Vec<f64>,
     /// Whether any block stores KKT entries off the diagonal.
     coupled: bool,
-    /// PSD rows whose KKT vectors use the eigenbasis of the NT scaling.
-    pub(super) principal_rows: Vec<bool>,
 }
 
 impl<'a> ConeScaling<'a> {
@@ -72,28 +70,11 @@ impl<'a> ConeScaling<'a> {
             diagonal,
             data,
             coupled,
-            principal_rows: Vec::new(),
         })
     }
 
     pub(crate) fn geometry(&self) -> &'a CompositeCone {
         self.geometry
-    }
-
-    pub(crate) fn uses_principal_axes(&self) -> bool {
-        !self.principal_rows.is_empty()
-    }
-
-    pub(crate) fn kkt_couplings(&self) -> Vec<crate::linear_algebra::DualCoupling> {
-        let mut couplings = self.geometry.kkt_couplings();
-        if self.uses_principal_axes() {
-            couplings.retain(|c| !matches!(c,crate::linear_algebra::DualCoupling::Dense(rows) if self.principal_rows[rows.start]));
-        }
-        couplings
-    }
-
-    fn diagonal_in_basis(&self, start: usize) -> bool {
-        self.principal_rows.get(start).copied().unwrap_or(false)
     }
 
     /// The diagonal `D` that the KKT matrix stores for `H`: the diagonal of
@@ -144,9 +125,6 @@ impl<'a> ConeScaling<'a> {
             return;
         }
         for (rows, block_data, kernel) in self.geometry.scaling_blocks() {
-            if self.diagonal_in_basis(rows.start) {
-                continue;
-            }
             let (off, expansion) = kernel.scaling_shape().coupling_len(rows.len());
             if off == 0 && expansion == 0 {
                 continue;
@@ -184,7 +162,7 @@ impl<'a> ConeScaling<'a> {
         }
         let (mut product, mut magnitude) = (Vec::new(), Vec::new());
         for (rows, block_data, kernel) in self.geometry.scaling_blocks() {
-            if !kernel.scaling_shape().is_coupled() || self.diagonal_in_basis(rows.start) {
+            if !kernel.scaling_shape().is_coupled() {
                 diagonal_rows(rows, &mut visit);
                 continue;
             }
@@ -221,7 +199,7 @@ impl<'a> ConeScaling<'a> {
         let mut sum = initial;
         let mut product = Vec::new();
         for (rows, block_data, kernel) in self.geometry.scaling_blocks() {
-            if !kernel.scaling_shape().is_coupled() || self.diagonal_in_basis(rows.start) {
+            if !kernel.scaling_shape().is_coupled() {
                 for i in rows {
                     sum += (d[i] * v[i]) * v[i];
                 }
@@ -238,15 +216,45 @@ impl<'a> ConeScaling<'a> {
         sum
     }
 
+    /// Recover Wᵀ(u_base + Δτ u_shared) before rounding the physical dual step.
+    pub(crate) fn mul_expanded_step(
+        &self,
+        problem: &crate::Problem,
+        dy: &[f64],
+        mut base: &mut [f64],
+        mut shared: &[f64],
+        delta_tau: f64,
+        out: &mut [f64],
+    ) {
+        let mut work = Vec::new();
+        for ((rows, data, kernel), cone) in self.geometry.scaling_blocks().zip(problem.cones()) {
+            if let super::ScalingShape::Expanded { rank } = kernel.scaling_shape() {
+                let (u, rest) = base.split_at_mut(rank);
+                base = rest;
+                let (direction, rest) = shared.split_at(rank);
+                shared = rest;
+                if let super::Cone::PositiveSemidefinite(n) = *cone {
+                    for (v, &d) in u.iter_mut().zip(direction) {
+                        *v = delta_tau.mul_add(d, *v);
+                    }
+                    let r = super::PositiveSemidefiniteCone::scaling_factor(n, &self.data[data]);
+                    work.resize(2 * n * n, 0.0);
+                    super::PositiveSemidefiniteCone::change_basis(r.transpose(), u, &mut work);
+                    out[rows].copy_from_slice(u);
+                    continue;
+                }
+            }
+            kernel.mul_scaling(
+                self.block(rows.clone(), data),
+                &dy[rows.clone()],
+                &mut out[rows],
+            );
+        }
+    }
+
     /// Write `H v`.
     pub(crate) fn mul(&self, v: &[f64], out: &mut [f64]) {
         for (rows, block_data, kernel) in self.geometry.scaling_blocks() {
-            if self.diagonal_in_basis(rows.start) {
-                for i in rows {
-                    out[i] = self.diagonal[i] * v[i];
-                }
-                continue;
-            }
             kernel.mul_scaling(
                 self.block(rows.clone(), block_data),
                 &v[rows.clone()],

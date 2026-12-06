@@ -24,6 +24,9 @@ pub(crate) struct KktOperator<'a> {
     problem: &'a Problem,
     shift: f64,
     dual: Option<DualBlock<'a>>,
+    // The unscaled factor matrix supplies only off-diagonal cone couplings
+    // and auxiliary diagonals. Original rows retain their unclamped diagonals.
+    expansion: Option<(&'a CscMatrix, &'a [usize])>,
 }
 
 /// The (2,2) block `-(H + shift I)`: `d = D + shift` on diagonal cone blocks
@@ -41,6 +44,7 @@ impl<'a> KktOperator<'a> {
             problem,
             shift: 0.0,
             dual: None,
+            expansion: None,
         }
     }
 
@@ -56,7 +60,13 @@ impl<'a> KktOperator<'a> {
             problem,
             shift,
             dual: Some(DualBlock { d, scaling }),
+            expansion: None,
         }
+    }
+
+    pub(crate) fn with_expansion(mut self, matrix: &'a CscMatrix, kept: &'a [usize]) -> Self {
+        self.expansion = Some((matrix, kept));
+        self
     }
 
     /// Subtract K * (x, y) from an existing accumulator.
@@ -122,15 +132,50 @@ impl<'a> KktOperator<'a> {
                 }
             }
         }
+        let m = self.problem.constraint_count();
         super::constraint_accumulate(
             self.problem.a(),
             x,
-            y,
+            &y[..m],
             out_x,
-            out_y.each_mut().map(|out| &mut **out),
+            out_y.each_mut().map(|out| &mut out[..m]),
             scalar,
         );
         if let Some(dual) = &self.dual {
+            if let Some((matrix, kept)) = self.expansion {
+                let n = x.len();
+                let full = |j: usize| {
+                    if j < n + kept.len() {
+                        kept[j - n]
+                    } else {
+                        m + (j - n - kept.len())
+                    }
+                };
+                let mut add = |i: usize, v: f64| {
+                    for (out, value) in out_y.iter_mut().zip(scalar(v)) {
+                        out[i] += value;
+                    }
+                };
+                for (i, (&d, &v)) in dual.d.iter().zip(y).enumerate() {
+                    add(i, -d * v);
+                }
+                for col in n..matrix.columns() {
+                    let j = full(col);
+                    for at in matrix.column_pointers()[col]..matrix.column_pointers()[col + 1] {
+                        let row = matrix.row_indices()[at];
+                        if row < n || (row == col && j < m) {
+                            continue;
+                        }
+                        let i = full(row);
+                        let value = matrix.values()[at];
+                        add(i, value * y[j]);
+                        if i != j {
+                            add(j, value * y[i]);
+                        }
+                    }
+                }
+                return;
+            }
             dual.scaling
                 .visit_shifted_product(self.shift, dual.d, y, |i, value, magnitude| {
                     for (out, value) in out_y.iter_mut().zip(map(value, magnitude)) {
@@ -147,7 +192,11 @@ impl LinOp<f64> for KktOperator<'_> {
     }
 
     fn nrows(&self) -> usize {
-        self.problem.variable_count() + self.problem.constraint_count()
+        self.problem.variable_count()
+            + self.problem.constraint_count()
+            + self.expansion.map_or(0, |(k, kept)| {
+                k.columns() - self.problem.variable_count() - kept.len()
+            })
     }
 
     fn ncols(&self) -> usize {
@@ -242,10 +291,8 @@ impl DualCoupling {
 pub(crate) struct KktLayout {
     /// Position in the matrix's value storage of every entry that changes
     /// between factorizations: each diagonal entry in column order, then the
-    /// off-diagonal entries of each [`DualCoupling`] in its storage order, then any variable A entries.
+    /// off-diagonal entries of each [`DualCoupling`] in its storage order.
     pub(crate) variable_positions: Vec<usize>,
-    /// Source indices of the variable A entries appended after the cone couplings.
-    pub(crate) a_sources: Vec<usize>,
     /// Original diagonal of P, before shifts or Schur-complement updates.
     pub(crate) p_diagonal: Vec<f64>,
     /// Number of expansion rows appended after the constraint rows.
@@ -255,7 +302,7 @@ pub(crate) struct KktLayout {
 /// Assemble [P, Aᵀ; A, 0] with every constraint row retained.
 pub(crate) fn assemble_unshifted_kkt(problem: &Problem) -> Result<CscMatrix, MatrixError> {
     let kept_rows: Vec<_> = (0..problem.constraint_count()).collect();
-    let (mut matrix, layout) = assemble_kkt_pattern(problem, &kept_rows, &[], false)?;
+    let (mut matrix, layout) = assemble_kkt_pattern(problem, &kept_rows, &[])?;
     for (column, value) in layout.p_diagonal.iter().enumerate() {
         matrix.values_mut()[layout.variable_positions[column]] = *value;
     }
@@ -270,7 +317,6 @@ pub(crate) fn assemble_kkt_pattern(
     problem: &Problem,
     kept_rows: &[usize],
     couplings: &[DualCoupling],
-    variable_a: bool,
 ) -> Result<(CscMatrix, KktLayout), MatrixError> {
     let n = problem.variable_count();
     let m = kept_rows.len();
@@ -298,7 +344,7 @@ pub(crate) fn assemble_kkt_pattern(
     }
     crate::linear_algebra::visit_entries(problem.a(), |source, _, value| {
         let column = reduced_rows[source];
-        if column != usize::MAX && (variable_a || value != 0.0) {
+        if column != usize::MAX && value != 0.0 {
             pointers[column + 1] += 1;
         }
     });
@@ -349,21 +395,13 @@ pub(crate) fn assemble_kkt_pattern(
         variable_positions[column] = next[column];
     }
     // A is visited in primal-column order, so each column of A^T is sorted.
-    let mut a_positions = Vec::new();
-    let mut a_sources = Vec::new();
-    let mut source_at = 0;
     crate::linear_algebra::visit_entries(problem.a(), |source, row, value| {
         let column = reduced_rows[source];
-        if column != usize::MAX && (variable_a || value != 0.0) {
+        if column != usize::MAX && value != 0.0 {
             rows[next[column]] = row;
             values[next[column]] = value;
-            if variable_a {
-                a_sources.push(source_at);
-                a_positions.push(next[column]);
-            }
             next[column] += 1;
         }
-        source_at += 1;
     });
     // Coupling entries follow A^T (rows < n) and precede each diagonal.
     let mut push = |row: usize, column: usize, positions: &mut Vec<usize>| {
@@ -395,12 +433,10 @@ pub(crate) fn assemble_kkt_pattern(
         rows[next[column]] = column;
         variable_positions[column] = next[column];
     }
-    variable_positions.extend(a_positions);
     let matrix = CscMatrix::new(dim, dim, pointers, rows, values)?;
     Ok((
         matrix,
         KktLayout {
-            a_sources,
             variable_positions,
             p_diagonal,
             expansion,
@@ -603,7 +639,7 @@ mod tests {
             vec![Cone::Zero(3)],
         )
         .unwrap();
-        let (matrix, layout) = assemble_kkt_pattern(&problem, &[2, 0], &[], false).unwrap();
+        let (matrix, layout) = assemble_kkt_pattern(&problem, &[2, 0], &[]).unwrap();
         let expected = [
             [0.0, 1.0, 4.0, 1.0],
             [0.0, 0.0, -1.0, 2.0],

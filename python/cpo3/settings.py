@@ -90,10 +90,6 @@ class Settings:
         Eliminate nonnegative-cone constraint rows with a single nonzero
         coefficient from the KKT factorization by folding their contributions
         into the primal diagonal.
-    diagonalize_psd_blocks : bool, default=False
-        Diagonalize PSD KKT blocks of order greater than one. Each iteration
-        uses an extra SVD per block and rotates the corresponding rows of A.
-        If the change of basis fails, use packed coordinates for that factorization.
     refine_init_reg : float, default=1e-12
         Initial nonnegative floor for diagonal magnitudes in the full KKT
         system used for factorization. The solver adjusts this floor during
@@ -152,7 +148,6 @@ class Settings:
     linear_solver: LinearSolver = LinearSolver.FAER
     threads: int = 0
     eliminate_bounds: bool = True
-    diagonalize_psd_blocks: bool = False
     refine_init_reg: float = 1e-12
     refine_iters: int = 30
     refine_tol: float = 1e-7

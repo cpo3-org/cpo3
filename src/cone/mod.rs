@@ -10,8 +10,6 @@ mod composite;
 mod kernel;
 mod nonnegative;
 mod positive_semidefinite;
-mod psd_coordinates;
-pub(crate) use psd_coordinates::PsdCoordinates;
 mod scaling;
 mod second_order;
 mod zero;
