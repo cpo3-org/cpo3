@@ -147,54 +147,15 @@ struct KktPattern {
     variable_count: usize,
     layout: KktLayout,
     bound_rows: BoundRows,
-    expanded: Option<ExpandedKkt>,
-}
-
-/// For PSD blocks, solve the expanded system in (x, y, u).
-///
-/// ```text
-///     [ P + ρI   Aᵀ      0  ]
-///     [ A       -ρI    -Wᵀ  ]
-///     [ 0       -W      I   ]
-/// ```
-///
-/// Two symmetric max-norm sweeps give S. Factor S K S, solve against S b
-/// and recover the physical solution by multiplying by S again. Refinement
-/// uses the original equations, including the auxiliary rows u − W y = 0.
-struct ExpandedKkt {
-    matrix: CscMatrix,
-    scale: Vec<f64>,
-    maxima: Vec<f64>,
-}
-
-impl ExpandedKkt {
-    fn equilibrate(&mut self, values: &mut [f64]) {
-        self.scale.fill(1.0);
-        let k = &self.matrix;
-        for _ in 0..2 {
-            self.maxima.fill(0.0);
-            crate::linear_algebra::visit_entries(k, |i, j, value| {
-                let v = (self.scale[i] * value * self.scale[j]).abs();
-                self.maxima[i] = self.maxima[i].max(v);
-                self.maxima[j] = self.maxima[j].max(v);
-            });
-            for (d, &norm) in self.scale.iter_mut().zip(&self.maxima) {
-                if norm > 0.0 {
-                    *d /= norm.sqrt();
-                }
-            }
-        }
-        let mut entries = values.iter_mut();
-        crate::linear_algebra::visit_entries(k, |i, j, v| {
-            *entries.next().unwrap() = self.scale[i] * v * self.scale[j];
-        });
-    }
-
-    fn scale_column(&self, column: &mut [f64]) {
-        for (v, s) in column.iter_mut().zip(&self.scale) {
-            *v *= s;
-        }
-    }
+    /// Keep the expanded matrix for warm starts and refinement, including
+    /// the auxiliary equations u − W y = 0 for PSD blocks.
+    ///
+    /// ```text
+    ///     [ P + ρI   Aᵀ      0  ]
+    ///     [ A       -ρI    -Wᵀ  ]
+    ///     [ 0       -W      I   ]
+    /// ```
+    expanded: Option<CscMatrix>,
 }
 
 /// Mutable buffers reused across factorizations and right-hand sides.
@@ -322,14 +283,13 @@ impl KktCache {
                         for (&pos, &value) in
                             pattern.layout.variable_positions.iter().zip(values.iter())
                         {
-                            expanded.matrix.values_mut()[pos] = value;
+                            expanded.values_mut()[pos] = value;
                         }
-                        expanded.equilibrate(values);
                     }
                 })?;
             }
             _ => {
-                let (mut k, mut pattern) = assemble_preconditioner(
+                let (k, mut pattern) = assemble_preconditioner(
                     problem,
                     scaling.geometry(),
                     shift,
@@ -338,24 +298,15 @@ impl KktCache {
                     kkt.diagonal_floor,
                     kkt.eliminate_bound_rows,
                 )?;
-                let factorization = if problem
+                if problem
                     .cones()
                     .iter()
                     .any(|c| matches!(c, crate::Cone::PositiveSemidefinite(n) if *n > 1))
                 {
-                    let mut expanded = ExpandedKkt {
-                        scale: vec![1.0; k.columns()],
-                        maxima: vec![0.0; k.columns()],
-                        matrix: k.clone(),
-                    };
-                    expanded.equilibrate(k.values_mut());
-                    pattern.expanded = Some(expanded);
-                    // Congruence scaling also changes the entries of P and A.
-                    let positions = (0..k.values().len()).collect::<Vec<_>>();
-                    Factorization::prepare(k, &positions, kkt)?
-                } else {
-                    Factorization::prepare(k, &pattern.layout.variable_positions, kkt)?
-                };
+                    pattern.expanded = Some(k.clone());
+                }
+                let factorization =
+                    Factorization::prepare(k, &pattern.layout.variable_positions, kkt)?;
                 self.pattern = Some(pattern);
                 self.factorization = Some(factorization);
                 self.factorization
@@ -586,10 +537,9 @@ impl KktPattern {
 
     /// Lift the previous physical direction into the current auxiliary basis.
     fn augmented_seed<'a>(&self, seed: &'a [f64]) -> std::borrow::Cow<'a, [f64]> {
-        let Some(expanded) = &self.expanded else {
+        let Some(k) = &self.expanded else {
             return seed.into();
         };
-        let k = &expanded.matrix;
         let n = self.variable_count;
         let mut full = Vec::with_capacity(seed.len() + self.layout.expansion);
         full.extend_from_slice(seed);
@@ -613,7 +563,7 @@ impl KktPattern {
     ) -> KktOperator<'a> {
         let op = KktOperator::shifted(problem, scaling, shift, d);
         match &self.expanded {
-            Some(expanded) => op.with_expansion(&expanded.matrix, &self.bound_rows.kept),
+            Some(expanded) => op.with_expansion(expanded, &self.bound_rows.kept),
             None => op,
         }
     }
@@ -697,10 +647,9 @@ impl KktPattern {
             reduced[start + column] += coefficient * rhs[n + row] / d_diagonal[row];
         }
         reduced.extend(self.bound_rows.kept.iter().map(|&row| rhs[n + row]));
-        if let Some(expanded) = &self.expanded {
+        if self.expanded.is_some() {
             // Auxiliary residuals are nonzero on refinement solves.
             reduced.extend_from_slice(&rhs[n + d_diagonal.len()..]);
-            expanded.scale_column(&mut reduced[start..]);
         } else {
             reduced.resize(reduced.len() + self.layout.expansion, 0.0);
         }
@@ -710,13 +659,12 @@ impl KktPattern {
         &self,
         d_diagonal: &[f64],
         rhs: &[f64],
-        reduced: &mut [f64],
+        reduced: &[f64],
         full: &mut Vec<f64>,
     ) {
         let n = self.variable_count;
         full.resize(rhs.len(), 0.0);
-        if let Some(expanded) = &self.expanded {
-            expanded.scale_column(reduced);
+        if self.expanded.is_some() {
             full[n + d_diagonal.len()..]
                 .copy_from_slice(&reduced[n + self.bound_rows.kept.len()..]);
         }
@@ -741,8 +689,7 @@ impl KktPattern {
         self.append_reduced_rhs(d_diagonal, first, reduced);
         self.append_reduced_rhs(d_diagonal, second, reduced);
         factorization.solve_pair_in_place(reduced)?;
-        let half = reduced.len() / 2;
-        let (a, b) = reduced.split_at_mut(half);
+        let (a, b) = reduced.split_at(reduced.len() / 2);
         let (mut first_solution, mut second_solution) = (Vec::new(), Vec::new());
         self.expand_reduced_solution(d_diagonal, first, a, &mut first_solution);
         self.expand_reduced_solution(d_diagonal, second, b, &mut second_solution);

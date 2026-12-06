@@ -24,7 +24,7 @@ pub(crate) struct KktOperator<'a> {
     problem: &'a Problem,
     shift: f64,
     dual: Option<DualBlock<'a>>,
-    // The unscaled factor matrix supplies only off-diagonal cone couplings
+    // The expanded matrix supplies only off-diagonal cone couplings
     // and auxiliary diagonals. Original rows retain their unclamped diagonals.
     expansion: Option<(&'a CscMatrix, &'a [usize])>,
 }
