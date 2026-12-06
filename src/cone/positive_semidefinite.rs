@@ -115,7 +115,12 @@ impl PositiveSemidefiniteCone {
         let scaled = Mat::from_fn(self.order, self.order, |i, j| {
             q[(i, j)] * lambda[j].max(0.0)
         });
-        self.pack((&scaled * q.transpose()).as_ref(), v);
+        let mut projected = &scaled * q.transpose();
+        // X₊ − X is PSD, so each projected diagonal is at least the original.
+        for i in 0..self.order {
+            projected[(i, i)] = projected[(i, i)].max(x[(i, i)]);
+        }
+        self.pack(projected.as_ref(), v);
         Ok(())
     }
 
@@ -202,7 +207,10 @@ impl ConeKernel for PositiveSemidefiniteCone {
 
     /// The largest t for which X - tI is positive semidefinite.
     fn margin(&self, v: &[f64]) -> Result<f64, CompositeConeError> {
-        smallest_eigenvalue(self.unpack(v, "v")?.as_ref())
+        let x = self.unpack(v, "v")?;
+        let minimum = smallest_eigenvalue(x.as_ref())?;
+        // Each diagonal is a Rayleigh quotient and bounds λ_min from above.
+        Ok((0..self.order).fold(minimum, |bound, i| bound.min(x[(i, i)])))
     }
 
     /// Largest α in [0, 1] with X + α ΔX positive semidefinite, starting at X ≻ 0.
@@ -213,12 +221,25 @@ impl ConeKernel for PositiveSemidefiniteCone {
             CompositeConeError::PsdGeometry("step must start at a positive-definite matrix")
         })?;
 
+        // X + α ΔX must have nonnegative diagonal, even on a dense block.
+        let mut limit = 1.0_f64;
+        for i in 0..self.order {
+            let decrease = -direction[(i, i)];
+            if decrease > x[(i, i)] {
+                limit = limit.min(x[(i, i)] / decrease);
+            }
+        }
+
         // X = LLᵀ. By congruence the boundary is where I + α L⁻¹ ΔX L⁻ᵀ is singular.
         let l = chol.L();
         l.solve_lower_triangular_in_place(direction.as_mut());
         l.solve_lower_triangular_in_place(direction.transpose_mut());
         let min = smallest_eigenvalue(direction.as_ref())?;
-        Ok(if min < -1.0 { -1.0 / min } else { 1.0 })
+        Ok(if min < -1.0 {
+            limit.min(-1.0 / min)
+        } else {
+            limit
+        })
     }
 
     fn scaling_shape(&self) -> ScalingShape {
@@ -465,6 +486,28 @@ mod tests {
         let mut v = [-2., 0., -1., 0., 0., 0.];
         cone.project(&mut v).unwrap();
         assert_eq!(v, [0.; 6]);
+    }
+
+    #[test]
+    fn projection_preserves_diagonal_lower_bounds() {
+        // The leading block is positive definite. Only the last eigenvalue is clipped.
+        let mut v = [1., -2. * SQRT_2, 5., 0., 0., -10.];
+        PositiveSemidefiniteCone::new(3).project(&mut v).unwrap();
+        assert!(v[0] >= 1. && v[2] >= 5.);
+    }
+
+    #[test]
+    fn margin_respects_the_smallest_diagonal() {
+        let cone = PositiveSemidefiniteCone::new(3);
+        let margin = cone.margin(&[4., -SQRT_2, 5., 0., 0., 3.]).unwrap();
+        assert!(margin <= 3.);
+    }
+
+    #[test]
+    fn step_respects_the_diagonal_boundary() {
+        let cone = PositiveSemidefiniteCone::new(2);
+        let alpha = cone.step_length(&[3., 0., 1.], &[-4., 0., 0.]).unwrap();
+        assert!(alpha <= 0.75);
     }
 
     #[test]
