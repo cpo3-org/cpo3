@@ -599,8 +599,7 @@ mod tests {
 
     #[test]
     fn shifted_quadratic_form_preserves_small_terms_near_the_psd_boundary() {
-        let geometry =
-            super::super::test_cone(vec![super::super::Cone::PositiveSemidefinite(2)]);
+        let geometry = super::super::test_cone(vec![super::super::Cone::PositiveSemidefinite(2)]);
         let a = 2.0_f64.powi(28);
         let s = [a, SQRT_2 * a, a + 1.0];
         let y = [1.0 + a.recip(), -SQRT_2, 1.0];
