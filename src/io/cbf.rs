@@ -8,10 +8,10 @@
 use std::collections::HashSet;
 use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
 use std::io::{self, BufRead};
-use std::ops::Range;
 use std::path::Path;
 
-use crate::{Cone, CscMatrix, Problem};
+use super::conic::{Lines, Model, append_zeros, integer, invalid, packed_index, real};
+use crate::{Cone, Problem};
 
 /// Read a plain or gzip-compressed CBF file.
 pub fn read(path: impl AsRef<Path>) -> io::Result<Problem> {
@@ -23,11 +23,7 @@ pub fn read(path: impl AsRef<Path>) -> io::Result<Problem> {
 
 /// Read uncompressed CBF records from a buffered stream.
 pub fn from_reader(reader: impl BufRead) -> io::Result<Problem> {
-    let mut lines = Lines {
-        reader,
-        text: String::new(),
-        number: 0,
-    };
+    let mut lines = Lines::new(reader, &['#']);
     parse(&mut lines)
         .map_err(|err| io::Error::new(err.kind(), format!("CBF line {}: {err}", lines.number)))
 }
@@ -176,25 +172,7 @@ fn parse(lines: &mut Lines<impl BufRead>) -> io::Result<Problem> {
             *c = -*c;
         }
     }
-    let a = CscMatrix::from_triplets(
-        model.b.len(),
-        model.c.len(),
-        model.rows,
-        model.columns,
-        model.values,
-    )
-    .map_err(|err| invalid(err.to_string()))?;
-    Problem::new(None, model.c, a, model.b, model.cones).map_err(|err| invalid(err.to_string()))
-}
-
-#[derive(Default)]
-struct Model {
-    cones: Vec<Cone>,
-    c: Vec<f64>,
-    b: Vec<f64>,
-    rows: Vec<usize>,
-    columns: Vec<usize>,
-    values: Vec<f64>,
+    model.finish()
 }
 
 impl Model {
@@ -255,17 +233,6 @@ impl Model {
         Ok(rows)
     }
 
-    fn psd_rows(&mut self, order: usize) -> io::Result<Range<usize>> {
-        let dim = order
-            .checked_add(1)
-            .and_then(|next| order.checked_mul(next))
-            .ok_or_else(|| invalid("PSD order too large"))?
-            / 2;
-        let rows = append_zeros(&mut self.b, dim)?;
-        self.cones.push(Cone::PositiveSemidefinite(order));
-        Ok(rows)
-    }
-
     fn coefficient(&mut self, row: Row, col: usize, value: f64) {
         // A_cbf x + b ∈ K becomes -A_cbf x + s = b.
         row.apply(-value, |i, v| {
@@ -276,24 +243,9 @@ impl Model {
     }
 }
 
-fn append_zeros(values: &mut Vec<f64>, count: usize) -> io::Result<Range<usize>> {
-    let start = values.len();
-    values
-        .try_reserve(count)
-        .map_err(|_| invalid("cone dimension too large"))?;
-    values.resize(start + count, 0.0);
-    Ok(start..values.len())
-}
-
 struct PsdBlock {
     start: usize,
     order: usize,
-}
-
-// Index in cpo3's packed upper triangle. The larger index selects the column.
-fn packed_index(i: usize, j: usize) -> usize {
-    let col = i.max(j);
-    col * (col + 1) / 2 + i.min(j)
 }
 
 fn matrix_entry(
@@ -335,27 +287,7 @@ impl Row {
     }
 }
 
-struct Lines<R> {
-    reader: R,
-    text: String,
-    number: usize,
-}
-
 impl<R: BufRead> Lines<R> {
-    fn next(&mut self) -> io::Result<Option<&str>> {
-        loop {
-            self.text.clear();
-            if self.reader.read_line(&mut self.text)? == 0 {
-                return Ok(None);
-            }
-            self.number += 1;
-            let text = self.text.trim();
-            if !text.is_empty() && !text.starts_with('#') {
-                return Ok(Some(self.text.trim()));
-            }
-        }
-    }
-
     fn keyword(&mut self, seen: &mut HashSet<String>) -> io::Result<Option<String>> {
         let Some(key) = self.next()? else {
             return Ok(None);
@@ -382,15 +314,10 @@ impl<R: BufRead> Lines<R> {
     }
 
     fn record<const N: usize>(&mut self) -> io::Result<[&str; N]> {
-        let mut fields = self
+        let line = self
             .next()?
-            .ok_or_else(|| invalid("unexpected end of file"))?
-            .split_ascii_whitespace();
-        let record = std::array::from_fn(|_| fields.next().unwrap_or(""));
-        if record.contains(&"") || fields.next().is_some() {
-            return Err(invalid(format!("expected {N} fields")));
-        }
-        Ok(record)
+            .ok_or_else(|| invalid("unexpected end of file"))?;
+        super::conic::fields(line)
     }
 
     fn count(&mut self) -> io::Result<usize> {
@@ -399,28 +326,12 @@ impl<R: BufRead> Lines<R> {
     }
 }
 
-fn integer(s: &str) -> io::Result<usize> {
-    s.parse()
-        .map_err(|_| invalid(format!("expected a nonnegative integer, got {s}")))
-}
-
 fn index(s: &str, len: usize) -> io::Result<usize> {
     let i = integer(s)?;
     if i >= len {
         return Err(invalid(format!("index {i} outside 0..{len}")));
     }
     Ok(i)
-}
-
-fn real(s: &str) -> io::Result<f64> {
-    s.parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite())
-        .ok_or_else(|| invalid(format!("expected a finite coefficient, got {s}")))
-}
-
-fn invalid(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
 #[cfg(test)]

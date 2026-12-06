@@ -123,6 +123,9 @@ def _read_mps(
 ) -> _Problem: ...
 
 
+def _read_sdpa(path: str | PathLike[str]) -> _Problem: ...
+
+
 def _default_settings_match(settings: Settings) -> bool: ...
 
 
