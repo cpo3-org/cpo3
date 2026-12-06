@@ -366,7 +366,6 @@ impl ConeKernel for SecondOrderCone {
     fn write_kkt_coupling(
         &self,
         scaling: BlockScaling<'_>,
-        _shift: f64,
         off_diagonal: &mut [f64],
         expansion_diagonal: &mut [f64],
     ) {
@@ -586,7 +585,7 @@ mod tests {
             let n = s.len();
             let (off, expansion) = cone.scaling_shape().coupling_len(n);
             let (mut off_diagonal, mut expansion_diagonal) = (vec![0.0; off], vec![0.0; expansion]);
-            cone.write_kkt_coupling(block, 1.0, &mut off_diagonal, &mut expansion_diagonal);
+            cone.write_kkt_coupling(block, &mut off_diagonal, &mut expansion_diagonal);
             // Rebuild H from the stored entries: -(D + E G^{-1} E') = -H.
             let mut rebuilt = vec![vec![0.0; n]; n];
             for i in 0..n {

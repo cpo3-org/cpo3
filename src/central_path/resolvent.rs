@@ -184,7 +184,7 @@ impl<'a> Resolvent<'a> {
         let (delta_tau, tau) =
             self.solve_trial_tau(&dz_at_tau_k, r_tau, target_mu, terms, &mut scratch);
         let (embedding, dy) = self.recover_embedding(dz_at_tau_k, delta_tau, tau);
-        let s = self.recover_slack(&dy, delta_tau, centering.as_deref(), correction, scratch);
+        let s = self.recover_slack(&dy, centering.as_deref(), correction, scratch);
         Ok(TrialPoint { embedding, s, dy })
     }
 
@@ -399,26 +399,14 @@ impl<'a> Resolvent<'a> {
 
     /// Recover s = μ y_k⁻¹ − H Δy + δ (Eq. 36), reusing the RHS buffer for H Δy.
     fn recover_slack(
-        &mut self,
+        &self,
         dy: &[f64],
-        delta_tau: f64,
         centering: Option<&[f64]>,
         correction: Option<Vec<f64>>,
         mut h_dy: Vec<f64>,
     ) -> Vec<f64> {
         h_dy.truncate(dy.len());
-        if !self.cache.base_aux.is_empty() {
-            self.scaling.mul_expanded_step(
-                self.problem,
-                dy,
-                (&mut self.cache.base_aux, &self.cache.shared_aux),
-                self.shift,
-                delta_tau,
-                &mut h_dy,
-            );
-        } else {
-            self.scaling.mul(dy, &mut h_dy);
-        }
+        self.scaling.mul(dy, &mut h_dy);
         let slack = h_dy
             .into_iter()
             .enumerate()

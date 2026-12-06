@@ -24,9 +24,6 @@ pub(crate) struct KktOperator<'a> {
     problem: &'a Problem,
     shift: f64,
     dual: Option<DualBlock<'a>>,
-    // The expanded matrix supplies only off-diagonal cone couplings
-    // and auxiliary diagonals. Original rows retain their unclamped diagonals.
-    expansion: Option<(&'a CscMatrix, &'a [usize])>,
 }
 
 /// The (2,2) block `-(H + shift I)`: `d = D + shift` on diagonal cone blocks
@@ -44,7 +41,6 @@ impl<'a> KktOperator<'a> {
             problem,
             shift: 0.0,
             dual: None,
-            expansion: None,
         }
     }
 
@@ -60,13 +56,7 @@ impl<'a> KktOperator<'a> {
             problem,
             shift,
             dual: Some(DualBlock { d, scaling }),
-            expansion: None,
         }
-    }
-
-    pub(crate) fn with_expansion(mut self, matrix: &'a CscMatrix, kept: &'a [usize]) -> Self {
-        self.expansion = Some((matrix, kept));
-        self
     }
 
     /// Subtract K * (x, y) from an existing accumulator.
@@ -132,50 +122,15 @@ impl<'a> KktOperator<'a> {
                 }
             }
         }
-        let m = self.problem.constraint_count();
         super::constraint_accumulate(
             self.problem.a(),
             x,
-            &y[..m],
+            y,
             out_x,
-            out_y.each_mut().map(|out| &mut out[..m]),
+            out_y.each_mut().map(|out| &mut **out),
             scalar,
         );
         if let Some(dual) = &self.dual {
-            if let Some((matrix, kept)) = self.expansion {
-                let n = x.len();
-                let full = |j: usize| {
-                    if j < n + kept.len() {
-                        kept[j - n]
-                    } else {
-                        m + (j - n - kept.len())
-                    }
-                };
-                let mut add = |i: usize, v: f64| {
-                    for (out, value) in out_y.iter_mut().zip(scalar(v)) {
-                        out[i] += value;
-                    }
-                };
-                for (i, (&d, &v)) in dual.d.iter().zip(y).enumerate() {
-                    add(i, -d * v);
-                }
-                for col in n..matrix.columns() {
-                    let j = full(col);
-                    for at in matrix.column_pointers()[col]..matrix.column_pointers()[col + 1] {
-                        let row = matrix.row_indices()[at];
-                        if row < n || (row == col && j < m) {
-                            continue;
-                        }
-                        let i = full(row);
-                        let value = matrix.values()[at];
-                        add(i, value * y[j]);
-                        if i != j {
-                            add(j, value * y[i]);
-                        }
-                    }
-                }
-                return;
-            }
             dual.scaling
                 .visit_shifted_product(self.shift, dual.d, y, |i, value, magnitude| {
                     for (out, value) in out_y.iter_mut().zip(map(value, magnitude)) {
@@ -192,11 +147,7 @@ impl LinOp<f64> for KktOperator<'_> {
     }
 
     fn nrows(&self) -> usize {
-        self.problem.variable_count()
-            + self.problem.constraint_count()
-            + self.expansion.map_or(0, |(k, kept)| {
-                k.columns() - self.problem.variable_count() - kept.len()
-            })
+        self.problem.variable_count() + self.problem.constraint_count()
     }
 
     fn ncols(&self) -> usize {
