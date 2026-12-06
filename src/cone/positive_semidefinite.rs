@@ -174,11 +174,11 @@ impl PositiveSemidefiniteCone {
     /// quadratic cone program solvers*, [§4.3](https://www.seas.ucla.edu/~vandenbe/publications/coneprog.pdf#page=10).
     fn nt_scaling(&self, s: &[f64], y: &[f64]) -> Result<NtScaling, CompositeConeError> {
         let s_chol = self
-            .unpack(s, "s")?
+            .unpack_matrix(s)
             .llt(Side::Lower)
             .map_err(|_| CompositeConeError::PsdGeometry("scaling requires positive-definite S"))?;
         let y_chol = self
-            .unpack(y, "y")?
+            .unpack_matrix(y)
             .llt(Side::Lower)
             .map_err(|_| CompositeConeError::PsdGeometry("scaling requires positive-definite Y"))?;
         let (ls, ly) = (s_chol.L(), y_chol.L());
@@ -246,7 +246,7 @@ impl ConeKernel for PositiveSemidefiniteCone {
 
     /// Largest α in [0, 1] with X + α ΔX positive semidefinite, starting at X ≻ 0.
     fn step_length(&self, v: &[f64], dv: &[f64]) -> Result<f64, CompositeConeError> {
-        let x = self.unpack(v, "v")?;
+        let x = self.unpack_matrix(v);
         let mut direction = self.unpack(dv, "dv")?;
         let chol = x.llt(Side::Lower).map_err(|_| {
             CompositeConeError::PsdGeometry("step must start at a positive-definite matrix")
@@ -265,6 +265,9 @@ impl ConeKernel for PositiveSemidefiniteCone {
         let l = chol.L();
         l.solve_lower_triangular_in_place(direction.as_mut());
         l.solve_lower_triangular_in_place(direction.transpose_mut());
+        if !direction.is_all_finite() {
+            return Err(EIGEN_ERROR);
+        }
         let min = smallest_eigenvalue(direction.as_ref())?;
         Ok(if min < -1.0 {
             limit.min(-1.0 / min)
@@ -365,11 +368,13 @@ impl ConeKernel for PositiveSemidefiniteCone {
                     b[(i, j)] = svd.U()[(i, j)] * sigma[j];
                 }
             }
-        }
-        // In the expanded system the dual block contains only the shift.
-        diagonal.fill(if n == 1 { nt.r[(0, 0)].powi(4) } else { 0.0 });
-        if !diagonal.iter().all(|v| v.is_finite()) {
-            return Err(CompositeConeError::PsdGeometry("non-finite KKT diagonal"));
+            // In the expanded system the dual block contains only the shift.
+            diagonal.fill(0.0);
+        } else {
+            diagonal[0] = nt.r[(0, 0)].powi(4);
+            if !diagonal[0].is_finite() {
+                return Err(CompositeConeError::PsdGeometry("non-finite KKT diagonal"));
+            }
         }
         Ok(())
     }
@@ -507,10 +512,8 @@ fn congruence_entry(r: MatRef<'_, f64>, (i, j): (usize, usize), (k, l): (usize, 
 const EIGEN_ERROR: CompositeConeError =
     CompositeConeError::PsdGeometry("symmetric eigendecomposition failed");
 
+/// The caller supplies a finite symmetric matrix.
 fn smallest_eigenvalue(x: MatRef<'_, f64>) -> Result<f64, CompositeConeError> {
-    if !x.is_all_finite() {
-        return Err(EIGEN_ERROR);
-    }
     let values = x
         .self_adjoint_eigenvalues(Side::Lower)
         .map_err(|_| EIGEN_ERROR)?;
@@ -628,6 +631,17 @@ mod tests {
         assert_eq!(cone.step_length(&v, &[0., 0., -0.5]).unwrap(), 1.);
         assert!(cone.step_length(&[0.; 3], &dv).is_err());
         assert!(cone.step_length(&v, &[0., f64::INFINITY, 0.]).is_err());
+    }
+
+    #[test]
+    fn finite_psd_inputs_can_overflow_after_scaling() {
+        let cone = PositiveSemidefiniteCone::new(1);
+        // Both the transformed direction and R⁴ have magnitude 1e400.
+        assert_eq!(cone.step_length(&[1e-200], &[-1e200]), Err(EIGEN_ERROR));
+        assert_eq!(
+            cone.update_scaling(&[1e200], &[1e-200], &mut [0.], &mut [0.; 4]),
+            Err(CompositeConeError::PsdGeometry("non-finite KKT diagonal"))
+        );
     }
 
     #[test]
