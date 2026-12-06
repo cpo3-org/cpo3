@@ -1,9 +1,8 @@
-//! A sparse interior-point solver for convex linear, quadratic and
-//! second-order cone programs.
+//! A sparse interior-point solver for convex conic quadratic programs.
 //!
 //! Solve `min ½ xᵀPx + cᵀx` subject to `Ax + s = b`, with positive
-//! semidefinite `P` and slack `s` in a product of zero, nonnegative and
-//! second-order cones. Positive-semidefinite cones are not yet supported.
+//! semidefinite `P` and slack `s` in a product of zero, nonnegative,
+//! second-order and positive-semidefinite cones.
 //! The API is experimental.
 //!
 //! # Example
@@ -35,7 +34,7 @@
 //! # Features
 //!
 //! The default build uses Faer and needs no external numerical libraries.
-//! - `io` enables MPS, QPS and continuous LP/SOCP CBF input, including gzip files.
+//! - `io` enables MPS, QPS, CBF and sparse SDPA input for continuous LPs, SOCPs and SDPs, including gzip files.
 //! - `accelerate`: Apple Accelerate on macOS 13 or later; requires `threads = 0`.
 //! - `cholmod`: CHOLMOD 5.2.x or 5.3.x headers at build time and a compatible
 //!   shared library at runtime.
@@ -66,7 +65,7 @@ mod python;
 pub use crate::central_path::init::WarmStart;
 pub use cone::Cone;
 #[cfg(feature = "io")]
-pub use io::{cbf, mps};
+pub use io::{cbf, mps, sdpa};
 pub use linear_algebra::{CscMatrix, MatrixError};
 pub use linear_solvers::{LinearAlgebraStats, LinearSolver};
 pub use problem::{Problem, ProblemError};

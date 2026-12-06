@@ -74,7 +74,7 @@ impl State {
         geometry: &CompositeCone,
     ) -> Result<Self, StateError> {
         let mut state = Self::from_parts(embedding, s)?;
-        geometry.floor_interior(&mut state.s, state.embedding.y_mut());
+        geometry.floor_interior(&mut state.s, state.embedding.y_mut())?;
         Ok(state)
     }
 
@@ -162,7 +162,7 @@ impl State {
         }
         crate::linear_algebra::scale(&mut embedding.xy, scale);
         crate::linear_algebra::scale(&mut self.s, scale);
-        cg.floor_interior(&mut self.s, embedding.y_mut());
+        cg.floor_interior(&mut self.s, embedding.y_mut())?;
         embedding.tau = (embedding.tau * scale).max(INTERIOR_FLOOR);
         Ok(())
     }
@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn sphere_projection_preserves_the_projective_solution_and_cone_geometry() {
         let problem = test_problem();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem);
         let original = State::new(vec![3.0, -4.0], vec![0.0, 7.0], vec![-2.0, 5.0], 0.5).unwrap();
         let mut state = original.clone();
         state.normalize_sphere(&geometry).unwrap();

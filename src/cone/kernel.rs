@@ -4,6 +4,12 @@
 
 use super::CompositeConeError;
 
+/// A common positive multiplier preserves every cone block under Ruiz row scaling.
+pub(super) fn uniform_row_scaling(scales: &mut [f64]) {
+    let mean = scales.iter().sum::<f64>() / scales.len() as f64;
+    scales.fill(mean);
+}
+
 /// Fractions of the step to each block's boundary that an iteration takes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct StepFractions {
@@ -13,6 +19,7 @@ pub(crate) struct StepFractions {
     pub(crate) second_order: f64,
 }
 
+#[cfg(test)]
 impl StepFractions {
     pub(crate) const UNIT: Self = Self {
         default: 1.0,
@@ -113,20 +120,30 @@ pub(super) trait ConeKernel: std::fmt::Debug {
 
     /// The largest `t` with `v - t e` in the closed cone, or `+∞` when the
     /// cone imposes no margin.
-    fn margin(&self, v: &[f64]) -> f64;
+    fn margin(&self, v: &[f64]) -> Result<f64, CompositeConeError>;
 
     /// Shift `v` by `alpha e` towards the interior of the cone on `side`. A
     /// cone without an interior projects onto itself instead.
     fn unit_shift(&self, v: &mut [f64], alpha: f64, side: ConeSide);
 
     /// Write the slack for a given `Ax`: `b - Ax` projected onto the primal cone.
-    fn reconstruct_slack(&self, b: &[f64], ax: &[f64], out: &mut [f64]);
+    fn reconstruct_slack(
+        &self,
+        b: &[f64],
+        ax: &[f64],
+        out: &mut [f64],
+    ) -> Result<(), CompositeConeError>;
 
     /// Project `y` onto the dual cone.
-    fn project_dual(&self, y: &mut [f64]);
+    fn project_dual(&self, y: &mut [f64]) -> Result<(), CompositeConeError>;
 
     /// Move `s` and `y` at least `floor` inside the primal and dual cones.
-    fn floor_interior(&self, s: &mut [f64], y: &mut [f64], floor: f64);
+    fn floor_interior(
+        &self,
+        s: &mut [f64],
+        y: &mut [f64],
+        floor: f64,
+    ) -> Result<(), CompositeConeError>;
 
     /// Length of this block's scaling data beyond the diagonal of `H`.
     fn scaling_len(&self) -> usize {
@@ -137,12 +154,34 @@ pub(super) trait ConeKernel: std::fmt::Debug {
     /// interior pair: write the diagonal `D` that the KKT matrix stores for
     /// `H` (see [`ScalingShape`]) and the block's further data. Blocks without
     /// a barrier have `H = 0`.
-    fn update_scaling(&self, s: &[f64], y: &[f64], diagonal: &mut [f64], data: &mut [f64]);
+    fn update_scaling(
+        &self,
+        s: &[f64],
+        y: &[f64],
+        diagonal: &mut [f64],
+        data: &mut [f64],
+    ) -> Result<(), CompositeConeError>;
 
     /// Write `H v`. The default applies a diagonal `H`.
     fn mul_scaling(&self, scaling: BlockScaling<'_>, v: &[f64], out: &mut [f64]) {
         for ((out, h), v) in out.iter_mut().zip(scaling.diagonal).zip(v) {
             *out = h * v;
+        }
+    }
+
+    /// Add this coupled block's vᵀ(H + shift I)v to the running sum.
+    fn accumulate_shifted_quadratic_form(
+        &self,
+        scaling: BlockScaling<'_>,
+        shift: f64,
+        v: &[f64],
+        sum: &mut f64,
+        product: &mut Vec<f64>,
+    ) {
+        product.resize(v.len(), 0.0);
+        self.mul_scaling(scaling, v, product);
+        for (&value, &hv) in v.iter().zip(product.iter()) {
+            *sum += shift.mul_add(value, hv) * value;
         }
     }
 
@@ -168,7 +207,7 @@ pub(super) trait ConeKernel: std::fmt::Debug {
     }
 
     /// Write the centering target `mu y^{-1}` of linearized complementarity.
-    fn centering_target(&self, y: &[f64], mu: f64, out: &mut [f64]);
+    fn centering_target(&self, scaling: BlockScaling<'_>, y: &[f64], mu: f64, out: &mut [f64]);
 
     /// Write the Mehrotra second-order correction, in slack coordinates, for
     /// the affine displacements `ds` and `dy`. `out` starts at `-0.0`, the
@@ -191,6 +230,18 @@ pub(super) trait ConeKernel: std::fmt::Debug {
     /// The largest step in `[0, 1]` from the interior point `v` along `dv`
     /// that stays in the cone. Non-finite displacements are an error.
     fn step_length(&self, v: &[f64], dv: &[f64]) -> Result<f64, CompositeConeError>;
+
+    /// Common boundary step for the affine predictor, where ds = −s − H dy.
+    fn affine_step_length(
+        &self,
+        _scaling: BlockScaling<'_>,
+        s: &[f64],
+        y: &[f64],
+        ds: &[f64],
+        dy: &[f64],
+    ) -> Result<f64, CompositeConeError> {
+        Ok(self.step_length(s, ds)?.min(self.step_length(y, dy)?))
+    }
 
     /// Complete the warm-start dual residual `r <- r + mu ∇F*(y)` and add
     /// `r' (mu (I + ∇²F*(y)))^{-1} r` to `sum`.

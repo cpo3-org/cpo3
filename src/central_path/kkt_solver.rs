@@ -799,7 +799,7 @@ mod cache_tests {
             vec![Cone::Zero(1), Cone::Nonnegative(2)],
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem);
         let scaling = geometry.identity_scaling();
         for solver in [
             LinearSolver::Faer,
@@ -879,7 +879,7 @@ mod cache_tests {
             vec![Cone::Zero(1)],
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem);
         let scaling = geometry.identity_scaling();
         // Faer rejects zero pivots here; PARDISO may perturb them and succeed.
         let settings = KktSettings {
@@ -917,7 +917,7 @@ mod cache_tests {
             vec![Cone::Zero(1)],
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem);
         let scaling = geometry.identity_scaling();
         let settings = KktSettings::new(LinearSolver::Faer);
         let mut cache = KktCache::new();
@@ -952,7 +952,7 @@ mod cache_tests {
             vec![Cone::Zero(1), Cone::Nonnegative(2)],
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem);
         let scaling = geometry.identity_scaling();
         let rhs = [1.0, -2.0, 3.0, -4.0, 5.0];
         for solver in [
@@ -1027,7 +1027,7 @@ mod cache_tests {
             vec![Cone::Nonnegative(1)],
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem);
         let scaling = geometry.identity_scaling();
         let settings = KktSettings::from(&crate::Settings {
             eliminate_bounds: false,
@@ -1064,7 +1064,7 @@ mod cache_tests {
             vec![Cone::Nonnegative(1)],
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem);
         let scaling = geometry.identity_scaling();
         let shift = 0.1;
         let target = [0.15_f64];

@@ -9,6 +9,7 @@
 mod composite;
 mod kernel;
 mod nonnegative;
+mod positive_semidefinite;
 mod scaling;
 mod second_order;
 mod zero;
@@ -19,6 +20,7 @@ pub(crate) use composite::{CompositeCone, CompositeConeError};
 use kernel::{BlockScaling, ConeKernel};
 pub(crate) use kernel::{ConeSide, ScalingShape, StepFractions};
 use nonnegative::NonnegativeCone;
+use positive_semidefinite::PositiveSemidefiniteCone;
 pub(crate) use scaling::ConeScaling;
 use second_order::SecondOrderCone;
 use zero::ZeroCone;
@@ -35,7 +37,8 @@ pub enum Cone {
     Nonnegative(usize),
     /// A second-order cone of the given vector dimension.
     SecondOrder(usize),
-    /// A positive-semidefinite cone with matrices of the given order.
+    /// A positive-semidefinite cone of the given matrix order. Pack the upper
+    /// triangle by columns, multiplying off-diagonal entries by `sqrt(2)`.
     PositiveSemidefinite(usize),
 }
 
@@ -122,16 +125,19 @@ enum SupportedCone {
     Zero(ZeroCone),
     Nonnegative(NonnegativeCone),
     SecondOrder(SecondOrderCone),
+    PositiveSemidefinite(PositiveSemidefiniteCone),
 }
 
 impl SupportedCone {
-    /// The implementation for a public cone descriptor, if one exists.
-    fn new(cone: &Cone) -> Option<Self> {
+    /// The implementation for a public cone descriptor.
+    fn new(cone: &Cone) -> Self {
         match *cone {
-            Cone::Zero(_) => Some(Self::Zero(ZeroCone)),
-            Cone::Nonnegative(dim) => Some(Self::Nonnegative(NonnegativeCone::new(dim))),
-            Cone::SecondOrder(dim) => Some(Self::SecondOrder(SecondOrderCone::new(dim))),
-            Cone::PositiveSemidefinite(_) => None,
+            Cone::Zero(_) => Self::Zero(ZeroCone),
+            Cone::Nonnegative(dim) => Self::Nonnegative(NonnegativeCone::new(dim)),
+            Cone::SecondOrder(dim) => Self::SecondOrder(SecondOrderCone::new(dim)),
+            Cone::PositiveSemidefinite(n) => {
+                Self::PositiveSemidefinite(PositiveSemidefiniteCone::new(n))
+            }
         }
     }
 
@@ -140,6 +146,7 @@ impl SupportedCone {
             Self::Zero(cone) => cone,
             Self::Nonnegative(cone) => cone,
             Self::SecondOrder(cone) => cone,
+            Self::PositiveSemidefinite(cone) => cone,
         }
     }
 }
@@ -155,5 +162,5 @@ pub(crate) fn test_geometry(cones: Vec<Cone>) -> CompositeCone {
         cones,
     )
     .unwrap();
-    CompositeCone::new(&problem).unwrap()
+    CompositeCone::new(&problem)
 }

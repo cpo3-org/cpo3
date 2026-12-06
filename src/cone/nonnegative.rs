@@ -44,8 +44,8 @@ impl ConeKernel for NonnegativeCone {
         diagonal.fill(1.0);
     }
 
-    fn margin(&self, v: &[f64]) -> f64 {
-        v.iter().copied().fold(f64::INFINITY, f64::min)
+    fn margin(&self, v: &[f64]) -> Result<f64, CompositeConeError> {
+        Ok(v.iter().copied().fold(f64::INFINITY, f64::min))
     }
 
     fn unit_shift(&self, v: &mut [f64], alpha: f64, _side: ConeSide) {
@@ -54,31 +54,51 @@ impl ConeKernel for NonnegativeCone {
         }
     }
 
-    fn reconstruct_slack(&self, b: &[f64], ax: &[f64], out: &mut [f64]) {
+    fn reconstruct_slack(
+        &self,
+        b: &[f64],
+        ax: &[f64],
+        out: &mut [f64],
+    ) -> Result<(), CompositeConeError> {
         for ((out, b), ax) in out.iter_mut().zip(b).zip(ax) {
             *out = (b - ax).max(0.0);
         }
+        Ok(())
     }
 
-    fn project_dual(&self, y: &mut [f64]) {
+    fn project_dual(&self, y: &mut [f64]) -> Result<(), CompositeConeError> {
         for value in y {
             *value = value.max(0.0);
         }
+        Ok(())
     }
 
-    fn floor_interior(&self, s: &mut [f64], y: &mut [f64], floor: f64) {
+    fn floor_interior(
+        &self,
+        s: &mut [f64],
+        y: &mut [f64],
+        floor: f64,
+    ) -> Result<(), CompositeConeError> {
         s.iter_mut()
             .chain(y)
             .for_each(|value| *value = value.max(floor));
+        Ok(())
     }
 
-    fn update_scaling(&self, s: &[f64], y: &[f64], diagonal: &mut [f64], _data: &mut [f64]) {
+    fn update_scaling(
+        &self,
+        s: &[f64],
+        y: &[f64],
+        diagonal: &mut [f64],
+        _data: &mut [f64],
+    ) -> Result<(), CompositeConeError> {
         for ((h, s), y) in diagonal.iter_mut().zip(s).zip(y) {
             *h = s / y;
         }
+        Ok(())
     }
 
-    fn centering_target(&self, y: &[f64], mu: f64, out: &mut [f64]) {
+    fn centering_target(&self, _scaling: BlockScaling<'_>, y: &[f64], mu: f64, out: &mut [f64]) {
         for (out, y) in out.iter_mut().zip(y) {
             *out = mu / y;
         }

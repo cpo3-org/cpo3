@@ -1,7 +1,7 @@
 //! cpo3's Ax+s=b convention at the standalone presolve boundary.
 use crate::{
     Cone, Problem, WarmStart,
-    cone::{CompositeCone, PresolveForm},
+    cone::{CompositeCone, CompositeConeError, PresolveForm},
 };
 use ::presolve as native;
 use std::time::Duration;
@@ -281,10 +281,10 @@ impl Presolved {
         geometry: &CompositeCone,
         s: &[f64],
         ax: &[f64],
-    ) -> Vec<f64> {
+    ) -> Result<Vec<f64>, CompositeConeError> {
         let mut full = Vec::new();
-        self.expand_s_into(original, geometry, s, ax, &mut full);
-        full
+        self.expand_s_into(original, geometry, s, ax, &mut full)?;
+        Ok(full)
     }
 
     pub(crate) fn expand_s_into(
@@ -294,27 +294,27 @@ impl Presolved {
         s: &[f64],
         ax: &[f64],
         full: &mut Vec<f64>,
-    ) {
-        geometry.reconstruct_slack(original.b(), ax, full);
-        for &row in self.postsolve.original_conic_rows() {
-            full[row] = original.b()[row] - ax[row];
+    ) -> Result<(), CompositeConeError> {
+        let surviving = self.postsolve.surviving_conic_coordinates();
+        if surviving.is_empty() {
+            return geometry.reconstruct_slack(original.b(), ax, full);
         }
+
+        // Restore surviving coordinates before projecting. Together with b - Ax
+        // on removed rows, they can lie outside the cone by the primal residual.
+        full.clear();
+        full.extend(original.b().iter().zip(ax).map(|(b, ax)| b - ax));
         let conic_start = self.map.conic_offset();
-        for &(original, reduced) in self.postsolve.surviving_conic_coordinates() {
+        for &(original, reduced) in surviving {
             full[self.postsolve.original_conic_rows()[original]] = s[conic_start + reduced];
         }
-        // Removed coordinates take b - Ax, which together with the surviving
-        // interior coordinates can leave a cone block outside its cone by the
-        // primal residual; project the assembled blocks back.
-        if !self.postsolve.original_conic_rows().is_empty() {
-            geometry.project_primal(full);
-        }
+        geometry.project_primal(full)
     }
     pub(crate) fn reduce_warm_start(
         &self,
         geometry: &CompositeCone,
         warm: &WarmStart,
-    ) -> WarmStart {
+    ) -> Result<WarmStart, CompositeConeError> {
         let y: Vec<_> = self
             .postsolve
             .original_linear_rows()
@@ -346,15 +346,48 @@ impl Presolved {
         let mut y = self.map.warm_dual(&p);
         let ax = crate::linear_algebra::matrix_mul(self.problem.a(), &p.x);
         let mut s = Vec::new();
-        geometry.reconstruct_slack(self.problem.b(), &ax, &mut s);
-        geometry.project_dual(&mut y);
-        WarmStart { x: p.x, y, s }
+        geometry.reconstruct_slack(self.problem.b(), &ax, &mut s)?;
+        geometry.project_dual(&mut y)?;
+        Ok(WarmStart { x: p.x, y, s })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{Cone, CscMatrix, Problem};
+
+    #[test]
+    fn recovery_restores_surviving_psd_slack_before_projection() {
+        // Presolve removes the singleton equality and keeps the 3x3 PSD block.
+        let a = CscMatrix::new(
+            7,
+            2,
+            vec![0, 1, 4],
+            vec![0, 1, 3, 6],
+            vec![1., -1., -1., -1.],
+        )
+        .unwrap();
+        let problem = Problem::new(
+            None,
+            vec![0., 1.],
+            a,
+            vec![1., 0., 1., 0., 2., 3., 0.],
+            vec![Cone::Zero(1), Cone::PositiveSemidefinite(3)],
+        )
+        .unwrap();
+        let super::PresolveOutcome::Reduced(reduced) = super::presolve(&problem, None).unwrap()
+        else {
+            panic!("expected a reduced SDP");
+        };
+        // Any premature projection of the discarded b - Ax entries would fail.
+        let mut ax = [f64::NAN; 7];
+        ax[0] = 0.;
+        let geometry = super::CompositeCone::new(&problem);
+        let slack = reduced
+            .expand_s_from_ax(&problem, &geometry, &[-1., 0., 2., 0., 0., 3.], &ax)
+            .unwrap();
+        assert_eq!(slack, [0., 0., 0., 2., 0., 0., 3.]);
+    }
 
     #[test]
     fn native_presolve_converts_cpo3_cones_and_recovers_original_coordinates() {
