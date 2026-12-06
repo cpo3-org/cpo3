@@ -525,7 +525,7 @@ mod tests {
             vec![Cone::Nonnegative(1)],
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem);
         let state = State::new(vec![1.0], vec![rho], vec![1.0], 1.0).unwrap();
         let scaling = geometry.scaling(state.s(), state.y()).unwrap();
         let kkt = KktSettings {

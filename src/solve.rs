@@ -27,8 +27,6 @@ use crate::{
 pub enum SolveError {
     #[error("invalid solver setting: {0}")]
     InvalidSetting(&'static str),
-    #[error("not implemented: {0}")]
-    Unimplemented(String),
     #[error("numerical solver failure: {0}")]
     Numerical(String),
 }
@@ -41,12 +39,7 @@ impl From<StateError> for SolveError {
 
 impl From<CompositeConeError> for SolveError {
     fn from(error: CompositeConeError) -> Self {
-        match error {
-            CompositeConeError::UnsupportedCone { block, name } => {
-                Self::Unimplemented(format!("{name} cone in block {block}"))
-            }
-            error => Self::Numerical(error.to_string()),
-        }
+        Self::Numerical(error.to_string())
     }
 }
 
@@ -111,7 +104,7 @@ impl Context<'_> {
     ) -> Result<Solution, SolveError> {
         let ax = matrix_mul(self.problem.a(), &x);
         let mut s = Vec::new();
-        let cone_layout = CompositeCone::new(self.problem)?;
+        let cone_layout = CompositeCone::new(self.problem);
         cone_layout.reconstruct_slack(self.problem.b(), &ax, &mut s)?;
         Ok(self.solution_from_presolve(SolverStatus::Solved, Point { x, y, s }, log))
     }
@@ -140,7 +133,7 @@ impl Context<'_> {
         warm_start: Option<&WarmStart>,
         log: ProgressReporter,
     ) -> Result<Solution, SolveError> {
-        let cone_layout = CompositeCone::new(self.problem)?;
+        let cone_layout = CompositeCone::new(self.problem);
         if presolved.problem().variable_count() == 0 {
             let (x, y) = presolved.expand_point(&[], &[]);
             let ax = matrix_mul(self.problem.a(), &x);
@@ -224,7 +217,7 @@ impl Context<'_> {
         let settings = self.settings;
         let started = self.started;
 
-        let cone_layout = &CompositeCone::new(problem)?;
+        let cone_layout = &CompositeCone::new(problem);
         let equilibrated = EquilibratedProblem::new(problem, cone_layout, settings)?;
         let mut recovery = Recovery::new(problem, &equilibrated, cone_layout, original);
 

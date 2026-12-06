@@ -189,7 +189,7 @@ mod tests {
             vec![Cone::Nonnegative(1)],
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem);
         let state = State::new(vec![6.0], vec![1.0], vec![1.0], 3.0).unwrap();
         let settings = Settings {
             step_fraction: 0.5,

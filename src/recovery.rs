@@ -559,7 +559,7 @@ mod tests {
             panic!("expected singleton substitution");
         };
         assert_eq!(presolved.problem().variable_count(), 2);
-        let geometry = CompositeCone::new(presolved.problem()).unwrap();
+        let geometry = CompositeCone::new(presolved.problem());
         let WarmStart { x, y, s } = presolved
             .reduce_warm_start(
                 &geometry,
@@ -576,7 +576,7 @@ mod tests {
         };
         let equilibrated = EquilibratedProblem::new(
             presolved.problem(),
-            &crate::cone::CompositeCone::new(presolved.problem()).unwrap(),
+            &crate::cone::CompositeCone::new(presolved.problem()),
             &settings,
         )
         .unwrap();
@@ -585,7 +585,7 @@ mod tests {
         let mut reduced = Recovery::new(presolved.problem(), &equilibrated, &geometry, None);
         assert!(reduced.update(&state, sy).unwrap().is_solved(&settings));
 
-        let original_geometry = CompositeCone::new(&problem).unwrap();
+        let original_geometry = CompositeCone::new(&problem);
         let mut recovery = Recovery::new(
             presolved.problem(),
             &equilibrated,
@@ -672,7 +672,7 @@ mod tests {
             };
             let equilibrated = EquilibratedProblem::new(
                 &problem,
-                &crate::cone::CompositeCone::new(&problem).unwrap(),
+                &crate::cone::CompositeCone::new(&problem),
                 &settings,
             )
             .unwrap();
@@ -719,7 +719,7 @@ mod tests {
         let problem = lp(vec![-1.0], 1, vec![0.0], vec![-1.0]);
         let equilibrated = EquilibratedProblem::new(
             &problem,
-            &crate::cone::CompositeCone::new(&problem).unwrap(),
+            &crate::cone::CompositeCone::new(&problem),
             &crate::Settings {
                 ruiz_iters: 0,
                 ..crate::Settings::default()
@@ -769,7 +769,7 @@ mod tests {
         .unwrap();
         let equilibrated = EquilibratedProblem::new(
             &problem,
-            &crate::cone::CompositeCone::new(&problem).unwrap(),
+            &crate::cone::CompositeCone::new(&problem),
             &crate::Settings {
                 ruiz_iters: 0,
                 ..crate::Settings::default()
@@ -778,7 +778,7 @@ mod tests {
         .unwrap();
         let state = State::new(vec![0.25], vec![0.5], vec![1.0], 1.0).unwrap();
 
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem);
         let mut recovery = Recovery::new(&problem, &equilibrated, &geometry, None);
         let metrics = recovery.update(&state, dot(state.s(), state.y())).unwrap();
         // The equality-derived slack would be b - A x = 0.75.

@@ -129,14 +129,14 @@ enum SupportedCone {
 }
 
 impl SupportedCone {
-    /// The implementation for a public cone descriptor, if one exists.
-    fn new(cone: &Cone) -> Option<Self> {
+    /// The implementation for a public cone descriptor.
+    fn new(cone: &Cone) -> Self {
         match *cone {
-            Cone::Zero(_) => Some(Self::Zero(ZeroCone)),
-            Cone::Nonnegative(dim) => Some(Self::Nonnegative(NonnegativeCone::new(dim))),
-            Cone::SecondOrder(dim) => Some(Self::SecondOrder(SecondOrderCone::new(dim))),
+            Cone::Zero(_) => Self::Zero(ZeroCone),
+            Cone::Nonnegative(dim) => Self::Nonnegative(NonnegativeCone::new(dim)),
+            Cone::SecondOrder(dim) => Self::SecondOrder(SecondOrderCone::new(dim)),
             Cone::PositiveSemidefinite(n) => {
-                Some(Self::PositiveSemidefinite(PositiveSemidefiniteCone::new(n)))
+                Self::PositiveSemidefinite(PositiveSemidefiniteCone::new(n))
             }
         }
     }
@@ -162,5 +162,5 @@ pub(crate) fn test_geometry(cones: Vec<Cone>) -> CompositeCone {
         cones,
     )
     .unwrap();
-    CompositeCone::new(&problem).unwrap()
+    CompositeCone::new(&problem)
 }

@@ -7,11 +7,9 @@ use super::{
 };
 use crate::{Problem, linear_algebra::DualCoupling};
 
-/// Failures while laying out or evaluating product-cone geometry.
+/// Failures while evaluating product-cone geometry.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub(crate) enum CompositeConeError {
-    #[error("cone block {block} of type {name} is not implemented by the barrier geometry")]
-    UnsupportedCone { block: usize, name: &'static str },
     #[error("{argument} has length {actual}, but cone geometry requires {expected}")]
     LengthMismatch {
         argument: &'static str,
@@ -45,20 +43,15 @@ pub(crate) struct CompositeCone {
 
 impl CompositeCone {
     /// Build the supported cone layout from an already validated problem.
-    pub(crate) fn new(problem: &Problem) -> Result<Self, CompositeConeError> {
+    pub(crate) fn new(problem: &Problem) -> Self {
         let cones = problem.cones();
         let mut blocks = Vec::with_capacity(cones.len());
         let mut offset = 0usize;
         let mut barrier_parameter = 0usize;
 
-        for (block, cone) in cones.iter().enumerate() {
+        for cone in cones {
             let end = offset.strict_add(cone.vector_dim());
-            let Some(implementation) = SupportedCone::new(cone) else {
-                return Err(CompositeConeError::UnsupportedCone {
-                    block,
-                    name: cone.name(),
-                });
-            };
+            let implementation = SupportedCone::new(cone);
             barrier_parameter =
                 barrier_parameter.strict_add(implementation.kernel().barrier_parameter());
             blocks.push(Block {
@@ -68,11 +61,11 @@ impl CompositeCone {
             offset = end;
         }
 
-        Ok(Self {
+        Self {
             blocks,
             dim: offset,
             barrier_parameter,
-        })
+        }
     }
 
     fn kernels(&self) -> impl Iterator<Item = (Range<usize>, &dyn ConeKernel)> {

@@ -372,11 +372,11 @@ mod tests {
         let settings = cvxopt_settings();
         let equilibrated = EquilibratedProblem::new(
             problem,
-            &crate::cone::CompositeCone::new(problem).unwrap(),
+            &crate::cone::CompositeCone::new(problem),
             &settings,
         )
         .unwrap();
-        let geometry = CompositeCone::new(problem).unwrap();
+        let geometry = CompositeCone::new(problem);
         initial_state(
             &geometry,
             &equilibrated,
@@ -400,11 +400,11 @@ mod tests {
         .unwrap();
         let scaled = EquilibratedProblem::new(
             &problem,
-            &crate::cone::CompositeCone::new(&problem).unwrap(),
+            &crate::cone::CompositeCone::new(&problem),
             &crate::Settings::default(),
         )
         .unwrap();
-        let geometry = CompositeCone::new(scaled.problem()).unwrap();
+        let geometry = CompositeCone::new(scaled.problem());
         for beta in [0.25, 1.0] {
             let settings = Settings {
                 initial_mu: beta,
@@ -546,7 +546,7 @@ mod tests {
             vec![Cone::Zero(1), Cone::Nonnegative(1)],
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem);
         let state = State::new(vec![1.0], vec![0.0, 3.0], vec![-1.0, 2.0], 2.0).unwrap();
         // Here mu=6, residuals are (17, [1,17], -1), and the metric
         // weights are (6, [6,7.5], 7.5). The squared local norm is 87,
@@ -568,14 +568,14 @@ mod tests {
             .unwrap();
             let equilibrated = EquilibratedProblem::new(
                 &problem,
-                &crate::cone::CompositeCone::new(&problem).unwrap(),
+                &crate::cone::CompositeCone::new(&problem),
                 &crate::Settings {
                     ruiz_iters: 0,
                     ..crate::Settings::default()
                 },
             )
             .unwrap();
-            let geometry = CompositeCone::new(&problem).unwrap();
+            let geometry = CompositeCone::new(&problem);
             let warm = WarmStart {
                 x: vec![0.0],
                 y: vec![0.0],
@@ -626,11 +626,11 @@ mod tests {
         };
         let equilibrated = EquilibratedProblem::new(
             &problem,
-            &crate::cone::CompositeCone::new(&problem).unwrap(),
+            &crate::cone::CompositeCone::new(&problem),
             &settings,
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem);
         let warm = WarmStart {
             x: vec![0.0],
             y: vec![-3.0, -2.0, 0.0, 4.0, 7.0],
