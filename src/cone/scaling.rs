@@ -20,6 +20,16 @@ pub(crate) struct ConeScaling<'a> {
 }
 
 impl<'a> ConeScaling<'a> {
+    fn allocate(geometry: &'a CompositeCone) -> Self {
+        let (data_len, coupled) = geometry.scaling_storage();
+        Self {
+            geometry,
+            diagonal: vec![0.0; geometry.dim()],
+            data: vec![0.0; data_len],
+            coupled,
+        }
+    }
+
     /// Compute the scaling at an interior pair `(s, y)`.
     pub(super) fn new(
         geometry: &'a CompositeCone,
@@ -30,47 +40,25 @@ impl<'a> ConeScaling<'a> {
         geometry.ensure_length("y", y)?;
         debug_assert!(geometry.is_primal_interior(s).unwrap_or(false));
         debug_assert!(geometry.is_dual_interior(y).unwrap_or(false));
-        Self::build(geometry, |kernel, rows, diagonal, data| {
-            kernel.update_scaling(&s[rows.clone()], &y[rows], diagonal, data)
-        })
-    }
-
-    /// Computes H for H e = e, where e is the jordan identity of the composite cone.
-    pub(super) fn identity(geometry: &'a CompositeCone) -> Self {
-        Self::build(geometry, |kernel, _, diagonal, data| {
-            kernel.identity_scaling(diagonal, data);
-            Ok::<_, std::convert::Infallible>(())
-        })
-        .unwrap()
-    }
-
-    fn build<E>(
-        geometry: &'a CompositeCone,
-        mut write: impl FnMut(
-            &dyn super::ConeKernel,
-            Range<usize>,
-            &mut [f64],
-            &mut [f64],
-        ) -> Result<(), E>,
-    ) -> Result<Self, E> {
-        let mut diagonal = vec![0.0; geometry.dim()];
-        let mut data = vec![0.0; geometry.scaling_len()];
-        let mut coupled = false;
-        for (rows, block_data, kernel) in geometry.scaling_blocks() {
-            coupled |= kernel.scaling_shape().is_coupled();
-            write(
-                kernel,
-                rows.clone(),
-                &mut diagonal[rows],
-                &mut data[block_data],
+        let mut scaling = Self::allocate(geometry);
+        for (rows, data, kernel) in geometry.scaling_blocks() {
+            kernel.update_scaling(
+                &s[rows.clone()],
+                &y[rows.clone()],
+                &mut scaling.diagonal[rows],
+                &mut scaling.data[data],
             )?;
         }
-        Ok(Self {
-            geometry,
-            diagonal,
-            data,
-            coupled,
-        })
+        Ok(scaling)
+    }
+
+    /// Compute the scaling at the Jordan identity of the product cone.
+    pub(super) fn identity(geometry: &'a CompositeCone) -> Self {
+        let mut scaling = Self::allocate(geometry);
+        for (rows, data, kernel) in geometry.scaling_blocks() {
+            kernel.identity_scaling(&mut scaling.diagonal[rows], &mut scaling.data[data]);
+        }
+        scaling
     }
 
     pub(crate) fn geometry(&self) -> &'a CompositeCone {
