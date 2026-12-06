@@ -7,7 +7,7 @@ use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 #[cfg(feature = "io")]
 use pyo3::exceptions::PyOSError;
 use pyo3::{
-    exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError},
+    exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
     types::PyAny,
 };
@@ -330,7 +330,6 @@ fn solve_py(
     match py.detach(move || solve_from(problem, &settings, warm.as_ref())) {
         Ok(solution) => Ok(PySolution { inner: solution }),
         Err(SolveError::InvalidSetting(error)) => Err(PyValueError::new_err(error)),
-        Err(SolveError::Unimplemented(error)) => Err(PyNotImplementedError::new_err(error)),
         Err(error) => Err(PyRuntimeError::new_err(error.to_string())),
     }
 }
@@ -338,7 +337,18 @@ fn solve_py(
 #[cfg(feature = "io")]
 #[pyfunction(name = "_read_cbf")]
 fn read_cbf_py(py: Python<'_>, path: PathBuf) -> PyResult<PyProblem> {
-    match py.detach(move || crate::cbf::read(path)) {
+    wrap_read(py.detach(move || crate::cbf::read(path)))
+}
+
+#[cfg(feature = "io")]
+#[pyfunction(name = "_read_sdpa")]
+fn read_sdpa_py(py: Python<'_>, path: PathBuf) -> PyResult<PyProblem> {
+    wrap_read(py.detach(move || crate::sdpa::read(path)))
+}
+
+#[cfg(feature = "io")]
+fn wrap_read(result: std::io::Result<Problem>) -> PyResult<PyProblem> {
+    match result {
         Ok(inner) => Ok(PyProblem { inner }),
         Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
             Err(PyValueError::new_err(err.to_string()))
@@ -372,6 +382,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     {
         module.add_function(wrap_pyfunction!(read_cbf_py, module)?)?;
         module.add_function(wrap_pyfunction!(read_mps_py, module)?)?;
+        module.add_function(wrap_pyfunction!(read_sdpa_py, module)?)?;
     }
     Ok(())
 }

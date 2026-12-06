@@ -68,7 +68,12 @@ fn warm_state(
     for floor in WARM_FLOORS {
         let mut cy = y.clone();
         let mut cs = s.clone();
-        geometry.floor_interior_with_margin(&mut cs, &mut cy, floor);
+        if geometry
+            .floor_interior_with_margin(&mut cs, &mut cy, floor)
+            .is_err()
+        {
+            continue;
+        }
         let Ok(mut candidate) = State::new(x.clone(), cs, cy, 1.0) else {
             continue;
         };
@@ -210,8 +215,12 @@ fn cvxopt_state(
         *s = b - *s;
     }
     // Shifting also zeros equality slacks, which the solve only makes small.
-    geometry.shift_into_interior(&mut s, ConeSide::Primal, INTERIOR_MARGIN);
-    geometry.shift_into_interior(&mut y, ConeSide::Dual, INTERIOR_MARGIN);
+    geometry
+        .shift_into_interior(&mut s, ConeSide::Primal, INTERIOR_MARGIN)
+        .map_err(|e| e.to_string())?;
+    geometry
+        .shift_into_interior(&mut y, ConeSide::Dual, INTERIOR_MARGIN)
+        .map_err(|e| e.to_string())?;
     let scale = sphere_factor(geometry, &x, &y);
     crate::linear_algebra::scale(&mut x, scale);
     crate::linear_algebra::scale(&mut s, scale);
@@ -363,11 +372,11 @@ mod tests {
         let settings = cvxopt_settings();
         let equilibrated = EquilibratedProblem::new(
             problem,
-            &crate::cone::CompositeCone::new(problem).unwrap(),
+            &crate::cone::CompositeCone::new(problem),
             &settings,
         )
         .unwrap();
-        let geometry = CompositeCone::new(problem).unwrap();
+        let geometry = CompositeCone::new(problem);
         initial_state(
             &geometry,
             &equilibrated,
@@ -391,11 +400,11 @@ mod tests {
         .unwrap();
         let scaled = EquilibratedProblem::new(
             &problem,
-            &crate::cone::CompositeCone::new(&problem).unwrap(),
+            &crate::cone::CompositeCone::new(&problem),
             &crate::Settings::default(),
         )
         .unwrap();
-        let geometry = CompositeCone::new(scaled.problem()).unwrap();
+        let geometry = CompositeCone::new(scaled.problem());
         for beta in [0.25, 1.0] {
             let settings = Settings {
                 initial_mu: beta,
@@ -503,19 +512,27 @@ mod tests {
             Cone::Nonnegative(2),
         ]);
         let mut values = vec![-3.0, 0.5, -7.0, 2.0, -1.0];
-        geometry.shift_into_interior(&mut values, ConeSide::Dual, INTERIOR_MARGIN);
+        geometry
+            .shift_into_interior(&mut values, ConeSide::Dual, INTERIOR_MARGIN)
+            .unwrap();
         assert_eq!(values, [-3.0, 2.5, -7.0, 4.0, 1.0]);
         // Primal equality slacks are projected onto zero instead.
         let mut values = vec![-3.0, 0.5, -7.0, 2.0, -1.0];
-        geometry.shift_into_interior(&mut values, ConeSide::Primal, INTERIOR_MARGIN);
+        geometry
+            .shift_into_interior(&mut values, ConeSide::Primal, INTERIOR_MARGIN)
+            .unwrap();
         assert_eq!(values, [0.0, 2.5, 0.0, 4.0, 1.0]);
         let geometry = crate::cone::test_geometry(vec![Cone::Nonnegative(2), Cone::Zero(1)]);
         let mut values = vec![7.0, 1.5, 4.0];
-        geometry.shift_into_interior(&mut values, ConeSide::Dual, INTERIOR_MARGIN);
+        geometry
+            .shift_into_interior(&mut values, ConeSide::Dual, INTERIOR_MARGIN)
+            .unwrap();
         assert_eq!(values, [7.0, 1.5, 4.0]);
         let geometry = crate::cone::test_geometry(vec![Cone::Zero(1)]);
         let mut values = vec![-2.0];
-        geometry.shift_into_interior(&mut values, ConeSide::Dual, INTERIOR_MARGIN);
+        geometry
+            .shift_into_interior(&mut values, ConeSide::Dual, INTERIOR_MARGIN)
+            .unwrap();
         assert_eq!(values, [-2.0]);
     }
 
@@ -529,7 +546,7 @@ mod tests {
             vec![Cone::Zero(1), Cone::Nonnegative(1)],
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem);
         let state = State::new(vec![1.0], vec![0.0, 3.0], vec![-1.0, 2.0], 2.0).unwrap();
         // Here mu=6, residuals are (17, [1,17], -1), and the metric
         // weights are (6, [6,7.5], 7.5). The squared local norm is 87,
@@ -551,14 +568,14 @@ mod tests {
             .unwrap();
             let equilibrated = EquilibratedProblem::new(
                 &problem,
-                &crate::cone::CompositeCone::new(&problem).unwrap(),
+                &crate::cone::CompositeCone::new(&problem),
                 &crate::Settings {
                     ruiz_iters: 0,
                     ..crate::Settings::default()
                 },
             )
             .unwrap();
-            let geometry = CompositeCone::new(&problem).unwrap();
+            let geometry = CompositeCone::new(&problem);
             let warm = WarmStart {
                 x: vec![0.0],
                 y: vec![0.0],
@@ -609,11 +626,11 @@ mod tests {
         };
         let equilibrated = EquilibratedProblem::new(
             &problem,
-            &crate::cone::CompositeCone::new(&problem).unwrap(),
+            &crate::cone::CompositeCone::new(&problem),
             &settings,
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let geometry = CompositeCone::new(&problem);
         let warm = WarmStart {
             x: vec![0.0],
             y: vec![-3.0, -2.0, 0.0, 4.0, 7.0],

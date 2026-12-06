@@ -7,11 +7,9 @@ use super::{
 };
 use crate::{Problem, linear_algebra::DualCoupling};
 
-/// Failures while laying out or evaluating product-cone geometry.
+/// Failures while evaluating product-cone geometry.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub(crate) enum CompositeConeError {
-    #[error("cone block {block} of type {name} is not implemented by the barrier geometry")]
-    UnsupportedCone { block: usize, name: &'static str },
     #[error("{argument} has length {actual}, but cone geometry requires {expected}")]
     LengthMismatch {
         argument: &'static str,
@@ -20,6 +18,8 @@ pub(crate) enum CompositeConeError {
     },
     #[error("{argument} contains a non-finite value")]
     NonFiniteInput { argument: &'static str },
+    #[error("PSD cone geometry failed: {0}")]
+    PsdGeometry(&'static str),
 }
 
 /// One cone block and the consecutive rows it occupies.
@@ -43,20 +43,15 @@ pub(crate) struct CompositeCone {
 
 impl CompositeCone {
     /// Build the supported cone layout from an already validated problem.
-    pub(crate) fn new(problem: &Problem) -> Result<Self, CompositeConeError> {
+    pub(crate) fn new(problem: &Problem) -> Self {
         let cones = problem.cones();
         let mut blocks = Vec::with_capacity(cones.len());
         let mut offset = 0usize;
         let mut barrier_parameter = 0usize;
 
-        for (block, cone) in cones.iter().enumerate() {
+        for cone in cones {
             let end = offset.strict_add(cone.vector_dim());
-            let Some(implementation) = SupportedCone::new(cone) else {
-                return Err(CompositeConeError::UnsupportedCone {
-                    block,
-                    name: cone.name(),
-                });
-            };
+            let implementation = SupportedCone::new(cone);
             barrier_parameter =
                 barrier_parameter.strict_add(implementation.kernel().barrier_parameter());
             blocks.push(Block {
@@ -66,11 +61,11 @@ impl CompositeCone {
             offset = end;
         }
 
-        Ok(Self {
+        Self {
             blocks,
             dim: offset,
             barrier_parameter,
-        })
+        }
     }
 
     fn kernels(&self) -> impl Iterator<Item = (Range<usize>, &dyn ConeKernel)> {
@@ -149,53 +144,77 @@ impl CompositeCone {
 
     /// Reconstruct slack from a precomputed `Ax`: project `b - Ax` onto the
     /// primal cone of each block, which zeros equality rows.
-    pub(crate) fn reconstruct_slack(&self, b: &[f64], ax: &[f64], out: &mut Vec<f64>) {
+    pub(crate) fn reconstruct_slack(
+        &self,
+        b: &[f64],
+        ax: &[f64],
+        out: &mut Vec<f64>,
+    ) -> Result<(), CompositeConeError> {
         out.resize(self.dim, 0.0);
         for (range, kernel) in self.kernels() {
-            kernel.reconstruct_slack(&b[range.clone()], &ax[range.clone()], &mut out[range]);
+            kernel.reconstruct_slack(&b[range.clone()], &ax[range.clone()], &mut out[range])?;
         }
+        Ok(())
     }
 
     /// Project `v` onto the primal product cone, which zeros equality rows.
-    pub(crate) fn project_primal(&self, v: &mut Vec<f64>) {
+    pub(crate) fn project_primal(&self, v: &mut Vec<f64>) -> Result<(), CompositeConeError> {
         let point = std::mem::take(v);
-        self.reconstruct_slack(&point, &vec![0.0; self.dim], v);
+        self.reconstruct_slack(&point, &vec![0.0; self.dim], v)
     }
 
     /// Project a dual estimate onto the dual product cone.
-    pub(crate) fn project_dual(&self, y: &mut [f64]) {
+    pub(crate) fn project_dual(&self, y: &mut [f64]) -> Result<(), CompositeConeError> {
         for (range, kernel) in self.kernels() {
-            kernel.project_dual(&mut y[range]);
+            kernel.project_dual(&mut y[range])?;
         }
+        Ok(())
     }
 
     /// Keep an accepted iterate strictly interior despite rounding: move cone
     /// components of `s` and `y` at least [`INTERIOR_FLOOR`] inside.
-    pub(crate) fn floor_interior(&self, s: &mut [f64], y: &mut [f64]) {
-        self.floor_interior_with_margin(s, y, INTERIOR_FLOOR);
+    pub(crate) fn floor_interior(
+        &self,
+        s: &mut [f64],
+        y: &mut [f64],
+    ) -> Result<(), CompositeConeError> {
+        self.floor_interior_with_margin(s, y, INTERIOR_FLOOR)
     }
 
     /// Move cone components of `s` and `y` at least `margin` into the interior;
     /// equality rows of `s` are zeroed and those of `y` left unchanged.
-    pub(crate) fn floor_interior_with_margin(&self, s: &mut [f64], y: &mut [f64], margin: f64) {
+    pub(crate) fn floor_interior_with_margin(
+        &self,
+        s: &mut [f64],
+        y: &mut [f64],
+        margin: f64,
+    ) -> Result<(), CompositeConeError> {
         for (range, kernel) in self.kernels() {
-            kernel.floor_interior(&mut s[range.clone()], &mut y[range], margin);
+            kernel.floor_interior(&mut s[range.clone()], &mut y[range], margin)?;
         }
+        Ok(())
     }
 
     /// Shift every block of `v` by one common multiple of its unit point so
     /// that the smallest margin reaches `margin`; primal equality rows are
     /// zeroed and dual equality rows left unchanged.
-    pub(crate) fn shift_into_interior(&self, v: &mut [f64], side: ConeSide, margin: f64) {
+    pub(crate) fn shift_into_interior(
+        &self,
+        v: &mut [f64],
+        side: ConeSide,
+        margin: f64,
+    ) -> Result<(), CompositeConeError> {
         let minimum = self
             .kernels()
-            .map(|(range, kernel)| kernel.margin(&v[range]))
-            .fold(f64::INFINITY, f64::min);
+            .try_fold(f64::INFINITY, |minimum, (range, kernel)| {
+                Ok::<_, CompositeConeError>(minimum.min(kernel.margin(&v[range])?))
+            })?;
         let shift = margin - minimum;
         let alpha = if shift > 0.0 { shift } else { 0.0 };
         for (range, kernel) in self.kernels() {
             kernel.unit_shift(&mut v[range], alpha, side);
         }
+        Ok(())
     }
 
     /// Compute the scaling for an already accepted interior state.
@@ -207,9 +226,15 @@ impl CompositeCone {
         ConeScaling::new(self, s, y)
     }
 
-    /// Total length of the blocks' scaling data beyond the diagonal.
-    pub(super) fn scaling_len(&self) -> usize {
-        self.kernels().map(|(_, kernel)| kernel.scaling_len()).sum()
+    /// Scaling data length beyond the diagonal and whether any block is coupled.
+    pub(super) fn scaling_storage(&self) -> (usize, bool) {
+        let mut data_len = 0;
+        let mut coupled = false;
+        for (_, kernel) in self.kernels() {
+            data_len += kernel.scaling_len();
+            coupled |= kernel.scaling_shape().is_coupled();
+        }
+        (data_len, coupled)
     }
 
     /// Each block's rows, the range of its scaling data, and its kernel.
@@ -310,12 +335,14 @@ mod tests {
         let geometry = crate::cone::test_geometry(vec![Cone::Zero(1), Cone::Nonnegative(2)]);
         let mut s = [3.0, -1.0, 5.0];
         let mut y = [-4.0, 0.0, 2.0];
-        geometry.floor_interior_with_margin(&mut s, &mut y, 0.5);
+        geometry
+            .floor_interior_with_margin(&mut s, &mut y, 0.5)
+            .unwrap();
         assert_eq!(s, [0.0, 0.5, 5.0]);
         assert_eq!(y, [-4.0, 0.5, 2.0]);
 
         let mut y = [-4.0, -1.0, 2.0];
-        geometry.project_dual(&mut y);
+        geometry.project_dual(&mut y).unwrap();
         assert_eq!(y, [-4.0, 0.0, 2.0]);
 
         let identity = geometry.identity_scaling();
@@ -340,9 +367,13 @@ mod tests {
         let geometry =
             crate::cone::test_geometry(vec![Cone::Zero(1), Cone::Nonnegative(2), Cone::Zero(1)]);
         let mut slack = vec![f64::NAN; 4];
-        geometry.reconstruct_slack(&[5.0, 3.0, 1.0, -2.0], &[0.0, 1.0, 4.0, 0.0], &mut slack);
+        geometry
+            .reconstruct_slack(&[5.0, 3.0, 1.0, -2.0], &[0.0, 1.0, 4.0, 0.0], &mut slack)
+            .unwrap();
         assert_eq!(slack, [0.0, 2.0, 0.0, 0.0]);
-        geometry.reconstruct_slack(&[0.0; 4], &[1.0, 2.0, -3.0, 4.0], &mut slack);
+        geometry
+            .reconstruct_slack(&[0.0; 4], &[1.0, 2.0, -3.0, 4.0], &mut slack)
+            .unwrap();
         assert_eq!(slack, [0.0, 0.0, 3.0, 0.0]);
     }
 
@@ -373,23 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_unsupported_cones_and_invalid_vectors() {
-        let problem = Problem::new(
-            None,
-            vec![],
-            crate::CscMatrix::zeros(3, 0).unwrap(),
-            vec![0.0; 3],
-            vec![Cone::PositiveSemidefinite(2)],
-        )
-        .unwrap();
-        assert_eq!(
-            CompositeCone::new(&problem),
-            Err(CompositeConeError::UnsupportedCone {
-                block: 0,
-                name: "positive_semidefinite"
-            })
-        );
-
+    fn reports_invalid_vectors() {
         let geometry = crate::cone::test_geometry(vec![Cone::Nonnegative(2)]);
         assert_eq!(
             geometry.is_primal_interior(&[1.0]),

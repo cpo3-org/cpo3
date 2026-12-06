@@ -61,7 +61,10 @@ class SecondOrderCone(Cone):
 
 @dataclass(frozen=True, slots=True)
 class PositiveSemidefiniteCone(Cone):
-    """A packed positive-semidefinite block of the given matrix order."""
+    """PSD block of the given matrix order, packed by upper-triangular columns.
+
+    Multiply off-diagonal entries by sqrt(2) when packing a symmetric matrix.
+    """
 
     order: int
 
