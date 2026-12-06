@@ -116,6 +116,7 @@ impl<'a> ConeScaling<'a> {
     /// block order, as laid out by [`CompositeCone::kkt_couplings`].
     pub(crate) fn write_kkt_coupling(
         &self,
+        shift: f64,
         off_diagonal: &mut Vec<f64>,
         expansion_diagonal: &mut Vec<f64>,
     ) {
@@ -134,6 +135,7 @@ impl<'a> ConeScaling<'a> {
             expansion_diagonal.resize(expansion_start + expansion, 0.0);
             kernel.write_kkt_coupling(
                 self.block(rows, block_data),
+                shift,
                 &mut off_diagonal[off_start..],
                 &mut expansion_diagonal[expansion_start..],
             );
@@ -216,13 +218,13 @@ impl<'a> ConeScaling<'a> {
         sum
     }
 
-    /// Recover Wᵀ(u_base + Δτ u_shared) before rounding the physical dual step.
+    /// Recover √ρ Wᵀ(u_base + Δτ u_shared) before rounding the physical dual step.
     pub(crate) fn mul_expanded_step(
         &self,
         problem: &crate::Problem,
         dy: &[f64],
-        mut base: &mut [f64],
-        mut shared: &[f64],
+        (mut base, mut shared): (&mut [f64], &[f64]),
+        shift: f64,
         delta_tau: f64,
         out: &mut [f64],
     ) {
@@ -234,8 +236,9 @@ impl<'a> ConeScaling<'a> {
                 let (direction, rest) = shared.split_at(rank);
                 shared = rest;
                 if let super::Cone::PositiveSemidefinite(n) = *cone {
+                    let sqrt_shift = shift.sqrt();
                     for (v, &d) in u.iter_mut().zip(direction) {
-                        *v = delta_tau.mul_add(d, *v);
+                        *v = sqrt_shift * delta_tau.mul_add(d, *v);
                     }
                     let r = super::PositiveSemidefiniteCone::scaling_factor(n, &self.data[data]);
                     work.resize(2 * n * n, 0.0);

@@ -148,12 +148,12 @@ struct KktPattern {
     layout: KktLayout,
     bound_rows: BoundRows,
     /// Keep the expanded matrix for warm starts and refinement, including
-    /// the auxiliary equations u − W y = 0 for PSD blocks.
+    /// the auxiliary equations √ρ u = W y for PSD blocks.
     ///
     /// ```text
-    ///     [ P + ρI   Aᵀ      0  ]
-    ///     [ A       -ρI    -Wᵀ  ]
-    ///     [ 0       -W      I   ]
+    ///     [ P + ρI   Aᵀ       0     ]
+    ///     [ A       -ρI      -√ρ Wᵀ ]
+    ///     [ 0       -√ρ W     ρI    ]
     /// ```
     expanded: Option<CscMatrix>,
 }
@@ -262,7 +262,11 @@ impl KktCache {
     ) -> Result<(), KktError> {
         self.workspace.perturbation_ready = false;
         let coupling = &mut self.workspace.coupling;
-        scaling.write_kkt_coupling(&mut coupling.off_diagonal, &mut coupling.expansion_diagonal);
+        scaling.write_kkt_coupling(
+            shift,
+            &mut coupling.off_diagonal,
+            &mut coupling.expansion_diagonal,
+        );
         if !coupling.is_finite() {
             return Err(KktError::InvalidCoupling);
         }
@@ -1001,8 +1005,8 @@ mod cache_tests {
             scaling.mul_expanded_step(
                 &problem,
                 &dy,
-                &mut cache.base_aux,
-                &cache.shared_aux,
+                (&mut cache.base_aux, &cache.shared_aux),
+                shift,
                 0.25,
                 &mut actual,
             );

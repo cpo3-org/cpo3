@@ -411,8 +411,8 @@ impl<'a> Resolvent<'a> {
             self.scaling.mul_expanded_step(
                 self.problem,
                 dy,
-                &mut self.cache.base_aux,
-                &self.cache.shared_aux,
+                (&mut self.cache.base_aux, &self.cache.shared_aux),
+                self.shift,
                 delta_tau,
                 &mut h_dy,
             );

@@ -357,17 +357,19 @@ impl ConeKernel for PositiveSemidefiniteCone {
     fn write_kkt_coupling(
         &self,
         scaling: BlockScaling<'_>,
+        shift: f64,
         off_diagonal: &mut [f64],
         expansion: &mut [f64],
     ) {
-        // W[Y] = Rᵀ Y R. Append [-Wᵀ; I] so the auxiliary equation is
-        // u = W y and eliminating u recovers -Wᵀ W without forming it here.
+        // With ρ = shift, the auxiliary equation ρu = √ρ W y gives
+        // √ρ Wᵀu = WᵀW y without forming WᵀW.
         let r = Self::scaling_factor(self.order, scaling.data);
-        expansion.fill(1.0);
+        let sqrt_shift = shift.sqrt();
+        expansion.fill(shift);
         let mut entries = off_diagonal.iter_mut();
         for kl in upper_triangle(self.order) {
             for ij in upper_triangle(self.order) {
-                *entries.next().unwrap() = -congruence_entry(r, ij, kl);
+                *entries.next().unwrap() = -sqrt_shift * congruence_entry(r, ij, kl);
             }
         }
     }
@@ -680,9 +682,10 @@ mod tests {
         let y = [2.0, SQRT_2, 2.0, -0.5 * SQRT_2, 0.0, 3.0];
         let scaling = geometry.scaling(&s, &y).unwrap();
         let (mut off, mut expansion) = (Vec::new(), Vec::new());
-        scaling.write_kkt_coupling(&mut off, &mut expansion);
+        let shift = 0.1;
+        scaling.write_kkt_coupling(shift, &mut off, &mut expansion);
         assert_eq!(scaling.kkt_diagonal(), &[0.0; 6]);
-        assert_eq!(expansion, [1.0; 6]);
+        assert_eq!(expansion, [shift; 6]);
         assert_eq!(off.len(), 36);
         for j in 0..6 {
             let mut basis = [0.0; 6];
@@ -690,7 +693,13 @@ mod tests {
             let mut column = [0.0; 6];
             scaling.mul(&basis, &mut column);
             for (i, &h) in column.iter().enumerate() {
-                let recovered: f64 = off.as_chunks::<6>().0.iter().map(|w| w[i] * w[j]).sum();
+                let recovered: f64 = off
+                    .as_chunks::<6>()
+                    .0
+                    .iter()
+                    .map(|w| w[i] * w[j])
+                    .sum::<f64>()
+                    / shift;
                 assert!((recovered - h).abs() < 1e-12);
             }
         }

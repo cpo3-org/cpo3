@@ -192,14 +192,15 @@ pub(super) trait ConeKernel: std::fmt::Debug {
         }
     }
 
-    /// Write the KKT entries of a coupled block beyond its stored diagonal;
-    /// they do not depend on the shift. A `Dense` block writes `-H_ij` for
+    /// Write the KKT entries of a coupled block beyond its stored diagonal.
+    /// A `Dense` block writes `-H_ij` for
     /// `i < j`, column by column, into `off_diagonal`. An `Expanded` block
     /// writes each `e_k` into `off_diagonal` and each `g_k` into
     /// `expansion_diagonal`. Other blocks store nothing.
     fn write_kkt_coupling(
         &self,
         _scaling: BlockScaling<'_>,
+        _shift: f64,
         _off_diagonal: &mut [f64],
         _expansion_diagonal: &mut [f64],
     ) {
