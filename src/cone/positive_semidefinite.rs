@@ -310,6 +310,7 @@ impl ConeKernel for PositiveSemidefiniteCone {
         data: &mut [f64],
     ) -> Result<(), CompositeConeError> {
         let nt = self.nt_scaling(s, y)?;
+        // H[X] = WᵀW[X] = G X G, with G = R Rᵀ.
         let g = &nt.r * nt.r.transpose();
         let n = self.order;
         let (matrices, lambda) = data.split_at_mut(3 * n * n);
@@ -435,7 +436,19 @@ fn h_entry(g: MatRef<'_, f64>, (i, j): (usize, usize), (k, l): (usize, usize)) -
         (true, true) => g[(i, k)].powi(2),
         (true, false) => SQRT_2 * (g[(i, k)] * g[(i, l)]),
         (false, true) => SQRT_2 * (g[(i, k)] * g[(j, k)]),
-        (false, false) => g[(i, k)].mul_add(g[(j, l)], g[(i, l)] * g[(j, k)]),
+        (false, false) => {
+            // The two products can nearly cancel. Recover both product errors
+            // with FMA and the addition error with TwoSum before rounding.
+            let (a, b) = (g[(i, k)], g[(j, l)]);
+            let (c, d) = (g[(i, l)], g[(j, k)]);
+            let ab = a * b;
+            let cd = c * d;
+            let sum = ab + cd;
+            let z = sum - ab;
+            let sum_error = (ab - (sum - z)) + (cd - z);
+            let product_error = a.mul_add(b, -ab) + c.mul_add(d, -cd);
+            sum + (sum_error + product_error)
+        }
     }
 }
 
@@ -611,7 +624,8 @@ mod tests {
 
     #[test]
     fn shifted_quadratic_form_preserves_small_terms_near_the_psd_boundary() {
-        let geometry = super::super::test_cone(vec![super::super::Cone::PositiveSemidefinite(2)]);
+        let geometry =
+            super::super::test_cone(vec![super::super::Cone::PositiveSemidefinite(2)]);
         let a = 2.0_f64.powi(28);
         let s = [a, SQRT_2 * a, a + 1.0];
         let y = [1.0 + a.recip(), -SQRT_2, 1.0];
@@ -629,8 +643,17 @@ mod tests {
     }
 
     #[test]
+    fn packed_kkt_entry_preserves_cancelling_products() {
+        // -1 + (1 + t)(1 - t) = -t², but the second product rounds to 1.
+        let t = 2.0_f64.powi(-27);
+        let g = faer::mat![[1., 1. - t, 1. + t], [1. - t, 6., -1.], [1. + t, -1., 6.],];
+        assert_eq!(h_entry(g.as_ref(), (0, 1), (0, 2)), -t * t);
+    }
+
+    #[test]
     fn dense_kkt_entries_match_the_packed_scaling_operator() {
-        let geometry = super::super::test_cone(vec![super::super::Cone::PositiveSemidefinite(3)]);
+        let geometry =
+            super::super::test_cone(vec![super::super::Cone::PositiveSemidefinite(3)]);
         let s = [3.0, -SQRT_2, 2.0, 0.0, 0.5 * SQRT_2, 1.0];
         let y = [2.0, SQRT_2, 2.0, -0.5 * SQRT_2, 0.0, 3.0];
         let scaling = geometry.scaling(&s, &y).unwrap();
@@ -655,7 +678,8 @@ mod tests {
     fn corrector_solves_the_scaled_complementarity_equation() {
         // S = Y gives W = I. Λ = diag(2, 1), ΔS = diag(1, 0), and
         // ΔY has ones off diagonal. Thus (Λ Z + Z Λ)₀₁ = 3 Z₀₁ = -1.
-        let geometry = super::super::test_cone(vec![super::super::Cone::PositiveSemidefinite(2)]);
+        let geometry =
+            super::super::test_cone(vec![super::super::Cone::PositiveSemidefinite(2)]);
         let y = [2.0, 0.0, 1.0];
         let scaling = geometry.scaling(&y, &y).unwrap();
         let mut z = [0.0; 3];
