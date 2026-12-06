@@ -218,7 +218,7 @@ impl<'a> ConeScaling<'a> {
         sum
     }
 
-    /// Recover √ρ Wᵀ(u_base + Δτ u_shared) before rounding the physical dual step.
+    /// Recover √ρ W̃ᵀ(u_base + Δτ u_shared) before rounding the physical dual step.
     pub(crate) fn mul_expanded_step(
         &self,
         problem: &crate::Problem,
@@ -240,9 +240,9 @@ impl<'a> ConeScaling<'a> {
                     for (v, &d) in u.iter_mut().zip(direction) {
                         *v = sqrt_shift * delta_tau.mul_add(d, *v);
                     }
-                    let r = super::PositiveSemidefiniteCone::scaling_factor(n, &self.data[data]);
+                    let b = super::PositiveSemidefiniteCone::coupling_factor(n, &self.data[data]);
                     work.resize(2 * n * n, 0.0);
-                    super::PositiveSemidefiniteCone::change_basis(r.transpose(), u, &mut work);
+                    super::PositiveSemidefiniteCone::change_basis(b.transpose(), u, &mut work);
                     out[rows].copy_from_slice(u);
                     continue;
                 }

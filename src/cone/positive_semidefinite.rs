@@ -25,16 +25,19 @@ struct NtScaling {
 struct ScalingRef<'a> {
     r: MatRef<'a, f64>,
     r_inv: MatRef<'a, f64>,
+    coupling: MatRef<'a, f64>,
     lambda: &'a [f64],
 }
 
 impl<'a> ScalingRef<'a> {
     fn new(n: usize, data: &'a [f64]) -> Self {
         let (r, rest) = data.split_at(n * n);
-        let (r_inv, lambda) = rest.split_at(n * n);
+        let (r_inv, rest) = rest.split_at(n * n);
+        let (coupling, lambda) = rest.split_at(n * n);
         Self {
             r: MatRef::from_column_major_slice(r, n, n),
             r_inv: MatRef::from_column_major_slice(r_inv, n, n),
+            coupling: MatRef::from_column_major_slice(coupling, n, n),
             lambda,
         }
     }
@@ -87,8 +90,9 @@ impl PositiveSemidefiniteCone {
         debug_assert_eq!(k, v.len());
     }
 
-    pub(super) fn scaling_factor(order: usize, data: &[f64]) -> MatRef<'_, f64> {
-        ScalingRef::new(order, data).r
+    /// The factor UΣ used for both KKT assembly and slack recovery.
+    pub(super) fn coupling_factor(order: usize, data: &[f64]) -> MatRef<'_, f64> {
+        ScalingRef::new(order, data).coupling
     }
 
     /// Replace the packed X by Uᵀ X U, using only order-by-order matrices.
@@ -318,13 +322,13 @@ impl ConeKernel for PositiveSemidefiniteCone {
     }
 
     fn scaling_len(&self) -> usize {
-        2 * self.order * self.order + self.order
+        3 * self.order * self.order + self.order
     }
 
     fn identity_scaling(&self, diagonal: &mut [f64], data: &mut [f64]) {
         diagonal.fill(if self.order == 1 { 1.0 } else { 0.0 });
         let n = self.order;
-        let (matrices, lambda) = data.split_at_mut(2 * n * n);
+        let (matrices, lambda) = data.split_at_mut(3 * n * n);
         for matrix in matrices.chunks_exact_mut(n * n) {
             matrix.fill(0.0);
             matrix.iter_mut().step_by(n + 1).for_each(|v| *v = 1.0);
@@ -341,11 +345,27 @@ impl ConeKernel for PositiveSemidefiniteCone {
     ) -> Result<(), CompositeConeError> {
         let nt = self.nt_scaling(s, y)?;
         let n = self.order;
-        let (matrices, lambda) = data.split_at_mut(2 * n * n);
+        let (matrices, rest) = data.split_at_mut(2 * n * n);
+        let (coupling, lambda) = rest.split_at_mut(n * n);
         for (dst, src) in matrices.chunks_exact_mut(n * n).zip([&nt.r, &nt.r_inv]) {
             MatMut::from_column_major_slice_mut(dst, n, n).copy_from(src);
         }
         faer::ColMut::from_slice_mut(lambda).copy_from(&nt.lambda);
+        // For R = UΣVᵀ, use B = UΣ only in the expanded system. Omitting V
+        // rotates the auxiliary variables so W̃[Y] = BᵀYB has orthogonal rows.
+        // BBᵀ = RRᵀ preserves W̃ᵀW̃ = H without changing A or the NT factors.
+        if n > 1 {
+            let svd =
+                nt.r.svd()
+                    .map_err(|_| CompositeConeError::PsdGeometry("auxiliary SVD failed"))?;
+            let sigma = svd.S().column_vector();
+            let mut b = MatMut::from_column_major_slice_mut(coupling, n, n);
+            for j in 0..n {
+                for i in 0..n {
+                    b[(i, j)] = svd.U()[(i, j)] * sigma[j];
+                }
+            }
+        }
         // In the expanded system the dual block contains only the shift.
         diagonal.fill(if n == 1 { nt.r[(0, 0)].powi(4) } else { 0.0 });
         if !diagonal.iter().all(|v| v.is_finite()) {
@@ -361,15 +381,14 @@ impl ConeKernel for PositiveSemidefiniteCone {
         off_diagonal: &mut [f64],
         expansion: &mut [f64],
     ) {
-        // With ρ = shift, the auxiliary equation ρu = √ρ W y gives
-        // √ρ Wᵀu = WᵀW y without forming WᵀW.
-        let r = Self::scaling_factor(self.order, scaling.data);
+        // With ρ = shift, the auxiliary equation √ρ u = W̃ y gives √ρ W̃ᵀu = H y.
+        let b = Self::coupling_factor(self.order, scaling.data);
         let sqrt_shift = shift.sqrt();
         expansion.fill(shift);
         let mut entries = off_diagonal.iter_mut();
         for kl in upper_triangle(self.order) {
             for ij in upper_triangle(self.order) {
-                *entries.next().unwrap() = -sqrt_shift * congruence_entry(r, ij, kl);
+                *entries.next().unwrap() = -sqrt_shift * congruence_entry(b, ij, kl);
             }
         }
     }
@@ -396,7 +415,7 @@ impl ConeKernel for PositiveSemidefiniteCone {
 
     fn abs_mul_scaling(&self, scaling: BlockScaling<'_>, v: &[f64], out: &mut [f64]) {
         // Entrywise |G| |X| |G| bounds the absolute packed product.
-        let r = Self::scaling_factor(self.order, scaling.data);
+        let r = ScalingRef::new(self.order, scaling.data).r;
         let g = r * r.transpose();
         let abs_g = Mat::from_fn(self.order, self.order, |i, j| g[(i, j)].abs());
         let x = self.unpack_matrix(v);
@@ -687,19 +706,17 @@ mod tests {
         assert_eq!(scaling.kkt_diagonal(), &[0.0; 6]);
         assert_eq!(expansion, [shift; 6]);
         assert_eq!(off.len(), 36);
-        for j in 0..6 {
+        let rows = off.as_chunks::<6>().0;
+        for (j, row) in rows.iter().enumerate() {
+            for other in &rows[..j] {
+                assert!(crate::linear_algebra::dot(row, other).abs() < 1e-12);
+            }
             let mut basis = [0.0; 6];
             basis[j] = 1.0;
             let mut column = [0.0; 6];
             scaling.mul(&basis, &mut column);
             for (i, &h) in column.iter().enumerate() {
-                let recovered: f64 = off
-                    .as_chunks::<6>()
-                    .0
-                    .iter()
-                    .map(|w| w[i] * w[j])
-                    .sum::<f64>()
-                    / shift;
+                let recovered = rows.iter().map(|w| w[i] * w[j]).sum::<f64>() / shift;
                 assert!((recovered - h).abs() < 1e-12);
             }
         }

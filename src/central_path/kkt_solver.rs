@@ -148,12 +148,12 @@ struct KktPattern {
     layout: KktLayout,
     bound_rows: BoundRows,
     /// Keep the expanded matrix for warm starts and refinement, including
-    /// the auxiliary equations √ρ u = W y for PSD blocks.
+    /// the auxiliary equations √ρ u = W̃ y for PSD blocks.
     ///
     /// ```text
     ///     [ P + ρI   Aᵀ       0     ]
-    ///     [ A       -ρI      -√ρ Wᵀ ]
-    ///     [ 0       -√ρ W     ρI    ]
+    ///     [ A       -ρI      -√ρ W̃ᵀ ]
+    ///     [ 0       -√ρ W̃     ρI    ]
     /// ```
     expanded: Option<CscMatrix>,
 }
