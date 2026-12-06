@@ -179,6 +179,18 @@ impl PositiveSemidefiniteCone {
         Ok(NtScaling { r, r_inv, lambda })
     }
 
+    /// Each diagonal of X + α ΔX must remain nonnegative despite rounding.
+    fn diagonal_step_bound(&self, v: &[f64], dv: &[f64]) -> f64 {
+        let mut limit = 1.0_f64;
+        for j in 0..self.order {
+            let k = j * (j + 1) / 2 + j;
+            if -dv[k] > v[k] {
+                limit = limit.min(v[k] / -dv[k]);
+            }
+        }
+        limit
+    }
+
     /// Apply W[X] = Rᵀ X R to a packed dual direction.
     fn scale_dual(&self, r: MatRef<'_, f64>, v: &[f64]) -> Mat<f64> {
         r.transpose() * self.unpack_matrix(v) * r
@@ -221,14 +233,7 @@ impl ConeKernel for PositiveSemidefiniteCone {
             CompositeConeError::PsdGeometry("step must start at a positive-definite matrix")
         })?;
 
-        // X + α ΔX must have nonnegative diagonal, even on a dense block.
-        let mut limit = 1.0_f64;
-        for i in 0..self.order {
-            let decrease = -direction[(i, i)];
-            if decrease > x[(i, i)] {
-                limit = limit.min(x[(i, i)] / decrease);
-            }
-        }
+        let limit = self.diagonal_step_bound(v, dv);
 
         // X = LLᵀ. By congruence the boundary is where I + α L⁻¹ ΔX L⁻ᵀ is singular.
         let l = chol.L();
@@ -243,6 +248,33 @@ impl ConeKernel for PositiveSemidefiniteCone {
         } else {
             limit
         })
+    }
+
+    fn affine_step_length(
+        &self,
+        scaling: BlockScaling<'_>,
+        s: &[f64],
+        y: &[f64],
+        ds: &[f64],
+        dy: &[f64],
+    ) -> Result<f64, CompositeConeError> {
+        if !ds.iter().chain(dy).all(|v| v.is_finite()) {
+            return Err(CompositeConeError::NonFiniteInput { argument: "dv" });
+        }
+        // In NT coordinates ΔS̄ = −Λ − ΔȲ. With D = Λ⁻¹ᐟ² ΔȲ Λ⁻¹ᐟ²,
+        // both I + αD and I − α(I + D) must be positive semidefinite.
+        let nt = ScalingRef::new(self.order, scaling.data);
+        let inv_sqrt = Col::from_fn(self.order, |i| nt.lambda[i].sqrt().recip());
+        let t = nt.r * inv_sqrt.as_diagonal();
+        let d = t.transpose() * self.unpack_matrix(dy) * t;
+        if !d.is_all_finite() {
+            return Err(EIGEN_ERROR);
+        }
+        let (min, max) = eigenvalue_bounds(d.as_ref())?;
+        let alpha = 1.0 / 1.0_f64.max(-min).max(1.0 + max);
+        Ok(alpha
+            .min(self.diagonal_step_bound(s, ds))
+            .min(self.diagonal_step_bound(y, dy)))
     }
 
     fn scaling_shape(&self) -> ScalingShape {
@@ -455,14 +487,18 @@ fn h_entry(g: MatRef<'_, f64>, (i, j): (usize, usize), (k, l): (usize, usize)) -
 const EIGEN_ERROR: CompositeConeError =
     CompositeConeError::PsdGeometry("symmetric eigendecomposition failed");
 
-/// The caller supplies a finite symmetric matrix.
 fn smallest_eigenvalue(x: MatRef<'_, f64>) -> Result<f64, CompositeConeError> {
+    Ok(eigenvalue_bounds(x)?.0)
+}
+
+/// The caller supplies a finite lower triangle.
+fn eigenvalue_bounds(x: MatRef<'_, f64>) -> Result<(f64, f64), CompositeConeError> {
     let values = x
         .self_adjoint_eigenvalues(Side::Lower)
         .map_err(|_| EIGEN_ERROR)?;
-    let min = values[0];
-    if min.is_finite() {
-        Ok(min)
+    let (min, max) = (values[0], values[x.nrows() - 1]);
+    if min.is_finite() && max.is_finite() {
+        Ok((min, max))
     } else {
         Err(EIGEN_ERROR)
     }
@@ -585,6 +621,32 @@ mod tests {
             cone.update_scaling(&[1e200], &[1e-200], &mut [0.], &mut [0.; 4]),
             Err(CompositeConeError::PsdGeometry("non-finite KKT diagonal"))
         );
+    }
+
+    #[test]
+    fn affine_step_matches_both_boundary_checks() {
+        let geometry =
+            super::super::test_geometry(vec![super::super::Cone::PositiveSemidefinite(2)]);
+        let s = [3., -SQRT_2, 2.];
+        let y = [2., SQRT_2, 2.];
+        let scaling = geometry.scaling(&s, &y).unwrap();
+        let cone = PositiveSemidefiniteCone::new(2);
+        // A primal limit, a dual limit, and a full step for noncommuting S and Y.
+        for dy in [
+            [1., SQRT_2, 1.],
+            [-3., -3. * SQRT_2, -3.],
+            y.map(|v| -0.5 * v),
+        ] {
+            let mut ds = [0.; 3];
+            scaling.mul(&dy, &mut ds);
+            for (v, current) in ds.iter_mut().zip(s) {
+                *v = -*v - current;
+            }
+            let primal = cone.step_length(&s, &ds).unwrap();
+            let dual = cone.step_length(&y, &dy).unwrap();
+            let alpha = scaling.affine_step_length(&s, &y, &ds, &dy).unwrap();
+            assert!((alpha - primal.min(dual)).abs() < 1e-13);
+        }
     }
 
     #[test]

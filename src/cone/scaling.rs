@@ -231,6 +231,29 @@ impl<'a> ConeScaling<'a> {
         }
     }
 
+    /// Largest affine step that keeps both sides of every block feasible.
+    pub(crate) fn affine_step_length(
+        &self,
+        s: &[f64],
+        y: &[f64],
+        ds: &[f64],
+        dy: &[f64],
+    ) -> Result<f64, CompositeConeError> {
+        self.geometry.ensure_length("ds", ds)?;
+        self.geometry.ensure_length("dy", dy)?;
+        let mut alpha = 1.0_f64;
+        for (rows, data, kernel) in self.geometry.scaling_blocks() {
+            alpha = alpha.min(kernel.affine_step_length(
+                self.block(rows.clone(), data),
+                &s[rows.clone()],
+                &y[rows.clone()],
+                &ds[rows.clone()],
+                &dy[rows],
+            )?);
+        }
+        Ok(alpha)
+    }
+
     /// Write the Mehrotra second-order correction for the affine slack and
     /// dual displacements; equality rows of `out` are left unchanged.
     pub(crate) fn correction(&self, y: &[f64], ds: &[f64], dy: &[f64], out: &mut [f64]) {

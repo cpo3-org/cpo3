@@ -79,7 +79,7 @@ pub(crate) fn predictor_corrector_step(
         let (predictor, ds_p, dy_p) = resolvent
             .solve_trial(&state.embedding, 0.0, None)?
             .into_steps(state);
-        let alpha_affine = step_size(state, geometry, &ds_p, &dy_p, StepFractions::UNIT)?;
+        let alpha_affine = scaling.affine_step_length(state.s(), state.y(), &ds_p, &dy_p)?;
         let sigma = (1.0 - alpha_affine).powi(3);
 
         let delta = second_order_correction(&scaling, state, &ds_p, &dy_p);

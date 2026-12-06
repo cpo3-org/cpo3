@@ -19,6 +19,7 @@ pub(crate) struct StepFractions {
     pub(crate) second_order: f64,
 }
 
+#[cfg(test)]
 impl StepFractions {
     pub(crate) const UNIT: Self = Self {
         default: 1.0,
@@ -229,6 +230,18 @@ pub(super) trait ConeKernel: std::fmt::Debug {
     /// The largest step in `[0, 1]` from the interior point `v` along `dv`
     /// that stays in the cone. Non-finite displacements are an error.
     fn step_length(&self, v: &[f64], dv: &[f64]) -> Result<f64, CompositeConeError>;
+
+    /// Common boundary step for the affine predictor, where ds = −s − H dy.
+    fn affine_step_length(
+        &self,
+        _scaling: BlockScaling<'_>,
+        s: &[f64],
+        y: &[f64],
+        ds: &[f64],
+        dy: &[f64],
+    ) -> Result<f64, CompositeConeError> {
+        Ok(self.step_length(s, ds)?.min(self.step_length(y, dy)?))
+    }
 
     /// Complete the warm-start dual residual `r <- r + mu ∇F*(y)` and add
     /// `r' (mu (I + ∇²F*(y)))^{-1} r` to `sum`.
