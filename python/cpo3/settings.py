@@ -95,7 +95,8 @@ class Settings:
         Zero disables corrections and keeps the initial linear solve.
         Equality-only problems use eq_refine_iters instead.
     refine_tol : float, default=1e-7
-        Positive componentwise backward-error target for iterative refinement.
+        Positive tolerance for the largest scaled KKT residual across all rows.
+        Each row's scale is fixed at the initial linear solution.
         Unused for equality-only problems, which check optimality directly.
         Refinement may stop before reaching this target if further corrections
         are unlikely to improve the solution or meet the target within budget.

@@ -81,20 +81,6 @@ impl<'a> ConeScaling<'a> {
         self.coupled
     }
 
-    /// Multiply the entries of `values` on rows of coupled blocks by `factor`.
-    pub(crate) fn scale_coupled_rows(&self, values: &mut [f64], factor: f64) {
-        if !self.coupled {
-            return;
-        }
-        for (rows, _, kernel) in self.geometry.scaling_blocks() {
-            if kernel.scaling_shape().is_coupled() {
-                for value in &mut values[rows] {
-                    *value *= factor;
-                }
-            }
-        }
-    }
-
     /// Overwrite the rows of coupled blocks in `dy` with those of `exact`.
     /// Diagonal blocks keep their values, so their arithmetic is unchanged.
     pub(crate) fn adopt_coupled_rows(&self, dy: &mut [f64], exact: &[f64]) {
@@ -133,14 +119,14 @@ impl<'a> ConeScaling<'a> {
         }
     }
 
-    /// Visit each row `i` of `-(H + shift I) v` with a bound on the same row
-    /// of `|H + shift I| |v|`. Rows of diagonal blocks use `d = D + shift`
-    /// directly, so their terms are exactly `-d_i v_i`.
+    /// Visit each row of -(H + shift I) v and, when requested, its
+    /// normalization for refinement. Diagonal blocks use d = D + shift.
     pub(crate) fn visit_shifted_product(
         &self,
         shift: f64,
         d: &[f64],
         v: &[f64],
+        normalize: bool,
         mut visit: impl FnMut(usize, f64, f64),
     ) {
         let diagonal_rows = |rows: Range<usize>, visit: &mut dyn FnMut(usize, f64, f64)| {
@@ -161,15 +147,23 @@ impl<'a> ConeScaling<'a> {
             }
             let block = self.block(rows.clone(), block_data);
             product.resize(rows.len(), 0.0);
-            magnitude.resize(rows.len(), 0.0);
             kernel.mul_scaling(block, &v[rows.clone()], &mut product);
-            kernel.abs_mul_scaling(block, &v[rows.clone()], &mut magnitude);
+            if normalize {
+                magnitude.resize(rows.len(), 0.0);
+                kernel.abs_mul_scaling(block, &v[rows.clone()], &mut magnitude);
+            }
             for (offset, i) in rows.enumerate() {
-                visit(
-                    i,
-                    -shift.mul_add(v[i], product[offset]),
-                    shift.mul_add(v[i].abs(), magnitude[offset]),
-                );
+                let value = -shift.mul_add(v[i], product[offset]);
+                // Scale by the actual block product, just as for a diagonal
+                // block. Cancellation can make this tiny. Limit the extra
+                // accuracy demanded to half the working digits.
+                let scale = if normalize {
+                    let bound = shift.mul_add(v[i].abs(), magnitude[offset]);
+                    value.abs().max(f64::EPSILON.sqrt() * bound)
+                } else {
+                    value.abs()
+                };
+                visit(i, value, scale);
             }
         }
     }

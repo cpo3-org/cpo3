@@ -67,7 +67,8 @@ pub struct Settings {
     /// Additional correction solves per KKT solve; zero returns the initial solve without refinement.
     /// Equality-only problems use eq_refine_iters instead.
     pub refine_iters: usize,
-    /// Positive componentwise backward-error target for iterative refinement.
+    /// Positive tolerance for the largest scaled KKT residual across all rows.
+    /// Each row's scale is fixed at the initial linear solution.
     /// Unused for equality-only problems, which check optimality directly.
     pub refine_tol: f64,
 
