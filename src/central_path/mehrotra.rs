@@ -4,7 +4,7 @@
 //! nonnegative orthant), shares one shifted KKT factorization,
 //! probes with target zero, then solves at sigma * mu_k with the full predictor
 //! as surrogate and the second-order complementarity correction. The centering
-//! rule is sigma = (1 - alpha_affine)^3. Numerical retries wrap this same step.
+//! rule is sigma = (1 - alpha_affine)^3.
 
 use thiserror::Error;
 
@@ -33,16 +33,6 @@ pub(crate) enum MehrotraError {
     InvalidDualityMeasure(f64),
 }
 
-impl MehrotraError {
-    /// Failures eligible for another step with a larger diagonal clamp.
-    fn is_numerical(&self) -> bool {
-        match self {
-            Self::Resolvent(error) => error.is_numerical(),
-            Self::State(_) | Self::CompositeCone(_) | Self::InvalidDualityMeasure(_) => false,
-        }
-    }
-}
-
 /// One accepted outer iterate and the scalars that produced it.
 pub(crate) struct Step {
     pub(crate) state: State,
@@ -56,7 +46,7 @@ pub(crate) struct StepParameters {
     pub(crate) alpha: f64,
 }
 
-/// One outer iteration, sharing a factorization unless a numerical retry is needed.
+/// One outer iteration, sharing a factorization across both trials.
 pub(crate) fn predictor_corrector_step(
     problem: &Problem,
     geometry: &CompositeCone,
@@ -75,33 +65,31 @@ pub(crate) fn predictor_corrector_step(
     let mu_k = f64::max(mu_k, f64::EPSILON);
     debug_assert_eq!(state.x().len(), problem.variable_count());
     let scaling = geometry.scaling(state.s(), state.y())?;
-    with_clamp_retries(kkt, mu_k, cache, |kkt, cache| {
-        let mut resolvent = Resolvent::factor(problem, state, &scaling, mu_k, kkt, cache)?;
+    let mut resolvent = Resolvent::factor(problem, state, &scaling, mu_k, kkt, cache)?;
 
-        let (predictor, ds_p, dy_p) = resolvent
-            .solve_trial(&state.embedding, 0.0, None)?
-            .into_steps(state);
-        let alpha_affine = step_size(state, geometry, &ds_p, &dy_p, StepFractions::UNIT)?;
-        let sigma = (1.0 - alpha_affine).powi(3);
+    let (predictor, ds_p, dy_p) = resolvent
+        .solve_trial(&state.embedding, 0.0, None)?
+        .into_steps(state);
+    let alpha_affine = step_size(state, geometry, &ds_p, &dy_p, StepFractions::UNIT)?;
+    let sigma = (1.0 - alpha_affine).powi(3);
 
-        let delta = second_order_correction(&scaling, state, &ds_p, &dy_p);
-        let corrector = resolvent.solve_trial(&predictor, sigma * mu_k, Some(delta))?;
-        let ds_c = step_to(state.s(), &corrector.s);
-        let dy_c = step_to(state.y(), corrector.embedding.y());
-        let step_fractions = StepFractions {
-            default: settings.step_fraction,
-            second_order: settings.soc_step_fraction,
-        };
-        let alpha = step_size(state, geometry, &ds_c, &dy_c, step_fractions)?;
-        let next_state = state.step_toward(corrector, alpha, geometry)?;
-        Ok(Step {
-            state: next_state,
-            parameters: StepParameters {
-                sigma,
-                alpha_affine,
-                alpha,
-            },
-        })
+    let delta = second_order_correction(&scaling, state, &ds_p, &dy_p);
+    let corrector = resolvent.solve_trial(&predictor, sigma * mu_k, Some(delta))?;
+    let ds_c = step_to(state.s(), &corrector.s);
+    let dy_c = step_to(state.y(), corrector.embedding.y());
+    let step_fractions = StepFractions {
+        default: settings.step_fraction,
+        second_order: settings.soc_step_fraction,
+    };
+    let alpha = step_size(state, geometry, &ds_c, &dy_c, step_fractions)?;
+    let next_state = state.step_toward(corrector, alpha, geometry)?;
+    Ok(Step {
+        state: next_state,
+        parameters: StepParameters {
+            sigma,
+            alpha_affine,
+            alpha,
+        },
     })
 }
 
@@ -135,43 +123,6 @@ fn second_order_correction(
     let mut delta = vec![-0.0; dy.len()];
     scaling.correction(state.y(), ds, dy, &mut delta);
     delta
-}
-
-/// Retry numerical failures with a larger diagonal clamp, keeping K(mu)
-/// as the target. Accepted steps adjust the clamp using refinement diagnostics;
-/// a numerical retry prevents immediate relaxation.
-fn with_clamp_retries<T>(
-    kkt: &KktSettings,
-    mu: f64,
-    cache: &mut KktCache,
-    mut attempt: impl FnMut(&KktSettings, &mut KktCache) -> Result<T, MehrotraError>,
-) -> Result<T, MehrotraError> {
-    let starting_floor = cache.clamp.start_step(kkt.diagonal_floor);
-    let before = cache.stats();
-    let mut trial = *kkt;
-    trial.strict_refinement = false;
-    trial.diagonal_floor = starting_floor;
-    loop {
-        let result = attempt(&trial, cache);
-        cache.finish_step(result.is_ok());
-        match result {
-            Err(error) if error.is_numerical() => {
-                // h_i is nonnegative at an interior point. Also account for
-                // negative primal diagonals rather than assuming convex input.
-                let limit = cache.nonbinding_floor_limit(mu);
-                let Some(next) = cache.clamp.retry(limit) else {
-                    return Err(error);
-                };
-                trial.diagonal_floor = next;
-            }
-            Ok(step) => {
-                let after = cache.stats();
-                cache.clamp.accepted_step(starting_floor, before, after);
-                return Ok(step);
-            }
-            Err(error) => return Err(error),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -244,31 +195,6 @@ mod tests {
                 let alpha = step_size(&state, &geometry, ds, dy, fractions).unwrap();
                 assert!((alpha - expected).abs() < 1e-12);
             }
-        }
-    }
-
-    #[test]
-    fn clamp_retries_only_numerical_errors_and_stops_at_the_limit() {
-        let settings = KktSettings::new(LinearSolver::Faer);
-        for (error, expected_final_floor) in [
-            (
-                MehrotraError::from(ResolventError::InvalidTauPolynomial),
-                1e-4,
-            ),
-            (
-                MehrotraError::State(StateError::NonFiniteResult),
-                settings.diagonal_floor,
-            ),
-        ] {
-            let mut floor = 0.0;
-            let result: Result<(), _> =
-                with_clamp_retries(&settings, 1e-14, &mut KktCache::new(), |trial, _| {
-                    assert!(trial.diagonal_floor > floor);
-                    floor = trial.diagonal_floor;
-                    Err(error.clone())
-                });
-            assert_eq!(result, Err(error));
-            assert_eq!(floor, expected_final_floor);
         }
     }
 }

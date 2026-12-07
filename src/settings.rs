@@ -64,11 +64,6 @@ pub struct Settings {
     pub threads: usize,
     /// Eliminate singleton nonnegative-cone rows from the KKT factorization.
     pub eliminate_bounds: bool,
-    /// Initial adaptive floor for full-system factor diagonal magnitudes.
-    /// Outer steps adjust this floor; zero starts at the positive lower bound
-    /// 1e-20. Refinement always targets the original K(mu) system.
-    /// Unused by the dedicated equality-only solver.
-    pub refine_init_reg: f64,
     /// Additional correction solves per KKT solve; zero returns the initial solve without refinement.
     /// Equality-only problems use eq_refine_iters instead.
     pub refine_iters: usize,
@@ -118,7 +113,6 @@ impl Default for Settings {
             linear_solver: LinearSolver::Faer,
             threads: 0,
             eliminate_bounds: true,
-            refine_init_reg: 1e-12,
             refine_iters: 30,
             refine_tol: 1e-7,
 
@@ -182,11 +176,6 @@ impl Settings {
         if !self.tol_gap_rel.is_finite() || self.tol_gap_rel <= 0.0 {
             return Err(SolveError::InvalidSetting(
                 "tol_gap_rel must be finite and positive",
-            ));
-        }
-        if !self.refine_init_reg.is_finite() || self.refine_init_reg < 0.0 {
-            return Err(SolveError::InvalidSetting(
-                "refine_init_reg must be finite and nonnegative",
             ));
         }
         if !self.tol_infeas_abs.is_finite() || self.tol_infeas_abs < 0.0 {

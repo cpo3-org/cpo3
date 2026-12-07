@@ -88,7 +88,6 @@ pub(crate) struct KktSettings {
     pub(crate) strict_refinement: bool,
     /// Fold nonnegative singleton rows of `A` into the `(1,1)` block.
     pub(crate) eliminate_bound_rows: bool,
-    pub(crate) diagonal_floor: f64,
     pub(crate) refine_iters: usize,
     pub(crate) refine_tol: f64,
 }
@@ -110,7 +109,6 @@ impl From<&Settings> for KktSettings {
             threads: settings.threads,
             strict_refinement: false,
             eliminate_bound_rows: settings.eliminate_bounds,
-            diagonal_floor: settings.refine_init_reg,
             refine_iters: settings.refine_iters,
             refine_tol: settings.refine_tol,
         }
@@ -133,11 +131,6 @@ pub struct LinearAlgebraStats {
     pub lsmr_iterations: usize,
     /// Refinements that failed (strict stall/divergence, or singular).
     pub refinement_failures: usize,
-    /// Internal diagnostics used to adjust the diagonal clamp between steps.
-    pub(crate) refinement_clamp_limited: usize,
-    pub(crate) refinement_solve_limited: usize,
-    /// Refinements that returned their best iterate after stalling or diverging.
-    pub(crate) refinement_settled: usize,
 }
 
 impl LinearAlgebraStats {
@@ -147,9 +140,6 @@ impl LinearAlgebraStats {
         self.refinement_solves += other.refinement_solves;
         self.lsmr_iterations += other.lsmr_iterations;
         self.refinement_failures += other.refinement_failures;
-        self.refinement_clamp_limited += other.refinement_clamp_limited;
-        self.refinement_solve_limited += other.refinement_solve_limited;
-        self.refinement_settled += other.refinement_settled;
     }
 }
 
@@ -253,10 +243,6 @@ impl Factorization {
 
     pub(crate) fn stats_mut(&mut self) -> &mut LinearAlgebraStats {
         &mut self.stats
-    }
-
-    pub(crate) fn set_clamp_floor(&mut self, floor: f64) {
-        self.settings.diagonal_floor = floor;
     }
 
     pub(crate) fn set_strict_refinement(&mut self, strict: bool) {
@@ -392,7 +378,6 @@ impl FactorizationInner {
 #[derive(Default)]
 pub(crate) struct RefinementWorkspace {
     report: Option<RefinementReport>,
-    pub(crate) perturbation: Vec<f64>,
     residual: Vec<f64>,
     denominator: Vec<f64>,
     correction: Vec<f64>,
@@ -424,7 +409,6 @@ pub(crate) fn refine_with(
     let strict = settings.strict_refinement;
     let RefinementWorkspace {
         report,
-        perturbation,
         residual,
         denominator,
         correction,
@@ -443,8 +427,8 @@ pub(crate) fn refine_with(
     });
     let mut best_error: Option<f64> = None;
     let mut errors = [f64::INFINITY; 2];
-    let mut iteration = 0;
     loop {
+        let iteration = report.iterations;
         let error = report.final_error;
         let improved = match best_error {
             Some(best) if !error.is_finite() || error > 10.0 * best => {
@@ -507,53 +491,10 @@ pub(crate) fn refine_with(
         if validate_solution(&solution).is_err() {
             break;
         }
-        iteration += 1;
         residual_into(&solution, rhs, residual);
         report.final_error = backward_error(residual, denominator);
     }
-    if iteration > 0 {
-        diagnose_correction(residual, correction, perturbation, denominator, stats);
-    }
     settle_refinement(best_error, strict, best, solution, stats)
-}
-
-// Evaluated only on an inaccurate refinement exit. With the last correction d,
-// q = r_new - (M-K)d also includes rounding in the solution update/residual.
-fn diagnose_correction(
-    r: &[f64],
-    d: &[f64],
-    diagonal: &[f64],
-    scale: &[f64],
-    stats: &mut LinearAlgebraStats,
-) {
-    let mut target: f64 = 0.0;
-    let mut solve: f64 = 0.0;
-    let mut regularization: f64 = 0.0;
-    if d.len() != r.len() {
-        return;
-    }
-    for i in 0..r.len() {
-        let term = diagonal.get(i).copied().unwrap_or(0.0) * d[i];
-        let q = r[i] - term;
-        if !r[i].is_finite() || !q.is_finite() {
-            return;
-        }
-        if scale[i] > 0.0 {
-            target = target.max(r[i].abs() / scale[i]);
-            solve = solve.max(q.abs() / scale[i]);
-            regularization = regularization.max(term.abs() / scale[i]);
-        } else if r[i] != 0.0 || q != 0.0 {
-            return;
-        }
-    }
-    if !target.is_finite() || !solve.is_finite() || !regularization.is_finite() || target == 0.0 {
-        return;
-    }
-    if solve < regularization {
-        stats.refinement_clamp_limited += 1;
-    } else if solve > regularization {
-        stats.refinement_solve_limited += 1;
-    }
 }
 
 fn settle_refinement(
@@ -565,7 +506,6 @@ fn settle_refinement(
 ) -> Result<Vec<f64>, LinearSystemError> {
     match best_error {
         Some(error) if !strict && error.is_finite() => {
-            stats.refinement_settled += 1;
             // Return the best iterate and retain the unused allocation.
             std::mem::swap(best, &mut solution);
             validate_solution(&solution)?;
@@ -923,7 +863,6 @@ mod tests {
                 assert_eq!(result.unwrap(), vec![0.0]);
             }
             assert_eq!(stats.refinement_solves, 2);
-            assert_eq!(stats.refinement_settled, usize::from(!strict));
             assert_eq!(stats.refinement_failures, usize::from(strict));
         }
     }
@@ -963,7 +902,6 @@ mod tests {
             }
             assert_eq!(stats.refinement_solves, 0);
             assert_eq!(stats.refinement_failures, usize::from(strict));
-            assert_eq!(stats.refinement_settled, usize::from(!strict));
         }
     }
 
@@ -1043,7 +981,6 @@ mod tests {
                     LinearAlgebraStats {
                         refinement_solves: 1,
                         refinement_failures: usize::from(strict),
-                        refinement_settled: usize::from(!strict),
                         ..LinearAlgebraStats::default()
                     }
                 );
@@ -1137,15 +1074,5 @@ mod tests {
             }
             assert_eq!(count, 4);
         }
-    }
-
-    #[test]
-    fn correction_diagnostic_separates_exact_regularized_solves_from_solve_error() {
-        let mut stats = LinearAlgebraStats::default();
-        // K=1, M=10, rhs=1, correction=.1: r_new=.9, q=0.
-        diagnose_correction(&[0.9], &[0.1], &[9.0], &[1.0], &mut stats);
-        assert_eq!(stats.refinement_clamp_limited, 1);
-        diagnose_correction(&[0.9], &[0.1], &[], &[1.0], &mut stats);
-        assert_eq!(stats.refinement_solve_limited, 1);
     }
 }

@@ -51,16 +51,6 @@ pub(crate) enum ResolventError {
     InvalidTauPolynomial,
 }
 
-impl ResolventError {
-    /// Failures that a larger shift or best-effort refinement may cure.
-    pub(crate) fn is_numerical(&self) -> bool {
-        match self {
-            Self::Kkt(error) => error.is_numerical(),
-            Self::InvalidTauPolynomial => true,
-        }
-    }
-}
-
 /// The undamped trial (x, s, y, τ), with the dual step used to recover s.
 pub(super) struct TrialPoint {
     pub(super) embedding: EmbeddingPoint,
@@ -96,8 +86,6 @@ pub(crate) struct Resolvent<'a> {
     shift: f64,
     /// The stored `(2,2)` diagonal `D` of the scaling, plus the shift.
     d_diagonal: Vec<f64>,
-    /// Present only when the preconditioner modifies the true diagonal.
-    d_factor: Option<Vec<f64>>,
     data_column_terms: Option<DataColumnTerms>,
     /// P x_k + Aᵀ y_k + c τ_k.
     dual_residual: Vec<f64>,
@@ -121,14 +109,7 @@ impl<'a> Resolvent<'a> {
             .iter()
             .map(|entry| entry + shift)
             .collect::<Vec<_>>();
-        let d_factor = (kkt.diagonal_floor > shift).then(|| {
-            h_diagonal
-                .iter()
-                .map(|h| (h + shift).max(kkt.diagonal_floor))
-                .collect::<Vec<_>>()
-        });
-        let factor_diagonal = d_factor.as_deref().unwrap_or(&d_diagonal);
-        cache.prepare(problem, scaling, shift, factor_diagonal, kkt)?;
+        cache.prepare(problem, scaling, shift, &d_diagonal, kkt)?;
         let mut dual_residual = problem.p_mul(state.x());
         for (out, c) in dual_residual.iter_mut().zip(problem.c()) {
             *out += state.tau() * c;
@@ -149,7 +130,6 @@ impl<'a> Resolvent<'a> {
             scaling,
             shift,
             d_diagonal,
-            d_factor,
             data_column_terms: None,
             dual_residual,
             primal_rhs,
@@ -230,14 +210,13 @@ impl<'a> Resolvent<'a> {
     /// Solve for z(τ_k) − z_k. Batch the first RHS with K_k z″ = (−c, b)
     /// from Eq. (27), then reuse z″ and its quadratic terms for the second trial.
     fn solve_kkt_columns(&mut self, rhs: &[f64]) -> Result<(Vec<f64>, DataColumnTerms), KktError> {
-        let d_factor = self.d_factor.as_deref().unwrap_or(&self.d_diagonal);
         if let Some(terms) = self.data_column_terms {
             let dz_at_tau_k = self.cache.solve(
                 self.problem,
                 self.scaling,
                 self.shift,
                 &self.d_diagonal,
-                d_factor,
+                &self.d_diagonal,
                 rhs,
             )?;
             return Ok((dz_at_tau_k, terms));
@@ -247,7 +226,6 @@ impl<'a> Resolvent<'a> {
             self.scaling,
             self.shift,
             &self.d_diagonal,
-            d_factor,
             rhs,
         )?;
         let (x2, y2) = self
@@ -554,10 +532,7 @@ mod tests {
         let geometry = CompositeCone::new(&problem).unwrap();
         let state = State::new(vec![1.0], vec![rho], vec![1.0], 1.0).unwrap();
         let scaling = geometry.scaling(state.s(), state.y()).unwrap();
-        let kkt = KktSettings {
-            diagonal_floor: 0.0,
-            ..KktSettings::new(LinearSolver::Faer)
-        };
+        let kkt = KktSettings::new(LinearSolver::Faer);
         let mut cache = KktCache::new();
         let mut resolvent =
             Resolvent::factor(&problem, &state, &scaling, rho, &kkt, &mut cache).unwrap();
