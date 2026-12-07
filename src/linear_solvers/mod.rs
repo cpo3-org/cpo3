@@ -211,7 +211,7 @@ impl Factorization {
             )),
             #[cfg(feature = "pardiso")]
             LinearSolver::Pardiso => FactorizationInner::Pardiso(Box::new(
-                PardisoFactorization::new(matrix, variable_positions, settings.threads)?,
+                PardisoFactorization::analyze(matrix, variable_positions, signs, settings.threads)?,
             )),
             #[cfg(not(all(feature = "accelerate", target_os = "macos")))]
             LinearSolver::Accelerate => {
@@ -327,7 +327,7 @@ impl Factorization {
             #[cfg(feature = "cholmod")]
             FactorizationInner::Cholmod(factor) => factor.observe_refinement(report),
             #[cfg(feature = "pardiso")]
-            FactorizationInner::Pardiso(_) => RefinementAction::Accept,
+            FactorizationInner::Pardiso(factor) => factor.observe_refinement(report),
         };
         self.refactor_requested |= action == RefinementAction::Refactor;
     }
