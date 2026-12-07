@@ -44,7 +44,7 @@ Cpo3Accelerate *cpo3_accelerate_new(int n, long *columns, int *rows, int *status
         .control = SparseDefaultControl, .orderMethod = SparseOrderDefault,
         .malloc = malloc, .free = free, .reportError = report_error
     };
-    factor->symbolic = SparseFactor(SparseFactorizationLDLTTPP, factor->matrix, options);
+    factor->symbolic = SparseFactor(SparseFactorizationLDLTSBK, factor->matrix, options);
     *status = factor->symbolic.status;
     if (*status != SparseStatusOK) { cpo3_accelerate_free(factor); return NULL; }
     factor->factor_workspace = malloc(factor->symbolic.workspaceSize_Double);
@@ -60,7 +60,7 @@ int cpo3_accelerate_factor(Cpo3Accelerate *factor, double *values) {
     SparseMatrix_Double matrix = { .structure = factor->matrix, .data = values };
     // Ruiz and the outer refinement already handle scaling and accuracy.
     SparseNumericFactorOptions options = {
-        .scalingMethod = SparseScalingUser, .pivotTolerance = 0.01, .zeroTolerance = 0.0
+        .scalingMethod = SparseScalingUser, .zeroTolerance = 0.0
     };
     if (factor->numeric.numericFactorization) {
         SparseRefactor(matrix, &factor->numeric, options, factor->factor_workspace);
