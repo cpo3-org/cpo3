@@ -307,6 +307,8 @@ mod tests {
         }
     }
 
+    // Reproduces the excessive factor growth seen in Orca's scp-approach
+    // on shot10/sub-000.json, where a refinement solve overflowed.
     #[test]
     fn excessive_finite_growth_retries_with_a_larger_pivot() {
         // The second pivot grows like a² / δ. Choose a so that its growth
