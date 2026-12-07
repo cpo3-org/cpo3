@@ -90,18 +90,13 @@ class Settings:
         Eliminate nonnegative-cone constraint rows with a single nonzero
         coefficient from the KKT factorization by folding their contributions
         into the primal diagonal.
-    refine_init_reg : float, default=1e-12
-        Initial nonnegative floor for diagonal magnitudes in the full KKT
-        system used for factorization. The solver adjusts this floor during
-        outer iterations; zero starts at the lower bound of 1e-20. Iterative
-        refinement targets the original KKT system. Unused for equality-only
-        problems, which use fixed dynamic pivot regularization.
     refine_iters : int, default=30
         Maximum number of iterative refinement corrections per KKT solve.
         Zero disables corrections and keeps the initial linear solve.
         Equality-only problems use eq_refine_iters instead.
     refine_tol : float, default=1e-7
-        Positive componentwise backward-error target for iterative refinement.
+        Positive tolerance for the largest scaled KKT residual across all rows.
+        Each row's scale is fixed at the initial linear solution.
         Unused for equality-only problems, which check optimality directly.
         Refinement may stop before reaching this target if further corrections
         are unlikely to improve the solution or meet the target within budget.
@@ -148,7 +143,6 @@ class Settings:
     linear_solver: LinearSolver = LinearSolver.FAER
     threads: int = 0
     eliminate_bounds: bool = True
-    refine_init_reg: float = 1e-12
     refine_iters: int = 30
     refine_tol: float = 1e-7
 

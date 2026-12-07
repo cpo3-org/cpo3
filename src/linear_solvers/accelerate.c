@@ -58,11 +58,11 @@ Cpo3Accelerate *cpo3_accelerate_new(int n, long *columns, int *rows, int *status
 
 int cpo3_accelerate_factor(Cpo3Accelerate *factor, double *values) {
     SparseMatrix_Double matrix = { .structure = factor->matrix, .data = values };
-    // Ruiz and the outer refinement already handle scaling and accuracy.
+    // Problem equilibration precedes assembly of the KKT system.
     SparseNumericFactorOptions options = {
         .scalingMethod = SparseScalingUser, .zeroTolerance = 0.0
     };
-    if (factor->numeric.numericFactorization) {
+    if (factor->numeric.numericFactorization && factor->numeric.status == SparseStatusOK) {
         SparseRefactor(matrix, &factor->numeric, options, factor->factor_workspace);
     } else {
         if (factor->numeric_created) SparseCleanup(factor->numeric);

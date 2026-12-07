@@ -1,6 +1,9 @@
 //! FAER factorization adapter.
 
-use super::{LinearSystemError, TriangleSource};
+use super::{
+    LinearSystemError, TriangleSource,
+    backend::{LinearSolverBackend, RefinementAction, RefinementReport, RefinementStatus},
+};
 use crate::CscMatrix;
 use ::faer::{
     Conj, MatMut, Par, Side,
@@ -8,12 +11,24 @@ use ::faer::{
     linalg::cholesky::ldlt::factor::LdltRegularization,
     sparse::{SparseColMatRef, SymbolicSparseColMat, linalg::cholesky as sparse_cholesky},
 };
-// Disable Faer's dynamic pivot replacement. The solver still applies the
-// true KKT shift and checks iterative refinement against that shifted system.
-const FAER_REGULARIZATION_EPSILON: f64 = 0.0;
-const FAER_REGULARIZATION_DELTA: f64 = 0.0;
+
+// Empirical ceiling on the perturbation in equilibrated coordinates.
+const MAX_THRESHOLD: f64 = 1e-3;
+
+fn strong_threshold() -> f64 {
+    f64::EPSILON.sqrt()
+}
+
+// The geometric mean of machine precision and the stronger pivot floor.
+fn weak_threshold() -> f64 {
+    f64::EPSILON.powf(0.75)
+}
 
 pub(super) struct FaerFactorization {
+    /// Pivot threshold for the next numeric factorization. Zero disables replacement.
+    threshold: f64,
+    /// Expected pivot signs in Faer's elimination order.
+    signs: Vec<i8>,
     dim: usize,
     pattern: SymbolicSparseColMat<usize>,
     /// Variable-entry slots in the permuted triangle.
@@ -25,12 +40,15 @@ pub(super) struct FaerFactorization {
     parallelism: Par,
 }
 
-impl FaerFactorization {
-    pub(super) fn new(
+impl LinearSolverBackend for FaerFactorization {
+    fn analyze(
         matrix: CscMatrix,
         variable_positions: &[usize],
+        signs: &[i8],
         threads: usize,
     ) -> Result<Self, LinearSystemError> {
+        debug_assert_eq!(signs.len(), matrix.rows());
+        debug_assert!(signs.iter().all(|&sign| matches!(sign, -1 | 1)));
         let symbolic = sparse_cholesky::factorize_symbolic_cholesky(
             matrix.as_faer().symbolic(),
             Side::Upper,
@@ -72,6 +90,8 @@ impl FaerFactorization {
             LinearSystemError::Factorization("Faer scratch allocation failed".to_owned())
         })?;
         let mut factorization = Self {
+            threshold: 0.0,
+            signs: Vec::new(),
             dim,
             pattern,
             source: TriangleSource::default(),
@@ -81,16 +101,93 @@ impl FaerFactorization {
             scratch,
             parallelism,
         };
-        let values = factorization.permute_input(&values, variable_positions);
+        let values = factorization.permute_input(&values, variable_positions, signs);
         factorization.values = values;
         Ok(factorization)
     }
 
-    pub(super) fn dim(&self) -> usize {
-        self.dim
+    fn factorize(&mut self, entries: &[f64]) -> Result<(), LinearSystemError> {
+        self.source.gather(entries, &mut self.values);
+        let matrix = SparseColMatRef::new(self.pattern.as_ref(), &self.values);
+        let stack = MemStack::new(&mut self.scratch);
+        // KKT updates store the diagonal first. Large varying off-diagonals
+        // can lose a small pivot to cancellation even with a small residual.
+        if self.threshold < strong_threshold()
+            && entries
+                .iter()
+                .skip(self.dim)
+                .any(|v| v.abs() >= strong_threshold().recip())
+        {
+            self.threshold = strong_threshold();
+        }
+        let regularization = LdltRegularization {
+            dynamic_regularization_signs: Some(&self.signs),
+            dynamic_regularization_delta: self.threshold,
+            dynamic_regularization_epsilon: self.threshold,
+        };
+        match self.symbolic.raw() {
+            sparse_cholesky::SymbolicCholeskyRaw::Simplicial(raw) => {
+                sparse_cholesky::simplicial::factorize_simplicial_numeric_ldlt(
+                    &mut self.factor_values,
+                    matrix,
+                    regularization,
+                    raw,
+                    stack,
+                )
+            }
+            sparse_cholesky::SymbolicCholeskyRaw::Supernodal(raw) => {
+                sparse_cholesky::supernodal::factorize_supernodal_numeric_ldlt(
+                    &mut self.factor_values,
+                    matrix,
+                    regularization,
+                    raw,
+                    self.parallelism,
+                    stack,
+                    Default::default(),
+                )
+            }
+        }
+        .map_err(|error| LinearSystemError::Factorization(format!("Faer numeric: {error:?}")))?;
+        if self.threshold > 0.0 {
+            // Faer can replace an overflowed pivot and still return success.
+            // Reserve a √n margin for accumulated roundoff in elimination.
+            // This growth heuristic can trigger a retry before a solve overflows.
+            let scale = self.values.iter().map(|x| x.abs()).fold(1.0, f64::max);
+            let limit = scale / ((self.dim as f64).sqrt() * f64::EPSILON);
+            if self
+                .factor_values
+                .iter()
+                .any(|x| !x.is_finite() || x.abs() > limit)
+            {
+                return Err(LinearSystemError::Singular);
+            }
+        }
+        Ok(())
     }
 
-    pub(super) fn solve_in_place(
+    fn observe_refinement(&mut self, report: &RefinementReport) -> RefinementAction {
+        if report.iterations == 0
+            || self.values.len() == self.dim
+            || self.threshold >= strong_threshold()
+        {
+            return RefinementAction::Accept;
+        }
+        // Stalling near attainable precision does not justify changing the
+        // factors. The cube-root cutoff is an empirical backward-error guard.
+        let poor_solve = self.threshold == 0.0 && report.initial_error >= f64::EPSILON.cbrt();
+        self.threshold = match report.status {
+            RefinementStatus::Diverged if poor_solve || !report.final_error.is_finite() => {
+                strong_threshold()
+            }
+            RefinementStatus::Stalled | RefinementStatus::IterationLimit if poor_solve => {
+                weak_threshold()
+            }
+            _ => return RefinementAction::Accept,
+        };
+        RefinementAction::Refactor
+    }
+
+    fn solve_in_place(
         &mut self,
         vector: &mut [f64],
         columns: usize,
@@ -101,21 +198,49 @@ impl FaerFactorization {
         factor.solve_in_place_with_conj(Conj::No, view, self.parallelism, stack);
         Ok(())
     }
+}
 
+impl FaerFactorization {
+    /// Retry numeric LDLᵀ using the cached pattern, permutation and workspace.
     pub(super) fn refactor_entries(
         &mut self,
         entries: &[f64],
         factorizations: &mut usize,
     ) -> Result<(), LinearSystemError> {
-        self.source.gather(entries, &mut self.values);
-        self.factor(factorizations)
+        loop {
+            *factorizations += 1;
+            match self.factorize(entries) {
+                // A diagonal matrix has no elimination updates to stabilize.
+                Err(error) if self.values.len() > self.dim && self.threshold < MAX_THRESHOLD => {
+                    // Move quickly past zero pivots and weak floors. If
+                    // elimination finished but growth was excessive, approach
+                    // the strong floor gradually to limit the perturbation.
+                    let mut next = 10.0 * self.threshold;
+                    if matches!(error, LinearSystemError::Singular) && next >= strong_threshold() {
+                        next = 2.0 * self.threshold;
+                    }
+                    self.threshold = next.clamp(weak_threshold(), MAX_THRESHOLD);
+                }
+                result => return result,
+            }
+        }
+    }
+
+    pub(super) fn dim(&self) -> usize {
+        self.dim
     }
 
     /// Cache the input layout expected by Faer's numeric kernel. Preserve the
     /// entry order of its unsorted permutation to preserve floating-point sums.
-    fn permute_input(&mut self, values: &[f64], variable_positions: &[usize]) -> Vec<f64> {
+    fn permute_input(
+        &mut self,
+        values: &[f64],
+        variable_positions: &[usize],
+        signs: &[i8],
+    ) -> Vec<f64> {
         let perm = self.symbolic.perm().expect("AMD supplies a permutation");
-        let (_forward, inverse) = perm.arrays();
+        let (forward, inverse) = perm.arrays();
+        self.signs = forward.iter().map(|&i| signs[i]).collect();
         let upper = matches!(
             self.symbolic.raw(),
             sparse_cholesky::SymbolicCholeskyRaw::Simplicial(_)
@@ -158,41 +283,6 @@ impl FaerFactorization {
         self.source = TriangleSource::new(variable_positions, |position| slots[position]);
         permuted
     }
-
-    pub(super) fn factor(&mut self, factorizations: &mut usize) -> Result<(), LinearSystemError> {
-        let matrix = SparseColMatRef::new(self.pattern.as_ref(), &self.values);
-        let stack = MemStack::new(&mut self.scratch);
-        let regularization = LdltRegularization {
-            dynamic_regularization_signs: None,
-            dynamic_regularization_delta: FAER_REGULARIZATION_DELTA,
-            dynamic_regularization_epsilon: FAER_REGULARIZATION_EPSILON,
-        };
-        *factorizations += 1;
-        match self.symbolic.raw() {
-            sparse_cholesky::SymbolicCholeskyRaw::Simplicial(raw) => {
-                sparse_cholesky::simplicial::factorize_simplicial_numeric_ldlt(
-                    &mut self.factor_values,
-                    matrix,
-                    regularization,
-                    raw,
-                    stack,
-                )
-            }
-            sparse_cholesky::SymbolicCholeskyRaw::Supernodal(raw) => {
-                sparse_cholesky::supernodal::factorize_supernodal_numeric_ldlt(
-                    &mut self.factor_values,
-                    matrix,
-                    regularization,
-                    raw,
-                    self.parallelism,
-                    stack,
-                    Default::default(),
-                )
-            }
-        }
-        .map_err(|error| LinearSystemError::Factorization(format!("Faer numeric: {error:?}")))?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -200,11 +290,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zero_pivot_retry_preserves_input_and_uses_the_expected_sign() {
+        for sign in [-1_i8, 1] {
+            let d = f64::from(sign);
+            let matrix =
+                CscMatrix::from_triplets(2, 2, vec![0, 0, 1], vec![0, 1, 1], vec![d, d, d])
+                    .unwrap();
+            let mut factor = FaerFactorization::analyze(matrix, &[0, 2], &[sign, sign], 1).unwrap();
+            let mut count = 0;
+            for expected in [2, 3] {
+                factor.refactor_entries(&[d, d], &mut count).unwrap();
+                assert_eq!(count, expected);
+                assert_eq!(factor.values, [d; 3]);
+                assert!(factor.factor_values.contains(&(d * weak_threshold())));
+            }
+        }
+    }
+
+    // Reproduces the excessive factor growth seen in Orca's scp-approach
+    // on shot10/sub-000.json, where a refinement solve overflowed.
+    #[test]
+    fn excessive_finite_growth_retries_with_a_larger_pivot() {
+        // The second pivot grows like a² / δ. Choose a so that its growth
+        // relative to the input lies between 1/(√2 ε) and 1/ε.
+        let delta = weak_threshold();
+        let a = 0.75 * delta / f64::EPSILON;
+        let matrix =
+            CscMatrix::from_triplets(2, 2, vec![0, 0, 1], vec![0, 1, 1], vec![delta, a, -delta])
+                .unwrap();
+        let mut factor = FaerFactorization::analyze(matrix, &[0, 2], &[1, -1], 1).unwrap();
+        factor.threshold = delta;
+        let mut count = 0;
+        factor
+            .refactor_entries(&[delta, -delta], &mut count)
+            .unwrap();
+        assert_eq!(count, 2);
+        assert!(factor.threshold > delta);
+    }
+
+    #[test]
+    fn refinement_feedback_only_changes_the_next_factorization() {
+        let matrix =
+            CscMatrix::from_triplets(2, 2, vec![0, 0, 1], vec![0, 1, 1], vec![1.0, 1.0, -1.0])
+                .unwrap();
+        for (status, threshold, final_error, expected) in [
+            (RefinementStatus::Stalled, 0.0, 0.1, weak_threshold()),
+            (RefinementStatus::Diverged, 0.0, 5.0, strong_threshold()),
+            (
+                RefinementStatus::Diverged,
+                weak_threshold(),
+                f64::INFINITY,
+                strong_threshold(),
+            ),
+        ] {
+            let mut factor =
+                FaerFactorization::analyze(matrix.clone(), &[0, 2], &[1, -1], 1).unwrap();
+            factor.threshold = threshold;
+            factor.factorize(&[1.0, -1.0]).unwrap();
+            let original = factor.factor_values.clone();
+            let report = RefinementReport {
+                initial_error: 0.1,
+                final_error,
+                iterations: 2,
+                status,
+            };
+            assert_eq!(
+                factor.observe_refinement(&report),
+                RefinementAction::Refactor
+            );
+            assert_eq!(factor.factor_values, original);
+            assert_eq!(factor.observe_refinement(&report), RefinementAction::Accept);
+            factor.factorize(&[1.0, -1.0]).unwrap();
+            assert_eq!(factor.threshold, expected);
+        }
+    }
+
+    #[test]
     fn disabled_pivot_replacement_preserves_tiny_signed_pivots() {
         let matrix =
             CscMatrix::from_triplets(2, 2, vec![0, 1], vec![0, 1], vec![1e-20, -1e-20]).unwrap();
-        let mut factor = FaerFactorization::new(matrix, &[], 3).unwrap();
-        factor.factor(&mut 0).unwrap();
+        let mut factor = FaerFactorization::analyze(matrix, &[], &[1, -1], 3).unwrap();
+        factor.factorize(&[]).unwrap();
         assert_eq!(factor.parallelism, Par::Seq);
         let mut rhs = vec![1e-20, 1e-20];
         factor.solve_in_place(&mut rhs, 1).unwrap();
@@ -231,8 +397,10 @@ mod tests {
         .unwrap();
         for threads in [0, 1, 2, 3] {
             let positions = super::super::diagonal_positions(&matrix);
-            let mut factor = FaerFactorization::new(matrix.clone(), &positions, threads).unwrap();
-            factor.factor(&mut 0).unwrap();
+            let mut factor =
+                FaerFactorization::analyze(matrix.clone(), &positions, &vec![1; n], threads)
+                    .unwrap();
+            factor.factorize(&vec![2.0; n]).unwrap();
             assert!(matches!(
                 factor.symbolic.raw(),
                 sparse_cholesky::SymbolicCholeskyRaw::Supernodal(_)
@@ -246,7 +414,7 @@ mod tests {
                 }
             );
             for diagonal in [2.0, 3.0] {
-                factor.refactor_entries(&vec![diagonal; n], &mut 0).unwrap();
+                factor.factorize(&vec![diagonal; n]).unwrap();
                 for columns in [1, 2] {
                     let mut rhs = vec![diagonal + 0.001 * (n - 1) as f64; n * columns];
                     factor.solve_in_place(&mut rhs, columns).unwrap();
@@ -280,8 +448,8 @@ mod tests {
             let matrix = crate::linear_algebra::take_upper_triangle(
                 CscMatrix::from_triplets(n, n, rows, columns, values).unwrap(),
             );
-            let mut factor = FaerFactorization::new(matrix.clone(), &[], 1).unwrap();
-            factor.factor(&mut 0).unwrap();
+            let mut factor = FaerFactorization::analyze(matrix.clone(), &[], &signs, 1).unwrap();
+
             assert_eq!(
                 matches!(
                     factor.symbolic.raw(),
@@ -297,23 +465,29 @@ mod tests {
                     .symbolic
                     .factorize_numeric_ldlt_scratch::<f64>(factor.parallelism, Default::default()),
             );
-            factor
-                .symbolic
-                .factorize_numeric_ldlt(
-                    &mut reference,
-                    SparseColMatRef::new(pattern.as_ref(), &values),
-                    Side::Upper,
-                    LdltRegularization {
-                        dynamic_regularization_signs: None,
-                        dynamic_regularization_delta: FAER_REGULARIZATION_DELTA,
-                        dynamic_regularization_epsilon: FAER_REGULARIZATION_EPSILON,
-                    },
-                    factor.parallelism,
-                    MemStack::new(&mut scratch),
-                    Default::default(),
-                )
-                .unwrap();
-            assert_eq!(factor.factor_values, reference);
+            // Force replacements in both kernels and compare with Faer's
+            // high-level path, which applies the permutation to signs itself.
+            for threshold in [0.0, 3.0] {
+                factor.threshold = threshold;
+                factor.factorize(&[]).unwrap();
+                factor
+                    .symbolic
+                    .factorize_numeric_ldlt(
+                        &mut reference,
+                        SparseColMatRef::new(pattern.as_ref(), &values),
+                        Side::Upper,
+                        LdltRegularization {
+                            dynamic_regularization_signs: Some(&signs),
+                            dynamic_regularization_delta: threshold,
+                            dynamic_regularization_epsilon: threshold,
+                        },
+                        factor.parallelism,
+                        MemStack::new(&mut scratch),
+                        Default::default(),
+                    )
+                    .unwrap();
+                assert_eq!(factor.factor_values, reference);
+            }
         }
     }
 }

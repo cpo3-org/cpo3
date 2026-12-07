@@ -4,7 +4,11 @@ use std::{ffi::c_void, path::PathBuf, ptr::NonNull, sync::OnceLock};
 
 use libloading::Library;
 
-use super::{LinearSystemError, TriangleSource, library_error};
+use super::{
+    LinearSystemError, TriangleSource,
+    backend::{LinearSolverBackend, RefinementAction, RefinementReport, RefinementStatus},
+    library_error,
+};
 use crate::CscMatrix;
 
 // Must match Cpo3CholmodApi in cholmod.c. CHOLMOD structs stay opaque to Rust.
@@ -155,8 +159,15 @@ unsafe extern "C" {
         status: *mut i32,
     ) -> *mut c_void;
     fn cpo3_cholmod_free(solver: *mut c_void);
-    fn cpo3_cholmod_factor(solver: *mut c_void) -> i32;
+    fn cpo3_cholmod_factor(solver: *mut c_void, bound: f64, min_pivot: *mut f64) -> i32;
     fn cpo3_cholmod_solve(solver: *mut c_void, columns: usize, rhs: *mut f64) -> i32;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Regularization {
+    None,
+    Pivots,
+    PivotsAndPositiveDiagonal,
 }
 
 pub(super) struct CholmodFactorization {
@@ -167,14 +178,22 @@ pub(super) struct CholmodFactorization {
     values: Vec<f64>,
     source: TriangleSource,
     dim: usize,
+    // Once enabled, keep using dbound but recompute its size at each KKT update.
+    regularization: Regularization,
+    bound: f64,
+    min_pivot: f64,
 }
 
-impl CholmodFactorization {
-    pub(super) fn new(
+impl LinearSolverBackend for CholmodFactorization {
+    fn analyze(
         matrix: CscMatrix,
         variable_positions: &[usize],
+        signs: &[i8],
         threads: usize,
     ) -> Result<Self, LinearSystemError> {
+        // CHOLMOD bounds the magnitude of D using the computed pivot signs.
+        // It has no input for the expected signs of the quasi-definite system.
+        debug_assert_eq!(signs.len(), matrix.rows());
         let cholmod = cholmod()?;
         let threads = i32::try_from(threads)
             .map_err(|_| LinearSystemError::Unavailable("CHOLMOD threads must fit i32".into()))?;
@@ -207,17 +226,83 @@ impl CholmodFactorization {
             values,
             source,
             dim,
+            regularization: Regularization::None,
+            bound: 0.0,
+            min_pivot: f64::INFINITY,
         })
     }
 
+    fn factorize(&mut self, entries: &[f64]) -> Result<(), LinearSystemError> {
+        self.source.gather(entries, &mut self.values);
+        if self.regularization == Regularization::PivotsAndPositiveDiagonal {
+            for &(slot, _) in self.source.entries.iter().take(self.dim) {
+                let x = &mut self.values[slot];
+                if *x > 0.0 {
+                    *x = x.max(f64::EPSILON.sqrt());
+                }
+            }
+        }
+        // A diagonal system has no elimination error to repair.
+        self.bound = if self.values.len() == self.dim {
+            0.0
+        } else {
+            pivot_bound(entries, self.dim)
+        };
+        self.factor_numeric()
+    }
+
+    fn observe_refinement(&mut self, report: &RefinementReport) -> RefinementAction {
+        // Activate protection only when dbound can change a pivot.
+        if self.regularization == Regularization::None
+            && self.min_pivot < self.bound
+            && report.iterations > 0
+            && report.status != RefinementStatus::Converged
+        {
+            // In a coupled system dbound can become much smaller than
+            // √ε. Protect the positive block separately while keeping
+            // the scale-sensitive bound for the remaining pivots.
+            self.regularization = if self.source.entries.len() > self.dim {
+                Regularization::PivotsAndPositiveDiagonal
+            } else {
+                Regularization::Pivots
+            };
+            return RefinementAction::Refactor;
+        }
+        RefinementAction::Accept
+    }
+
+    fn solve_in_place(&mut self, rhs: &mut [f64], columns: usize) -> Result<(), LinearSystemError> {
+        // SAFETY: The dispatcher validates dim * columns entries; columns is one or two.
+        check(unsafe { cpo3_cholmod_solve(self.handle.as_ptr(), columns, rhs.as_mut_ptr()) })
+    }
+}
+
+// KKT updates list diagonals first, then the changing cone couplings.
+// Large couplings can coexist with accurately resolved reciprocal pivots.
+// Use the geometric mean of eps and the reciprocal coupling scale,
+// with a machine-precision floor in the equilibrated coordinates.
+fn pivot_bound(entries: &[f64], dim: usize) -> f64 {
+    let scale = entries
+        .iter()
+        .skip(dim)
+        .fold(1.0_f64, |scale, v| scale.max(v.abs()));
+    (f64::EPSILON.sqrt() / scale.sqrt()).max(f64::EPSILON)
+}
+
+impl CholmodFactorization {
     pub(super) fn dim(&self) -> usize {
         self.dim
     }
 
-    pub(super) fn factor(&mut self, factorizations: &mut usize) -> Result<(), LinearSystemError> {
-        *factorizations += 1;
-        // SAFETY: The handle and its fixed CSC buffers are live and uniquely owned.
-        check(unsafe { cpo3_cholmod_factor(self.handle.as_ptr()) })
+    fn factor_numeric(&mut self) -> Result<(), LinearSystemError> {
+        let bound = if self.regularization == Regularization::None {
+            0.0
+        } else {
+            self.bound
+        };
+        // SAFETY: The handle, its CSC buffers and the pivot output are live
+        // and uniquely owned for the duration of the call.
+        check(unsafe { cpo3_cholmod_factor(self.handle.as_ptr(), bound, &mut self.min_pivot) })
     }
 
     pub(super) fn refactor_entries(
@@ -225,17 +310,17 @@ impl CholmodFactorization {
         entries: &[f64],
         factorizations: &mut usize,
     ) -> Result<(), LinearSystemError> {
-        self.source.gather(entries, &mut self.values);
-        self.factor(factorizations)
-    }
-
-    pub(super) fn solve_in_place(
-        &mut self,
-        rhs: &mut [f64],
-        columns: usize,
-    ) -> Result<(), LinearSystemError> {
-        // SAFETY: The dispatcher validates dim * columns entries; columns is one or two.
-        check(unsafe { cpo3_cholmod_solve(self.handle.as_ptr(), columns, rhs.as_mut_ptr()) })
+        *factorizations += 1;
+        match self.factorize(entries) {
+            Err(LinearSystemError::Singular)
+                if self.regularization == Regularization::None && self.bound > 0.0 =>
+            {
+                self.regularization = Regularization::Pivots;
+                *factorizations += 1;
+                self.factor_numeric()
+            }
+            result => result,
+        }
     }
 }
 
@@ -267,14 +352,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn coupled_retry_separates_the_positive_floor_from_dbound() {
+        if !available() {
+            return;
+        }
+        let matrix =
+            CscMatrix::new(2, 2, vec![0, 1, 3], vec![0, 0, 1], vec![1e-12, 4.0, -1e-12]).unwrap();
+        let mut factor = CholmodFactorization::analyze(matrix, &[0, 2, 1], &[1, -1], 1).unwrap();
+        let entries = [1e-12, -1e-12, 4.0];
+        factor.factorize(&entries).unwrap();
+        let report = RefinementReport {
+            initial_error: 1.0,
+            final_error: 0.9,
+            iterations: 2,
+            status: RefinementStatus::Stalled,
+        };
+        assert_eq!(
+            factor.observe_refinement(&report),
+            RefinementAction::Refactor
+        );
+        factor.factorize(&entries).unwrap();
+        let floor = f64::EPSILON.sqrt();
+        assert_eq!(factor.bound, floor / 2.0);
+        assert_eq!(factor.values, [floor, 4.0, -1e-12]);
+    }
+
+    #[test]
+    fn pivot_bound_scales_only_with_changing_off_diagonals() {
+        let bound = f64::EPSILON.sqrt();
+        assert_eq!(pivot_bound(&[1e20, -1.0], 2), bound);
+        assert_eq!(pivot_bound(&[1e20, -1.0, -4.0], 2), bound / 2.0);
+        assert_eq!(pivot_bound(&[1.0, -1.0, 1e20], 2), f64::EPSILON);
+    }
+
+    #[test]
     fn refactor_recovers_after_a_zero_pivot() {
         if !available() {
             return;
         }
         let mut factor =
-            CholmodFactorization::new(CscMatrix::identity(2).unwrap(), &[0, 1], 1).unwrap();
+            CholmodFactorization::analyze(CscMatrix::identity(2).unwrap(), &[0, 1], &[1, 1], 1)
+                .unwrap();
         let mut count = 0;
-        factor.factor(&mut count).unwrap();
+        factor.refactor_entries(&[1.0, 1.0], &mut count).unwrap();
         assert!(matches!(
             factor.refactor_entries(&[1.0, 0.0], &mut count),
             Err(LinearSystemError::Singular)
@@ -284,5 +404,59 @@ mod tests {
         factor.solve_in_place(&mut rhs, 1).unwrap();
         assert_eq!(rhs, [2.0, -2.0]);
         assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn zero_pivot_retries_once_with_cholmods_bound() {
+        if !available() {
+            return;
+        }
+        let matrix =
+            CscMatrix::from_triplets(2, 2, vec![0, 0, 1], vec![0, 1, 1], vec![1.0; 3]).unwrap();
+        let mut factor = CholmodFactorization::analyze(matrix, &[0, 2], &[1, 1], 1).unwrap();
+        let mut count = 0;
+        factor.refactor_entries(&[1.0, 1.0], &mut count).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(factor.min_pivot, f64::EPSILON.sqrt());
+        assert_eq!(factor.values, [1.0; 3]);
+        factor.refactor_entries(&[1.0, 1.0], &mut count).unwrap();
+        assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn refinement_only_retries_when_the_bound_can_change_a_pivot() {
+        if !available() {
+            return;
+        }
+        let matrix =
+            CscMatrix::from_triplets(2, 2, vec![0, 0, 1], vec![0, 1, 1], vec![1.0, 1e-12, -1.0])
+                .unwrap();
+        let mut factor = CholmodFactorization::analyze(matrix, &[0, 2], &[1, -1], 1).unwrap();
+        let mut report = RefinementReport {
+            initial_error: 1.0,
+            final_error: 0.9,
+            iterations: 2,
+            status: RefinementStatus::Stalled,
+        };
+        factor.factorize(&[1.0, -1.0]).unwrap();
+        assert_eq!(factor.observe_refinement(&report), RefinementAction::Accept);
+        factor.factorize(&[1.0, -1e-12]).unwrap();
+        report.status = RefinementStatus::Converged;
+        assert_eq!(factor.observe_refinement(&report), RefinementAction::Accept);
+        report.status = RefinementStatus::IterationLimit;
+        report.iterations = 0;
+        assert_eq!(factor.observe_refinement(&report), RefinementAction::Accept);
+        report.status = RefinementStatus::Diverged;
+        report.iterations = 1;
+        assert_eq!(
+            factor.observe_refinement(&report),
+            RefinementAction::Refactor
+        );
+        assert_eq!(factor.observe_refinement(&report), RefinementAction::Accept);
+        factor.factorize(&[1.0, -1e-12]).unwrap();
+        assert_eq!(factor.min_pivot, f64::EPSILON.sqrt());
+        let mut rhs = [0.0, 1.0];
+        factor.solve_in_place(&mut rhs, 1).unwrap();
+        assert!(rhs[1] < 0.0);
     }
 }

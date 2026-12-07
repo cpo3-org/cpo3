@@ -15,19 +15,6 @@ use crate::{
 };
 use thiserror::Error;
 
-/// The backward error that refinement must reach on rows of coupled cone
-/// blocks, when `refine_tol` is looser.
-///
-/// The slack of a step comes from linearized complementarity, so the KKT
-/// residual of a cone row enters the primal residual of the next iterate
-/// directly. Near the boundary of a second-order cone the factorization of
-/// its block loses accuracy like the condition of `H`, whose largest
-/// eigenvalue grows like `1 / mu`. A residual allowed at `refine_tol` then
-/// stalls the primal residual near `refine_tol`, which grows as `mu` falls.
-/// Rounding in the residual itself is about `eps` relative to the row's
-/// normalizer, so this target stays attainable.
-const COUPLED_REFINE_TOL: f64 = 1e-13;
-
 /// Failures while assembling or solving a shifted KKT system.
 #[derive(Clone, Debug, Error, PartialEq)]
 pub(crate) enum KktError {
@@ -69,72 +56,8 @@ pub(crate) struct KktCache {
     constant_rhs: Vec<f64>,
     /// Its latest solution, retained across outer iterations of this solve.
     direction: Vec<f64>,
-    /// Retain ownership of the preceding seed until the outer step succeeds.
-    direction_before_step: Option<Vec<f64>>,
-    /// Adaptive diagonal clamp, applied only to the preconditioner.
-    pub(crate) clamp: ClampPolicy,
     /// Numeric dispatches, including failed initial factorizations.
     factorizations: usize,
-}
-
-/// Persistent clamp state and its adjustment rules across outer steps.
-#[derive(Default)]
-pub(crate) struct ClampPolicy {
-    floor: Option<f64>,
-}
-
-impl ClampPolicy {
-    const MINIMUM: f64 = 1e-20;
-    const MAXIMUM: f64 = 1e-4;
-
-    pub(crate) fn start_step(&mut self, initial: f64) -> f64 {
-        let floor = self.floor.unwrap_or(initial).max(Self::MINIMUM);
-        self.floor = Some(floor);
-        floor
-    }
-
-    pub(crate) fn floor(&self) -> f64 {
-        self.floor.expect("start_step initializes the clamp")
-    }
-
-    fn increase(&mut self) -> f64 {
-        let floor = self.floor();
-        let next = (floor * 10.0).min(Self::MAXIMUM);
-        self.floor = Some(next);
-        next
-    }
-
-    /// Preserve the x10 grid while skipping clamps that cannot change the matrix.
-    pub(crate) fn retry(&mut self, nonbinding_limit: f64) -> Option<f64> {
-        while self.floor() < Self::MAXIMUM {
-            let next = self.increase();
-            if next > nonbinding_limit {
-                return Some(next);
-            }
-        }
-        None
-    }
-
-    pub(crate) fn accepted_step(
-        &mut self,
-        starting_floor: f64,
-        before: LinearAlgebraStats,
-        after: LinearAlgebraStats,
-    ) {
-        let clamp_limited = after.refinement_clamp_limited > before.refinement_clamp_limited;
-        let solve_limited = after.refinement_solve_limited > before.refinement_solve_limited;
-        if solve_limited && !clamp_limited {
-            self.increase();
-        } else if self.floor() == starting_floor
-            && ((clamp_limited && !solve_limited)
-                || after.refinement_settled == before.refinement_settled)
-        {
-            // A retry prevents immediate relaxation after an accepted step.
-            let floor = self.floor();
-            let next = (floor / 10.0).max(Self::MINIMUM);
-            self.floor = Some(next);
-        }
-    }
 }
 
 /// The reduced KKT matrix pattern: bound rows are eliminated by Schur
@@ -154,8 +77,6 @@ struct KktWorkspace {
     /// Full-system residual used for the first correction of a warm start.
     initial_residual: Vec<f64>,
     refinement: RefinementWorkspace,
-    /// The perturbation is shared by every RHS of the current factorization.
-    perturbation_ready: bool,
     /// Coupled KKT entries of the latest scaling, refreshed by each `prepare`.
     coupling: Coupling,
 }
@@ -236,7 +157,7 @@ impl KktCache {
         Self::default()
     }
 
-    /// Factorize the clamped preconditioner `[P + shift I, A^T; A, -(H + ...)]`
+    /// Factorize the preconditioner `[P + shift I, A^T; A, -(H + ...)]`
     /// whose stored `(2,2)` diagonal is `-factor_diagonal` and whose coupled
     /// entries come from `scaling`, reusing the cached pattern and symbolic
     /// analysis when present.
@@ -248,7 +169,6 @@ impl KktCache {
         factor_diagonal: &[f64],
         kkt: &KktSettings,
     ) -> Result<(), KktError> {
-        self.workspace.perturbation_ready = false;
         let coupling = &mut self.workspace.coupling;
         scaling.write_kkt_coupling(&mut coupling.off_diagonal, &mut coupling.expansion_diagonal);
         if !coupling.is_finite() {
@@ -257,16 +177,8 @@ impl KktCache {
         match (self.factorization.as_mut(), self.pattern.as_ref()) {
             (Some(factorization), Some(pattern)) => {
                 factorization.set_strict_refinement(kkt.strict_refinement);
-                factorization.set_clamp_floor(kkt.diagonal_floor);
                 factorization.update_and_refactor(&mut self.factorizations, |values| {
-                    pattern.write_values(
-                        values,
-                        |index| index,
-                        shift,
-                        factor_diagonal,
-                        coupling,
-                        kkt.diagonal_floor,
-                    )
+                    pattern.write_values(values, |index| index, shift, factor_diagonal, coupling)
                 })?;
             }
             _ => {
@@ -276,11 +188,14 @@ impl KktCache {
                     shift,
                     factor_diagonal,
                     coupling,
-                    kkt.diagonal_floor,
                     kkt.eliminate_bound_rows,
                 )?;
-                let factorization =
-                    Factorization::prepare(k, &pattern.layout.variable_positions, kkt)?;
+                let factorization = Factorization::prepare(
+                    k,
+                    &pattern.layout.variable_positions,
+                    &pattern.pivot_signs(coupling),
+                    kkt,
+                )?;
                 self.pattern = Some(pattern);
                 self.factorization = Some(factorization);
                 self.factorization
@@ -302,32 +217,36 @@ impl KktCache {
         d_factor: &[f64],
         rhs: &[f64],
     ) -> Result<Vec<f64>, LinearSystemError> {
-        self.workspace.solve(
-            self.pattern
-                .as_ref()
-                .expect("prepare stores the KKT layout"),
-            problem,
-            self.factorization
-                .as_mut()
-                .expect("prepare stores the KKT factors"),
-            scaling,
-            shift,
-            d_diagonal,
-            d_factor,
-            rhs,
-            None,
-        )
+        let pattern = self
+            .pattern
+            .as_ref()
+            .expect("prepare stores the KKT layout");
+        self.factorization
+            .as_mut()
+            .expect("prepare stores the KKT factors")
+            .with_refactor(&mut self.factorizations, |factorization| {
+                self.workspace.solve(
+                    pattern,
+                    problem,
+                    factorization,
+                    scaling,
+                    shift,
+                    d_diagonal,
+                    d_factor,
+                    rhs,
+                    None,
+                )
+            })
     }
 
-    /// Refresh the constant column and solve the predictor together, retaining
-    /// the accepted step's constant-column seed.
+    /// Refresh the constant column and solve the predictor together, using
+    /// the previous constant column as a seed.
     pub(crate) fn prepare_direction(
         &mut self,
         problem: &Problem,
         scaling: &ConeScaling<'_>,
         shift: f64,
         d_diagonal: &[f64],
-        d_factor: &[f64],
         predictor_rhs: &[f64],
     ) -> Result<Vec<f64>, LinearSystemError> {
         let n = problem.variable_count();
@@ -346,43 +265,26 @@ impl KktCache {
             .factorization
             .as_mut()
             .expect("prepare stores the KKT factors");
-        let (next, predictor) = self.workspace.solve_pair(
-            pattern,
-            problem,
-            factorization,
-            scaling,
-            shift,
-            d_diagonal,
-            d_factor,
-            &self.constant_rhs,
-            initial,
-            predictor_rhs,
-        )?;
-        self.direction_before_step = Some(std::mem::replace(&mut self.direction, next));
+        let (next, predictor) =
+            factorization.with_refactor(&mut self.factorizations, |factorization| {
+                self.workspace.solve_pair(
+                    pattern,
+                    problem,
+                    factorization,
+                    scaling,
+                    shift,
+                    d_diagonal,
+                    &self.constant_rhs,
+                    initial,
+                    predictor_rhs,
+                )
+            })?;
+        self.direction = next;
         Ok(predictor)
     }
 
     pub(crate) fn direction(&self) -> &[f64] {
         &self.direction
-    }
-
-    /// Commit the new constant column, or restore the seed of a failed step.
-    pub(crate) fn finish_step(&mut self, accepted: bool) {
-        if let Some(previous) = self.direction_before_step.take()
-            && !accepted
-        {
-            self.direction = previous;
-        }
-    }
-
-    pub(crate) fn nonbinding_floor_limit(&self, mu: f64) -> f64 {
-        self.pattern.as_ref().map_or(0.0, |pattern| {
-            pattern
-                .layout
-                .p_diagonal
-                .iter()
-                .fold(mu, |bound, p| bound.min(p + mu))
-        })
     }
 
     pub(crate) fn stats(&self) -> LinearAlgebraStats {
@@ -423,9 +325,9 @@ pub(crate) fn solve_shifted_systems(
         .iter()
         .map(|entry| entry + shift)
         .collect::<Vec<_>>();
-    let d_factor = h_diagonal
+    let d_factor = d_diagonal
         .iter()
-        .map(|entry| (entry + shift + regularization).max(kkt.diagonal_floor))
+        .map(|entry| entry + regularization)
         .collect::<Vec<_>>();
     cache.prepare(problem, scaling, shift + regularization, &d_factor, kkt)?;
     right_hand_sides
@@ -434,9 +336,8 @@ pub(crate) fn solve_shifted_systems(
         .collect()
 }
 
-/// Assemble the clamped preconditioner with bound rows folded into the
-/// `(1,1)` block when `eliminate_bound_rows`; `d_diagonal` is already clamped,
-/// returning the initial matrix and its fixed layout.
+/// Assemble the preconditioner and its fixed layout, folding singleton
+/// bound rows into the primal block when requested.
 /// Subsequent factorization updates use `KktPattern::write_values` directly.
 fn assemble_preconditioner(
     problem: &Problem,
@@ -444,7 +345,6 @@ fn assemble_preconditioner(
     shift: f64,
     d_diagonal: &[f64],
     coupling: &Coupling,
-    diagonal_floor: f64,
     eliminate_bound_rows: bool,
 ) -> Result<(CscMatrix, KktPattern), KktError> {
     if d_diagonal.len() != problem.constraint_count()
@@ -476,17 +376,27 @@ fn assemble_preconditioner(
         shift,
         d_diagonal,
         coupling,
-        diagonal_floor,
     );
     Ok((matrix, pattern))
 }
 
 impl KktPattern {
-    /// Write every variable entry, in [`KktLayout::variable_positions`]
-    /// order. Clamp the full primal diagonal before adding singleton Schur
-    /// terms; `d_diagonal` contains the already clamped factor dual diagonal.
-    /// Coupled entries are written unclamped, so the clamped matrix differs
-    /// from the true one only on its diagonal.
+    /// Signs in assembled order, after bound elimination and before backend ordering.
+    fn pivot_signs(&self, coupling: &Coupling) -> Vec<i8> {
+        let kept = self.variable_count + self.bound_rows.kept.len();
+        let mut signs = Vec::with_capacity(kept + self.layout.expansion);
+        signs.resize(self.variable_count, 1);
+        signs.resize(kept, -1);
+        signs.extend(
+            coupling
+                .expansion_diagonal
+                .iter()
+                .map(|&d| if d > 0.0 { 1 } else { -1 }),
+        );
+        signs
+    }
+
+    /// Write the variable entries in [`KktLayout::variable_positions`] order.
     fn write_values(
         &self,
         values: &mut [f64],
@@ -494,7 +404,6 @@ impl KktPattern {
         shift: f64,
         d_diagonal: &[f64],
         coupling: &Coupling,
-        delta: f64,
     ) {
         let n = self.variable_count;
         let constraint_end = n + self.bound_rows.kept.len();
@@ -506,7 +415,7 @@ impl KktPattern {
         );
         for index in 0..dim {
             values[position(index)] = if index < n {
-                (self.layout.p_diagonal[index] + shift).max(delta)
+                self.layout.p_diagonal[index] + shift
             } else if index < constraint_end {
                 -d_diagonal[self.bound_rows.kept[index - n]]
             } else {
@@ -605,8 +514,7 @@ impl KktPattern {
 }
 
 impl KktWorkspace {
-    /// Refine against the full true system while applying the clamped
-    /// preconditioner, with or without singleton elimination.
+    /// Refine against the full shifted system, including eliminated rows.
     #[allow(clippy::too_many_arguments)]
     fn solve(
         &mut self,
@@ -631,8 +539,7 @@ impl KktWorkspace {
                 self.initial_residual.extend_from_slice(rhs);
                 KktOperator::shifted(problem, scaling, shift, d_diagonal)
                     .subtract((x, y), &mut self.initial_residual);
-                // z <- z + M^-1 (rhs - K z). Keeping z preserves components
-                // that the diagonally clamped preconditioner corrects slowly.
+                // Warm start with z <- z + M^-1 (rhs - K z).
                 let mut solution = pattern.solve_preconditioner(
                     factorization,
                     d_factor,
@@ -668,7 +575,6 @@ impl KktWorkspace {
         scaling: &ConeScaling<'_>,
         shift: f64,
         d_diagonal: &[f64],
-        d_factor: &[f64],
         first_rhs: &[f64],
         first_seed: Option<(&[f64], &[f64])>,
         second_rhs: &[f64],
@@ -688,7 +594,7 @@ impl KktWorkspace {
         };
         let (mut first, second) = pattern.solve_preconditioner_pair(
             factorization,
-            d_factor,
+            d_diagonal,
             first_correction,
             second_rhs,
             &mut self.reduced,
@@ -705,7 +611,7 @@ impl KktWorkspace {
             scaling,
             shift,
             d_diagonal,
-            d_factor,
+            d_diagonal,
             first_rhs,
             first,
         )?;
@@ -716,7 +622,7 @@ impl KktWorkspace {
             scaling,
             shift,
             d_diagonal,
-            d_factor,
+            d_diagonal,
             second_rhs,
             second,
         )?;
@@ -739,31 +645,7 @@ impl KktWorkspace {
         let reduced = &mut self.reduced;
         let mut stats = LinearAlgebraStats::default();
         let workspace = &mut self.refinement;
-        if !self.perturbation_ready {
-            workspace.perturbation.clear();
-            let floor = factorization.settings().diagonal_floor;
-            if floor > shift {
-                workspace.perturbation.extend(
-                    pattern
-                        .layout
-                        .p_diagonal
-                        .iter()
-                        .map(|p| (floor - (p + shift)).max(0.0)),
-                );
-                workspace.perturbation.extend(
-                    d_diagonal
-                        .iter()
-                        .zip(d_factor)
-                        .map(|(target, factor)| target - factor),
-                );
-            }
-            self.perturbation_ready = true;
-        }
         let operator = KktOperator::shifted(problem, scaling, shift, d_diagonal);
-        // Scaling a row's normalizer by this factor makes it meet
-        // COUPLED_REFINE_TOL whenever refine_tol does.
-        let coupled_factor = (COUPLED_REFINE_TOL / factorization.settings().refine_tol).min(1.0);
-        let n = pattern.variable_count;
         let result = refine_with(
             rhs,
             initial,
@@ -772,7 +654,6 @@ impl KktWorkspace {
             |solution, rhs, out| operator.residual(rhs, solution, out),
             |solution, rhs, residual, denominator| {
                 operator.residual_and_denominator(rhs, solution, residual, denominator);
-                scaling.scale_coupled_rows(&mut denominator[n..], coupled_factor);
             },
             |residual, out| {
                 pattern.solve_preconditioner_into(factorization, d_factor, residual, out, reduced)
@@ -780,6 +661,7 @@ impl KktWorkspace {
             &mut stats,
         );
         factorization.stats_mut().absorb(stats);
+        factorization.observe_refinement(workspace);
         result
     }
 }
@@ -789,6 +671,35 @@ mod cache_tests {
     use super::*;
     use crate::{Cone, LinearSolver};
     use approx::assert_relative_eq;
+
+    #[test]
+    fn pivot_signs_follow_eliminated_bounds_and_expanded_cones() {
+        let problem = Problem::new(
+            None,
+            vec![1.0],
+            CscMatrix::from_triplets(7, 1, vec![1], vec![0], vec![1.0]).unwrap(),
+            vec![1.0; 7],
+            vec![Cone::Zero(1), Cone::Nonnegative(1), Cone::SecondOrder(5)],
+        )
+        .unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
+        let scaling = geometry.identity_scaling();
+        let mut cache = KktCache::new();
+        let settings = KktSettings {
+            eliminate_bound_rows: true,
+            ..KktSettings::new(LinearSolver::Faer)
+        };
+        cache
+            .prepare(&problem, &scaling, 1.0, &[2.0; 7], &settings)
+            .unwrap();
+        let signs = cache
+            .pattern
+            .as_ref()
+            .unwrap()
+            .pivot_signs(&cache.workspace.coupling);
+        // Primal, equality, five SOC rows, and the two expansion rows.
+        assert_eq!(signs, [1, -1, -1, -1, -1, -1, -1, -1, 1]);
+    }
 
     #[test]
     fn cached_diagonal_updates_preserve_full_and_reduced_solves() {
@@ -843,34 +754,6 @@ mod cache_tests {
     }
 
     #[test]
-    fn clamp_adjustment_uses_only_the_current_steps_diagnostics() {
-        let before = LinearAlgebraStats {
-            refinement_clamp_limited: 3,
-            refinement_solve_limited: 4,
-            refinement_settled: 5,
-            ..LinearAlgebraStats::default()
-        };
-        for (clamp, solve, settled, factor) in [
-            (0, 0, 0, 0.1),
-            (0, 0, 1, 1.0),
-            (1, 0, 1, 0.1),
-            (0, 1, 1, 10.0),
-            (1, 1, 1, 1.0),
-        ] {
-            let mut policy = ClampPolicy::default();
-            let start = policy.start_step(1e-8);
-            let after = LinearAlgebraStats {
-                refinement_clamp_limited: before.refinement_clamp_limited + clamp,
-                refinement_solve_limited: before.refinement_solve_limited + solve,
-                refinement_settled: before.refinement_settled + settled,
-                ..before
-            };
-            policy.accepted_step(start, before, after);
-            approx::assert_abs_diff_eq!(policy.floor() / start, factor, epsilon = 1e-14);
-        }
-    }
-
-    #[test]
     fn failed_factorization_retains_workspace_and_can_be_retried() {
         let problem = Problem::new(
             None,
@@ -883,10 +766,7 @@ mod cache_tests {
         let geometry = CompositeCone::new(&problem).unwrap();
         let scaling = geometry.identity_scaling();
         // Faer rejects zero pivots here; PARDISO may perturb them and succeed.
-        let settings = KktSettings {
-            diagonal_floor: 0.0,
-            ..KktSettings::new(LinearSolver::Faer)
-        };
+        let settings = KktSettings::new(LinearSolver::Faer);
         let mut cache = KktCache::new();
         for attempts in 1..=2 {
             cache
@@ -897,7 +777,6 @@ mod cache_tests {
             assert!(cache.factorization.is_some());
             assert_eq!(cache.stats().factorizations, attempts);
         }
-        assert_eq!(cache.nonbinding_floor_limit(0.1), 0.1);
         cache
             .prepare(&problem, &scaling, 1.0, &[1.0], &settings)
             .unwrap();
@@ -906,40 +785,6 @@ mod cache_tests {
             .unwrap();
         assert_eq!(result, vec![2.0, -1.0]);
         assert_eq!(cache.stats().factorizations, 3);
-    }
-
-    #[test]
-    fn rejected_step_restores_the_accepted_direction() {
-        let problem = Problem::new(
-            None,
-            vec![-2.0],
-            CscMatrix::zeros(1, 1).unwrap(),
-            vec![1.0],
-            vec![Cone::Zero(1)],
-        )
-        .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
-        let scaling = geometry.identity_scaling();
-        let settings = KktSettings::new(LinearSolver::Faer);
-        let mut cache = KktCache::new();
-        for (shift, accepted, expected) in [
-            (1.0, false, vec![]),
-            (1.0, true, vec![2.0, -1.0]),
-            (2.0, false, vec![2.0, -1.0]),
-            (2.0, true, vec![1.0, -0.5]),
-        ] {
-            cache
-                .prepare(&problem, &scaling, shift, &[shift], &settings)
-                .unwrap();
-            cache
-                .prepare_direction(&problem, &scaling, shift, &[shift], &[shift], &[0.0; 2])
-                .unwrap();
-            assert_eq!(cache.direction(), &[2.0 / shift, -1.0 / shift]);
-            cache.finish_step(accepted);
-            assert_eq!(cache.direction(), expected);
-        }
-        assert_eq!(cache.stats().factorizations, 4);
-        assert_eq!(cache.stats().primary_solves, 8);
     }
 
     #[test]
@@ -973,10 +818,9 @@ mod cache_tests {
                 let (mut separate, mut paired) = (KktCache::new(), KktCache::new());
                 for shift in [0.3_f64, 0.1] {
                     let target = [shift, shift + 0.2, shift + 0.4];
-                    let factor = target.map(|d| d.max(0.4));
                     for cache in [&mut separate, &mut paired] {
                         cache
-                            .prepare(&problem, &scaling, shift, &factor, &settings)
+                            .prepare(&problem, &scaling, shift, &target, &settings)
                             .unwrap();
                     }
                     let data_rhs = [1.0, -2.0, 1.0, 0.0, 2.0];
@@ -991,17 +835,17 @@ mod cache_tests {
                             &scaling,
                             shift,
                             &target,
-                            &factor,
+                            &target,
                             &data_rhs,
                             seed,
                         )
                         .unwrap();
                     separate.direction = next;
                     let expected = separate
-                        .solve(&problem, &scaling, shift, &target, &factor, &rhs)
+                        .solve(&problem, &scaling, shift, &target, &target, &rhs)
                         .unwrap();
                     let actual = paired
-                        .prepare_direction(&problem, &scaling, shift, &target, &factor, &rhs)
+                        .prepare_direction(&problem, &scaling, shift, &target, &rhs)
                         .unwrap();
                     assert_relative_eq!(actual, expected, max_relative = 1e-12);
                     assert_relative_eq!(
@@ -1010,91 +854,42 @@ mod cache_tests {
                         max_relative = 1e-12
                     );
                     assert_eq!(paired.stats(), separate.stats());
-                    separate.finish_step(true);
-                    paired.finish_step(true);
                 }
             }
         }
     }
 
     #[test]
-    fn refinement_solves_the_true_system_with_a_clamped_primal_diagonal() {
+    fn tiny_shift_is_preserved_on_initial_and_cached_factorizations() {
         let problem = Problem::new(
-            Some(CscMatrix::from_triplets(1, 1, vec![0], vec![0], vec![1e-14]).unwrap()),
+            None,
             vec![0.0],
-            CscMatrix::identity(1).unwrap(),
+            CscMatrix::zeros(1, 1).unwrap(),
             vec![0.0],
-            vec![Cone::Nonnegative(1)],
+            vec![Cone::Zero(1)],
         )
         .unwrap();
         let geometry = CompositeCone::new(&problem).unwrap();
         let scaling = geometry.identity_scaling();
-        let settings = KktSettings::from(&crate::Settings {
-            eliminate_bounds: false,
-            refine_init_reg: 1e-6,
-            refine_tol: 1e-12,
-            ..crate::Settings::default()
-        });
+        let settings = KktSettings::new(LinearSolver::Faer);
         let mut cache = KktCache::new();
-        cache
-            .prepare(&problem, &scaling, 0.0, &[1.0], &settings)
-            .unwrap();
-        let solution = cache
-            .solve(
-                &problem,
-                &scaling,
-                0.0,
-                &[1.0],
-                &[1.0],
-                &[2.0 + 1e-14, -1.0],
-            )
-            .unwrap();
-        assert!((solution[0] - 1.0).abs() < 1e-10);
-        assert!((solution[1] - 2.0).abs() < 1e-10);
-        assert!(cache.stats().refinement_solves > 0);
-    }
-
-    #[test]
-    fn perturbation_is_reused_and_invalidated_after_refactorization() {
-        let problem = Problem::new(
-            Some(CscMatrix::identity(1).unwrap()),
-            vec![0.0],
-            CscMatrix::identity(1).unwrap(),
-            vec![0.0],
-            vec![Cone::Nonnegative(1)],
-        )
-        .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
-        let scaling = geometry.identity_scaling();
-        let shift = 0.1;
-        let target = [0.15_f64];
-        let mut cache = KktCache::new();
-        for floor in [0.5, 0.3, 1e-12] {
-            let settings = KktSettings {
-                diagonal_floor: floor,
-                ..KktSettings::new(LinearSolver::Faer)
-            };
-            let factor = [target[0].max(floor)];
+        for shift in [f64::EPSILON, 2.0 * f64::EPSILON] {
+            let diagonal = [shift];
             cache
-                .prepare(&problem, &scaling, shift, &factor, &settings)
+                .prepare(&problem, &scaling, shift, &diagonal, &settings)
                 .unwrap();
-            assert!(!cache.workspace.perturbation_ready);
-            for rhs in [[1.0, 2.0], [-3.0, 1.0]] {
-                let result = cache
-                    .solve(&problem, &scaling, shift, &target, &factor, &rhs)
-                    .unwrap();
-                assert!((1.1 * result[0] + result[1] - rhs[0]).abs() < 1e-5);
-                assert!((result[0] - 0.15 * result[1] - rhs[1]).abs() < 1e-5);
-                assert!(cache.workspace.perturbation_ready);
-                if floor > shift {
-                    assert_eq!(
-                        cache.workspace.refinement.perturbation,
-                        vec![0.0, target[0] - factor[0]]
-                    );
-                } else {
-                    assert!(cache.workspace.refinement.perturbation.is_empty());
-                }
-            }
+            let solution = cache
+                .solve(
+                    &problem,
+                    &scaling,
+                    shift,
+                    &diagonal,
+                    &diagonal,
+                    &[shift, shift],
+                )
+                .unwrap();
+            assert_eq!(solution, [1.0, -1.0]);
+            assert_eq!(cache.stats().refinement_solves, 0);
         }
     }
 }
