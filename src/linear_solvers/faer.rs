@@ -1,6 +1,6 @@
 //! FAER factorization adapter.
 
-use super::{LinearSystemError, TriangleSource};
+use super::{LinearSystemError, TriangleSource, backend::LinearSolverBackend};
 use crate::CscMatrix;
 use ::faer::{
     Conj, MatMut, Par, Side,
@@ -25,12 +25,15 @@ pub(super) struct FaerFactorization {
     parallelism: Par,
 }
 
-impl FaerFactorization {
-    pub(super) fn new(
+impl LinearSolverBackend for FaerFactorization {
+    fn analyze(
         matrix: CscMatrix,
         variable_positions: &[usize],
+        signs: &[i8],
         threads: usize,
     ) -> Result<Self, LinearSystemError> {
+        debug_assert_eq!(signs.len(), matrix.rows());
+        debug_assert!(signs.iter().all(|&sign| matches!(sign, -1 | 1)));
         let symbolic = sparse_cholesky::factorize_symbolic_cholesky(
             matrix.as_faer().symbolic(),
             Side::Upper,
@@ -86,11 +89,42 @@ impl FaerFactorization {
         Ok(factorization)
     }
 
-    pub(super) fn dim(&self) -> usize {
-        self.dim
+    fn factorize(&mut self, entries: &[f64]) -> Result<(), LinearSystemError> {
+        self.source.gather(entries, &mut self.values);
+        let matrix = SparseColMatRef::new(self.pattern.as_ref(), &self.values);
+        let stack = MemStack::new(&mut self.scratch);
+        let regularization = LdltRegularization {
+            dynamic_regularization_signs: None,
+            dynamic_regularization_delta: FAER_REGULARIZATION_DELTA,
+            dynamic_regularization_epsilon: FAER_REGULARIZATION_EPSILON,
+        };
+        match self.symbolic.raw() {
+            sparse_cholesky::SymbolicCholeskyRaw::Simplicial(raw) => {
+                sparse_cholesky::simplicial::factorize_simplicial_numeric_ldlt(
+                    &mut self.factor_values,
+                    matrix,
+                    regularization,
+                    raw,
+                    stack,
+                )
+            }
+            sparse_cholesky::SymbolicCholeskyRaw::Supernodal(raw) => {
+                sparse_cholesky::supernodal::factorize_supernodal_numeric_ldlt(
+                    &mut self.factor_values,
+                    matrix,
+                    regularization,
+                    raw,
+                    self.parallelism,
+                    stack,
+                    Default::default(),
+                )
+            }
+        }
+        .map_err(|error| LinearSystemError::Factorization(format!("Faer numeric: {error:?}")))?;
+        Ok(())
     }
 
-    pub(super) fn solve_in_place(
+    fn solve_in_place(
         &mut self,
         vector: &mut [f64],
         columns: usize,
@@ -101,14 +135,11 @@ impl FaerFactorization {
         factor.solve_in_place_with_conj(Conj::No, view, self.parallelism, stack);
         Ok(())
     }
+}
 
-    pub(super) fn refactor_entries(
-        &mut self,
-        entries: &[f64],
-        factorizations: &mut usize,
-    ) -> Result<(), LinearSystemError> {
-        self.source.gather(entries, &mut self.values);
-        self.factor(factorizations)
+impl FaerFactorization {
+    pub(super) fn dim(&self) -> usize {
+        self.dim
     }
 
     /// Cache the input layout expected by Faer's numeric kernel. Preserve the
@@ -158,41 +189,6 @@ impl FaerFactorization {
         self.source = TriangleSource::new(variable_positions, |position| slots[position]);
         permuted
     }
-
-    pub(super) fn factor(&mut self, factorizations: &mut usize) -> Result<(), LinearSystemError> {
-        let matrix = SparseColMatRef::new(self.pattern.as_ref(), &self.values);
-        let stack = MemStack::new(&mut self.scratch);
-        let regularization = LdltRegularization {
-            dynamic_regularization_signs: None,
-            dynamic_regularization_delta: FAER_REGULARIZATION_DELTA,
-            dynamic_regularization_epsilon: FAER_REGULARIZATION_EPSILON,
-        };
-        *factorizations += 1;
-        match self.symbolic.raw() {
-            sparse_cholesky::SymbolicCholeskyRaw::Simplicial(raw) => {
-                sparse_cholesky::simplicial::factorize_simplicial_numeric_ldlt(
-                    &mut self.factor_values,
-                    matrix,
-                    regularization,
-                    raw,
-                    stack,
-                )
-            }
-            sparse_cholesky::SymbolicCholeskyRaw::Supernodal(raw) => {
-                sparse_cholesky::supernodal::factorize_supernodal_numeric_ldlt(
-                    &mut self.factor_values,
-                    matrix,
-                    regularization,
-                    raw,
-                    self.parallelism,
-                    stack,
-                    Default::default(),
-                )
-            }
-        }
-        .map_err(|error| LinearSystemError::Factorization(format!("Faer numeric: {error:?}")))?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -203,8 +199,8 @@ mod tests {
     fn disabled_pivot_replacement_preserves_tiny_signed_pivots() {
         let matrix =
             CscMatrix::from_triplets(2, 2, vec![0, 1], vec![0, 1], vec![1e-20, -1e-20]).unwrap();
-        let mut factor = FaerFactorization::new(matrix, &[], 3).unwrap();
-        factor.factor(&mut 0).unwrap();
+        let mut factor = FaerFactorization::analyze(matrix, &[], &[1, -1], 3).unwrap();
+        factor.factorize(&[]).unwrap();
         assert_eq!(factor.parallelism, Par::Seq);
         let mut rhs = vec![1e-20, 1e-20];
         factor.solve_in_place(&mut rhs, 1).unwrap();
@@ -231,8 +227,10 @@ mod tests {
         .unwrap();
         for threads in [0, 1, 2, 3] {
             let positions = super::super::diagonal_positions(&matrix);
-            let mut factor = FaerFactorization::new(matrix.clone(), &positions, threads).unwrap();
-            factor.factor(&mut 0).unwrap();
+            let mut factor =
+                FaerFactorization::analyze(matrix.clone(), &positions, &vec![1; n], threads)
+                    .unwrap();
+            factor.factorize(&vec![2.0; n]).unwrap();
             assert!(matches!(
                 factor.symbolic.raw(),
                 sparse_cholesky::SymbolicCholeskyRaw::Supernodal(_)
@@ -246,7 +244,7 @@ mod tests {
                 }
             );
             for diagonal in [2.0, 3.0] {
-                factor.refactor_entries(&vec![diagonal; n], &mut 0).unwrap();
+                factor.factorize(&vec![diagonal; n]).unwrap();
                 for columns in [1, 2] {
                     let mut rhs = vec![diagonal + 0.001 * (n - 1) as f64; n * columns];
                     factor.solve_in_place(&mut rhs, columns).unwrap();
@@ -280,8 +278,8 @@ mod tests {
             let matrix = crate::linear_algebra::take_upper_triangle(
                 CscMatrix::from_triplets(n, n, rows, columns, values).unwrap(),
             );
-            let mut factor = FaerFactorization::new(matrix.clone(), &[], 1).unwrap();
-            factor.factor(&mut 0).unwrap();
+            let mut factor = FaerFactorization::analyze(matrix.clone(), &[], &signs, 1).unwrap();
+            factor.factorize(&[]).unwrap();
             assert_eq!(
                 matches!(
                     factor.symbolic.raw(),

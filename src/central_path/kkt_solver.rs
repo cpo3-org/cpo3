@@ -279,8 +279,12 @@ impl KktCache {
                     kkt.diagonal_floor,
                     kkt.eliminate_bound_rows,
                 )?;
-                let factorization =
-                    Factorization::prepare(k, &pattern.layout.variable_positions, kkt)?;
+                let factorization = Factorization::prepare(
+                    k,
+                    &pattern.layout.variable_positions,
+                    &pattern.pivot_signs(coupling),
+                    kkt,
+                )?;
                 self.pattern = Some(pattern);
                 self.factorization = Some(factorization);
                 self.factorization
@@ -302,21 +306,26 @@ impl KktCache {
         d_factor: &[f64],
         rhs: &[f64],
     ) -> Result<Vec<f64>, LinearSystemError> {
-        self.workspace.solve(
-            self.pattern
-                .as_ref()
-                .expect("prepare stores the KKT layout"),
-            problem,
-            self.factorization
-                .as_mut()
-                .expect("prepare stores the KKT factors"),
-            scaling,
-            shift,
-            d_diagonal,
-            d_factor,
-            rhs,
-            None,
-        )
+        let pattern = self
+            .pattern
+            .as_ref()
+            .expect("prepare stores the KKT layout");
+        self.factorization
+            .as_mut()
+            .expect("prepare stores the KKT factors")
+            .with_refactor(&mut self.factorizations, |factorization| {
+                self.workspace.solve(
+                    pattern,
+                    problem,
+                    factorization,
+                    scaling,
+                    shift,
+                    d_diagonal,
+                    d_factor,
+                    rhs,
+                    None,
+                )
+            })
     }
 
     /// Refresh the constant column and solve the predictor together, retaining
@@ -346,18 +355,21 @@ impl KktCache {
             .factorization
             .as_mut()
             .expect("prepare stores the KKT factors");
-        let (next, predictor) = self.workspace.solve_pair(
-            pattern,
-            problem,
-            factorization,
-            scaling,
-            shift,
-            d_diagonal,
-            d_factor,
-            &self.constant_rhs,
-            initial,
-            predictor_rhs,
-        )?;
+        let (next, predictor) =
+            factorization.with_refactor(&mut self.factorizations, |factorization| {
+                self.workspace.solve_pair(
+                    pattern,
+                    problem,
+                    factorization,
+                    scaling,
+                    shift,
+                    d_diagonal,
+                    d_factor,
+                    &self.constant_rhs,
+                    initial,
+                    predictor_rhs,
+                )
+            })?;
         self.direction_before_step = Some(std::mem::replace(&mut self.direction, next));
         Ok(predictor)
     }
@@ -482,6 +494,21 @@ fn assemble_preconditioner(
 }
 
 impl KktPattern {
+    /// Signs in assembled order, after bound elimination and before backend ordering.
+    fn pivot_signs(&self, coupling: &Coupling) -> Vec<i8> {
+        let kept = self.variable_count + self.bound_rows.kept.len();
+        let mut signs = Vec::with_capacity(kept + self.layout.expansion);
+        signs.resize(self.variable_count, 1);
+        signs.resize(kept, -1);
+        signs.extend(
+            coupling
+                .expansion_diagonal
+                .iter()
+                .map(|&d| if d > 0.0 { 1 } else { -1 }),
+        );
+        signs
+    }
+
     /// Write every variable entry, in [`KktLayout::variable_positions`]
     /// order. Clamp the full primal diagonal before adding singleton Schur
     /// terms; `d_diagonal` contains the already clamped factor dual diagonal.
@@ -780,6 +807,7 @@ impl KktWorkspace {
             &mut stats,
         );
         factorization.stats_mut().absorb(stats);
+        factorization.observe_refinement(workspace);
         result
     }
 }
@@ -789,6 +817,35 @@ mod cache_tests {
     use super::*;
     use crate::{Cone, LinearSolver};
     use approx::assert_relative_eq;
+
+    #[test]
+    fn pivot_signs_follow_eliminated_bounds_and_expanded_cones() {
+        let problem = Problem::new(
+            None,
+            vec![1.0],
+            CscMatrix::from_triplets(7, 1, vec![1], vec![0], vec![1.0]).unwrap(),
+            vec![1.0; 7],
+            vec![Cone::Zero(1), Cone::Nonnegative(1), Cone::SecondOrder(5)],
+        )
+        .unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
+        let scaling = geometry.identity_scaling();
+        let mut cache = KktCache::new();
+        let settings = KktSettings {
+            eliminate_bound_rows: true,
+            ..KktSettings::new(LinearSolver::Faer)
+        };
+        cache
+            .prepare(&problem, &scaling, 1.0, &[2.0; 7], &settings)
+            .unwrap();
+        let signs = cache
+            .pattern
+            .as_ref()
+            .unwrap()
+            .pivot_signs(&cache.workspace.coupling);
+        // Primal, equality, five SOC rows, and the two expansion rows.
+        assert_eq!(signs, [1, -1, -1, -1, -1, -1, -1, -1, 1]);
+    }
 
     #[test]
     fn cached_diagonal_updates_preserve_full_and_reduced_solves() {
