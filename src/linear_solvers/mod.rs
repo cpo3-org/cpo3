@@ -2,6 +2,7 @@
 
 #[cfg(all(feature = "accelerate", target_os = "macos"))]
 mod accelerate;
+mod backend;
 #[cfg(feature = "cholmod")]
 mod cholmod;
 mod faer;
@@ -10,6 +11,7 @@ mod pardiso;
 
 #[cfg(all(feature = "accelerate", target_os = "macos"))]
 use self::accelerate::AccelerateFactorization;
+use self::backend::{LinearSolverBackend, RefinementAction, RefinementReport, RefinementStatus};
 #[cfg(feature = "cholmod")]
 use self::cholmod::CholmodFactorization;
 use self::faer::FaerFactorization;
@@ -159,6 +161,7 @@ pub(crate) struct Factorization {
     /// Values of the variable entries, in the order of their positions.
     entries: Vec<f64>,
     inner: FactorizationInner,
+    refactor_requested: bool,
     settings: KktSettings,
     stats: LinearAlgebraStats,
 }
@@ -180,6 +183,7 @@ impl Factorization {
     pub(crate) fn prepare(
         matrix: CscMatrix,
         variable_positions: &[usize],
+        signs: &[i8],
         settings: &KktSettings,
     ) -> Result<Self, LinearSystemError> {
         validate_matrix(&matrix)?;
@@ -196,9 +200,10 @@ impl Factorization {
             .map(|&position| matrix.values()[position])
             .collect();
         let inner = match settings.linear_solver {
-            LinearSolver::Faer => FactorizationInner::Faer(Box::new(FaerFactorization::new(
+            LinearSolver::Faer => FactorizationInner::Faer(Box::new(FaerFactorization::analyze(
                 matrix,
                 variable_positions,
+                signs,
                 settings.threads,
             )?)),
             #[cfg(all(feature = "accelerate", target_os = "macos"))]
@@ -236,6 +241,7 @@ impl Factorization {
         Ok(Self {
             entries,
             inner,
+            refactor_requested: false,
             settings: *settings,
             stats: LinearAlgebraStats::default(),
         })
@@ -294,9 +300,15 @@ impl Factorization {
         update: impl FnOnce(&mut [f64]),
     ) -> Result<(), LinearSystemError> {
         update(&mut self.entries);
+        self.factor(factorizations)
+    }
+
+    /// Reuse the symbolic analysis for the initial factorization and all retries.
+    pub(crate) fn factor(&mut self, factorizations: &mut usize) -> Result<(), LinearSystemError> {
         match &mut self.inner {
             FactorizationInner::Faer(factor) => {
-                factor.refactor_entries(&self.entries, factorizations)
+                *factorizations += 1;
+                factor.factorize(&self.entries)
             }
             #[cfg(all(feature = "accelerate", target_os = "macos"))]
             FactorizationInner::Accelerate(factor) => {
@@ -313,17 +325,38 @@ impl Factorization {
         }
     }
 
-    /// Factor the already assembled values without rewriting any entries.
-    pub(crate) fn factor(&mut self, factorizations: &mut usize) -> Result<(), LinearSystemError> {
-        match &mut self.inner {
-            FactorizationInner::Faer(factor) => factor.factor(factorizations),
+    /// Collect feedback per RHS, keeping the factors fixed throughout a paired solve.
+    pub(crate) fn observe_refinement(&mut self, workspace: &RefinementWorkspace) {
+        let Some(report) = &workspace.report else {
+            return;
+        };
+        let action = match &mut self.inner {
+            FactorizationInner::Faer(factor) => factor.observe_refinement(report),
             #[cfg(all(feature = "accelerate", target_os = "macos"))]
-            FactorizationInner::Accelerate(factor) => factor.factor(factorizations),
+            FactorizationInner::Accelerate(_) => RefinementAction::Accept,
             #[cfg(feature = "cholmod")]
-            FactorizationInner::Cholmod(factor) => factor.factor(factorizations),
+            FactorizationInner::Cholmod(_) => RefinementAction::Accept,
             #[cfg(feature = "pardiso")]
-            FactorizationInner::Pardiso(factor) => factor.factor(factorizations),
+            FactorizationInner::Pardiso(_) => RefinementAction::Accept,
+        };
+        self.refactor_requested |= action == RefinementAction::Refactor;
+    }
+
+    /// Retry the whole batch at most once, with the same matrix and original seeds.
+    pub(crate) fn with_refactor<T>(
+        &mut self,
+        factorizations: &mut usize,
+        mut solve: impl FnMut(&mut Self) -> Result<T, LinearSystemError>,
+    ) -> Result<T, LinearSystemError> {
+        let result = solve(self);
+        if !std::mem::take(&mut self.refactor_requested) {
+            return result;
         }
+        drop(result);
+        self.factor(factorizations)?;
+        let result = solve(self);
+        self.refactor_requested = false;
+        result
     }
 }
 
@@ -358,6 +391,7 @@ impl FactorizationInner {
 /// Reused by all right-hand sides and correction passes of a solve.
 #[derive(Default)]
 pub(crate) struct RefinementWorkspace {
+    report: Option<RefinementReport>,
     pub(crate) perturbation: Vec<f64>,
     residual: Vec<f64>,
     denominator: Vec<f64>,
@@ -378,6 +412,7 @@ pub(crate) fn refine_with(
     mut solve_correction: impl FnMut(&[f64], &mut Vec<f64>) -> Result<(), LinearSystemError>,
     stats: &mut LinearAlgebraStats,
 ) -> Result<Vec<f64>, LinearSystemError> {
+    workspace.report = None;
     if solution.len() != rhs.len() {
         return Err(LinearSystemError::InvalidSolutionDimension {
             expected: rhs.len(),
@@ -388,6 +423,7 @@ pub(crate) fn refine_with(
     // applying the strict or best-effort acceptance rule.
     let strict = settings.strict_refinement;
     let RefinementWorkspace {
+        report,
         perturbation,
         residual,
         denominator,
@@ -397,23 +433,29 @@ pub(crate) fn refine_with(
     residual.resize(rhs.len(), 0.0);
     denominator.resize(rhs.len(), 0.0);
     initialize(&solution, rhs, residual, denominator);
+    let initial_error = backward_error(residual, denominator);
+    let report = report.insert(RefinementReport {
+        initial_error,
+        final_error: initial_error,
+        iterations: 0,
+        // A failed correction or a nonfinite update also exits as divergence.
+        status: RefinementStatus::Diverged,
+    });
     let mut best_error: Option<f64> = None;
     let mut errors = [f64::INFINITY; 2];
     let mut iteration = 0;
     loop {
-        if iteration != 0 {
-            residual_into(&solution, rhs, residual);
-        }
-        let backward_error = backward_error(residual, denominator);
+        let error = report.final_error;
         let improved = match best_error {
-            Some(error) if !backward_error.is_finite() || backward_error > 10.0 * error => {
+            Some(best) if !error.is_finite() || error > 10.0 * best => {
                 break;
             }
-            Some(error) => backward_error < error,
+            Some(best) => error < best,
             None => true,
         };
-        if backward_error <= settings.refine_tol {
+        if error <= settings.refine_tol {
             validate_solution(&solution)?;
+            report.status = RefinementStatus::Converged;
             return Ok(solution);
         }
         // Strict refinement needs only the best error: failure never returns
@@ -424,22 +466,24 @@ pub(crate) fn refine_with(
                 // The previous best buffer becomes the next update destination.
                 std::mem::swap(best, &mut solution);
             }
-            best_error = Some(backward_error);
+            best_error = Some(error);
+        }
+        if iteration == settings.refine_iters {
+            report.status = RefinementStatus::IterationLimit;
+            break;
         }
         if iteration >= 2 {
-            let rate = (backward_error / errors[0]).sqrt();
+            let rate = (error / errors[0]).sqrt();
             let remaining = i32::try_from(settings.refine_iters - iteration).unwrap_or(i32::MAX);
             if rate.is_nan()
-                || (rate > STALL_RATE
-                    && backward_error * rate.powi(remaining) > settings.refine_tol)
+                || (rate > STALL_RATE && error * rate.powi(remaining) > settings.refine_tol)
             {
+                report.status = RefinementStatus::Stalled;
                 break;
             }
         }
-        errors = [errors[1], backward_error];
-        if iteration == settings.refine_iters {
-            break;
-        }
+        errors = [errors[1], error];
+        report.iterations = iteration + 1;
         stats.refinement_solves += 1;
         solve_correction(residual, correction)?;
         if correction.len() != rhs.len() {
@@ -464,6 +508,8 @@ pub(crate) fn refine_with(
             break;
         }
         iteration += 1;
+        residual_into(&solution, rhs, residual);
+        report.final_error = backward_error(residual, denominator);
     }
     if iteration > 0 {
         diagnose_correction(residual, correction, perturbation, denominator, stats);
@@ -715,13 +761,14 @@ mod tests {
                 ),
             ] {
                 assert_eq!(
-                    Factorization::prepare(matrix, &[], &settings).err(),
+                    Factorization::prepare(matrix, &[], &[], &settings).err(),
                     Some(error)
                 );
             }
             assert_eq!(count, 0);
             let mut factor =
-                Factorization::prepare(CscMatrix::identity(1).unwrap(), &[0], &settings).unwrap();
+                Factorization::prepare(CscMatrix::identity(1).unwrap(), &[0], &[1], &settings)
+                    .unwrap();
             factor.factor(&mut count).unwrap();
             assert_eq!(
                 factor.solve_unrefined_in_place(&mut []),
@@ -735,6 +782,34 @@ mod tests {
                 Err(LinearSystemError::NonFiniteRightHandSide)
             );
         }
+    }
+
+    #[test]
+    fn refactor_retries_once_and_clears_the_request() {
+        let mut factor = Factorization::prepare(
+            CscMatrix::identity(1).unwrap(),
+            &[0],
+            &[1],
+            &KktSettings::new(LinearSolver::Faer),
+        )
+        .unwrap();
+        let mut count = 0;
+        factor.factor(&mut count).unwrap();
+        let mut attempts = 0;
+        let result = factor.with_refactor(&mut count, |factor| {
+            attempts += 1;
+            factor.refactor_requested = true;
+            if attempts == 1 {
+                return Err(LinearSystemError::Singular);
+            }
+            let mut rhs = [1.0, 2.0];
+            factor.solve_pair_in_place(&mut rhs)?;
+            Ok(rhs)
+        });
+        assert_eq!(result, Ok([1.0, 2.0]));
+        assert_eq!(attempts, 2);
+        factor.with_refactor(&mut count, |_| Ok(())).unwrap();
+        assert_eq!(count, 2);
     }
 
     #[test]
@@ -793,6 +868,18 @@ mod tests {
                 },
                 &mut stats,
             );
+            let report = workspace.report.unwrap();
+            assert_eq!(report.initial_error, 1.0 - initial);
+            assert_eq!(report.final_error, if fail { 1.0 } else { 0.0 });
+            assert_eq!(report.iterations, usize::from(initial == 0.0));
+            assert_eq!(
+                report.status,
+                if fail {
+                    RefinementStatus::Diverged
+                } else {
+                    RefinementStatus::Converged
+                }
+            );
             if fail {
                 assert_eq!(result, Err(LinearSystemError::Singular));
             } else {
@@ -806,6 +893,7 @@ mod tests {
     fn refinement_stops_once_the_rate_cannot_reach_tolerance() {
         for strict in [false, true] {
             let mut stats = LinearAlgebraStats::default();
+            let mut workspace = RefinementWorkspace::default();
             let result = refine_with(
                 &[1.0],
                 vec![0.0],
@@ -813,7 +901,7 @@ mod tests {
                     strict_refinement: strict,
                     ..KktSettings::from(&Settings::default())
                 },
-                &mut RefinementWorkspace::default(),
+                &mut workspace,
                 |x, b, r| r[0] = b[0] - x[0],
                 |x, b, r, d| {
                     r[0] = b[0] - x[0];
@@ -826,6 +914,9 @@ mod tests {
                 },
                 &mut stats,
             );
+            let report = workspace.report.unwrap();
+            assert_eq!(report.status, RefinementStatus::Stalled);
+            assert_eq!(report.iterations, stats.refinement_solves);
             if strict {
                 assert_eq!(result, Err(LinearSystemError::RefinementDiverged(1.0)));
             } else {
@@ -841,6 +932,7 @@ mod tests {
     fn zero_correction_budget_still_evaluates_target_residual() {
         for strict in [false, true] {
             let mut stats = LinearAlgebraStats::default();
+            let mut workspace = RefinementWorkspace::default();
             let result = refine_with(
                 &[1.0],
                 vec![0.5],
@@ -849,7 +941,7 @@ mod tests {
                     refine_iters: 0,
                     ..KktSettings::from(&Settings::default())
                 },
-                &mut RefinementWorkspace::default(),
+                &mut workspace,
                 |_, _, _| unreachable!(),
                 |x, b, r, d| {
                     r[0] = b[0] - x[0];
@@ -858,6 +950,9 @@ mod tests {
                 |_, _| unreachable!(),
                 &mut stats,
             );
+            let report = workspace.report.unwrap();
+            assert_eq!(report.status, RefinementStatus::IterationLimit);
+            assert_eq!(report.iterations, stats.refinement_solves);
             if strict {
                 assert_eq!(
                     result,
@@ -876,6 +971,7 @@ mod tests {
     fn refinement_keeps_the_best_iterate_when_it_diverges() {
         for strict in [false, true] {
             let mut stats = LinearAlgebraStats::default();
+            let mut workspace = RefinementWorkspace::default();
             let result = refine_with(
                 &[1.0],
                 vec![0.9],
@@ -883,7 +979,7 @@ mod tests {
                     strict_refinement: strict,
                     ..KktSettings::from(&Settings::default())
                 },
-                &mut RefinementWorkspace::default(),
+                &mut workspace,
                 |x, b, r| r[0] = b[0] - x[0],
                 |x, b, r, d| {
                     r[0] = b[0] - x[0];
@@ -896,6 +992,10 @@ mod tests {
                 },
                 &mut stats,
             );
+            let report = workspace.report.unwrap();
+            assert_eq!(report.status, RefinementStatus::Diverged);
+            assert_eq!(report.iterations, stats.refinement_solves);
+            assert!(report.final_error > 10.0 * report.initial_error);
             if strict {
                 assert!(matches!(
                     result,
@@ -969,7 +1069,8 @@ mod tests {
             let mut count = 0;
             let matrix = sparse_system(vec![4.0, 1.0, -3.0, 1.0, 2.0]);
             let positions = diagonal_positions(&matrix);
-            let mut factorization = Factorization::prepare(matrix, &positions, &settings).unwrap();
+            let mut factorization =
+                Factorization::prepare(matrix, &positions, &[1, -1, 1], &settings).unwrap();
             factorization.factor(&mut count).unwrap();
             let mut solution = Vec::new();
             for diagonal in [[4.0, -3.0, 2.0], [5.0, -4.0, 3.0], [7.0, -2.0, 6.0]] {
@@ -1012,7 +1113,7 @@ mod tests {
             let matrix = sparse_system(vec![4.0, 1.0, -3.0, 1.0, 2.0]);
             let mut count = 0;
             let mut factorization =
-                Factorization::prepare(matrix, &[0, 2, 4, 1, 3], &settings).unwrap();
+                Factorization::prepare(matrix, &[0, 2, 4, 1, 3], &[1, -1, 1], &settings).unwrap();
             factorization.factor(&mut count).unwrap();
             let mut solution = Vec::new();
             for [a, b, c, ab, bc] in [
