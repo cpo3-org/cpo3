@@ -150,10 +150,10 @@ impl LinearSolverBackend for FaerFactorization {
         .map_err(|error| LinearSystemError::Factorization(format!("Faer numeric: {error:?}")))?;
         if self.threshold > 0.0 {
             // Faer can replace an overflowed pivot and still return success.
-            // Reject nonfinite factors and growth that can erase all digits
-            // of a unit-scale entry in the original matrix.
+            // Reserve a √n margin for accumulated roundoff in elimination.
+            // This growth heuristic can trigger a retry before a solve overflows.
             let scale = self.values.iter().map(|x| x.abs()).fold(1.0, f64::max);
-            let limit = scale / f64::EPSILON;
+            let limit = scale / ((self.dim as f64).sqrt() * f64::EPSILON);
             if self
                 .factor_values
                 .iter()
@@ -305,6 +305,25 @@ mod tests {
                 assert!(factor.factor_values.contains(&(d * weak_threshold())));
             }
         }
+    }
+
+    #[test]
+    fn excessive_finite_growth_retries_with_a_larger_pivot() {
+        // The second pivot grows like a² / δ. Choose a so that its growth
+        // relative to the input lies between 1/(√2 ε) and 1/ε.
+        let delta = weak_threshold();
+        let a = 0.75 * delta / f64::EPSILON;
+        let matrix =
+            CscMatrix::from_triplets(2, 2, vec![0, 0, 1], vec![0, 1, 1], vec![delta, a, -delta])
+                .unwrap();
+        let mut factor = FaerFactorization::analyze(matrix, &[0, 2], &[1, -1], 1).unwrap();
+        factor.threshold = delta;
+        let mut count = 0;
+        factor
+            .refactor_entries(&[delta, -delta], &mut count)
+            .unwrap();
+        assert_eq!(count, 2);
+        assert!(factor.threshold > delta);
     }
 
     #[test]
