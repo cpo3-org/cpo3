@@ -32,7 +32,7 @@
 //!
 //! Both trials share the column z″. The cone scaling H represents the paper's D_k.
 
-use crate::linear_algebra::dot;
+use crate::linear_algebra::{dot, matrix_mul_into};
 use thiserror::Error;
 
 use super::{
@@ -164,8 +164,19 @@ impl<'a> Resolvent<'a> {
         let (delta_tau, tau) =
             self.solve_trial_tau(&mut z_at_tau_k, q_at_tau_k, &d, r_tau, target_mu, terms);
         let (embedding, dy) = self.recover_embedding(d, delta_tau, tau);
-        let s = self.recover_slack(&dy, centering.as_deref(), correction, z_at_tau_k);
-        Ok(TrialPoint { embedding, s, dy })
+        let mut trial = TrialPoint {
+            embedding,
+            s: z_at_tau_k,
+            dy,
+        };
+        self.recover_slack(
+            &mut trial,
+            surrogate,
+            target_mu,
+            centering.as_deref(),
+            correction.as_deref(),
+        );
+        Ok(trial)
     }
 
     /// Eq. (30) gives r = (ρ − μ) ũ + (0, s_k + μ y_k⁻¹ + δ, 0).
@@ -246,43 +257,13 @@ impl<'a> Resolvent<'a> {
 
     /// Evaluate z(τ_k) = z_k + d and q(z(τ_k)) = cᵀx + bᵀy.
     fn evaluate_at_tau_k(&self, d: &[f64], mut trial_rhs: Vec<f64>) -> (Vec<f64>, f64) {
-        let z_at_tau_k = d
-            .iter()
-            .zip(&self.state.embedding.xy)
-            .map(|(d, z_k)| d + z_k);
-        if self.problem.p().is_none() && self.scaling.is_coupled() {
-            let z: Vec<_> = z_at_tau_k.collect();
-            let q = self.coupled_lp_q_at_tau_k(&z, d, &mut trial_rhs);
-            (z, q)
-        } else {
-            // The direct dot product only needs z, so reuse the RHS allocation.
-            let mut z = trial_rhs;
-            z.clear();
-            z.extend(z_at_tau_k);
-            let q = q_dot(self.problem, &z);
-            (z, q)
+        // Reuse the RHS allocation. Computing q directly avoids applying a
+        // potentially ill-conditioned cone scaling to the dual increment.
+        for ((z, step), current) in trial_rhs.iter_mut().zip(d).zip(&self.state.embedding.xy) {
+            *z = step + current;
         }
-    }
-
-    /// Dot the LP KKT rows with z = z(τ_k) to cancel the A terms. With d = z − z_k
-    /// and Δr = trial_rhs − predictor_rhs, the rows give
-    /// τ_k q(z) = xᵀΔr_x − yᵀΔr_y − ρ zᵀd − d_yᵀ(s_k + H d_y).
-    fn coupled_lp_q_at_tau_k(&self, z: &[f64], d: &[f64], trial_rhs: &mut [f64]) -> f64 {
-        let n = self.problem.variable_count();
-        let (x, y) = z.split_at(n);
-        let (dx, dy) = d.split_at(n);
-        let (delta_rx, delta_ry) = trial_rhs.split_at_mut(n);
-        crate::linear_algebra::add_assign(delta_rx, &self.dual_residual);
-        for (r, &predictor) in delta_ry.iter_mut().zip(&self.primal_rhs) {
-            *r -= predictor;
-        }
-        let rhs_term = dot(x, delta_rx) - dot(y, delta_ry);
-
-        let s_plus_h_dy = delta_ry;
-        self.scaling.mul(dy, s_plus_h_dy);
-        crate::linear_algebra::add_assign(s_plus_h_dy, self.state.s());
-        let step_term = -dot(dy, s_plus_h_dy) - self.shift * (dot(x, dx) + dot(y, dy));
-        (step_term + rhs_term) / self.state.tau()
+        let q = q_dot(self.problem, &trial_rhs);
+        (trial_rhs, q)
     }
 
     fn solve_trial_tau(
@@ -413,30 +394,41 @@ impl<'a> Resolvent<'a> {
         (EmbeddingPoint { xy, x_len: n, tau }, dy)
     }
 
-    /// Recover s = μ y_k⁻¹ − H Δy + δ (Eq. 36).
+    /// On coupled rows, eliminate H Δy from Eq. (36) with the primal KKT
+    /// equation. Near the SOC boundary, multiplying by H can amplify tiny
+    /// errors in Δy. The equivalent expression is
+    /// s = τ b − A x + ρ (y − ỹ) + μ ỹ, with ỹ the surrogate dual.
     fn recover_slack(
         &self,
-        dy: &[f64],
+        trial: &mut TrialPoint,
+        surrogate: &EmbeddingPoint,
+        target_mu: f64,
         centering: Option<&[f64]>,
-        correction: Option<Vec<f64>>,
-        mut h_dy: Vec<f64>,
-    ) -> Vec<f64> {
-        h_dy.truncate(dy.len());
-        self.scaling.mul(dy, &mut h_dy);
-        let slack = h_dy
-            .into_iter()
-            .enumerate()
-            .map(|(i, h_dy)| match centering {
-                Some(target) => target[i] - h_dy,
-                None => -h_dy,
-            });
-        if let Some(mut correction) = correction {
-            for (value, s) in correction.iter_mut().zip(slack) {
-                *value += s;
-            }
-            correction
+        correction: Option<&[f64]>,
+    ) {
+        let TrialPoint { embedding, s, dy } = trial;
+        if self.scaling.is_coupled() {
+            matrix_mul_into(self.problem.a(), embedding.x(), s);
         } else {
-            slack.collect()
+            s.truncate(dy.len());
+        }
+        let diagonal = self.scaling.kkt_diagonal();
+        for (rows, shape) in self.scaling.geometry().scaling_layout() {
+            if shape.is_coupled() {
+                for i in rows {
+                    let y_tilde = surrogate.y()[i];
+                    s[i] = embedding.tau.mul_add(self.problem.b()[i], -s[i])
+                        + self.shift * (embedding.y()[i] - y_tilde)
+                        + target_mu * y_tilde;
+                }
+            } else {
+                // Diagonal rows retain the local complementarity equation.
+                for i in rows {
+                    let hdy = diagonal[i] * dy[i];
+                    let value = centering.map_or(-hdy, |t| t[i] - hdy);
+                    s[i] = correction.map_or(value, |c| c[i] + value);
+                }
+            }
         }
     }
 }
@@ -516,6 +508,52 @@ fn quadratic_root(a: f64, b: f64, c: f64, negative_discriminant_tolerance: f64) 
 mod tests {
     use super::*;
     use crate::{Cone, CscMatrix, LinearSolver, cone::CompositeCone, linear_algebra::test_matrix};
+
+    #[test]
+    fn mixed_cone_trial_satisfies_the_complementarity_equation() {
+        let problem = Problem::new(
+            None,
+            vec![1.0; 5],
+            CscMatrix::identity(5).unwrap(),
+            vec![0.0, 1.0, 4.0, 1.0, -1.0],
+            vec![Cone::Zero(1), Cone::Nonnegative(1), Cone::SecondOrder(3)],
+        )
+        .unwrap();
+        let geometry = CompositeCone::new(&problem).unwrap();
+        let state = State::new(
+            vec![0.5; 5],
+            vec![0.0, 2.0, 3.0, -1.0, 0.5],
+            vec![0.1, 1.0, 2.0, 0.5, 1.0],
+            1.0,
+        )
+        .unwrap();
+        let scaling = geometry.scaling(state.s(), state.y()).unwrap();
+        let kkt = KktSettings::new(LinearSolver::Faer);
+        let mut cache = KktCache::new();
+        let mut resolvent =
+            Resolvent::factor(&problem, &state, &scaling, 0.5, &kkt, &mut cache).unwrap();
+        let predictor = resolvent.solve_trial(&state.embedding, 0.0, None).unwrap();
+        let delta = vec![0.0, -0.1, 0.2, -0.3, 0.4];
+        let corrector = resolvent
+            .solve_trial(&predictor.embedding, 0.125, Some(delta.clone()))
+            .unwrap();
+
+        // Check the independent H Δy form on well-conditioned data.
+        for (trial, mu) in [(&predictor, 0.0), (&corrector, 0.125)] {
+            let mut hdy = vec![0.0; 5];
+            let mut target = vec![0.0; 5];
+            scaling.mul(&trial.dy, &mut hdy);
+            scaling.centering_target(state.y(), mu, &mut target);
+            for i in 0..5 {
+                let correction = if mu == 0.0 { 0.0 } else { delta[i] };
+                approx::assert_abs_diff_eq!(
+                    trial.s[i] + hdy[i],
+                    target[i] + correction,
+                    epsilon = 1e-12
+                );
+            }
+        }
+    }
 
     #[test]
     fn first_order_tau_fallback_preserves_the_kkt_increment() {

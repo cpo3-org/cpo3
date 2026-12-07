@@ -206,6 +206,7 @@ impl<'a> ConeScaling<'a> {
     }
 
     /// Write `H v`.
+    #[cfg(test)]
     pub(crate) fn mul(&self, v: &[f64], out: &mut [f64]) {
         for (rows, block_data, kernel) in self.geometry.scaling_blocks() {
             kernel.mul_scaling(
