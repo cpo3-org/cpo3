@@ -42,8 +42,7 @@ const LOCAL_EPS: f64 = 1e-15;
 /// Additive factor regularization of the CVXOPT initialization system,
 /// as in cpo3's standalone initialization solve.
 const CVXOPT_REGULARIZATION: f64 = 1e-8;
-/// Largest true shift tried before the CVXOPT solve gives up, matching the
-/// main loop's retry ceiling.
+/// Largest true shift tried by the CVXOPT initialization solve.
 const MAX_CVXOPT_SHIFT: f64 = 1e-4;
 /// cpo3's interior margin: cone components are shifted to at least this.
 const INTERIOR_MARGIN: f64 = 1.0;

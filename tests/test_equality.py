@@ -63,9 +63,7 @@ def test_unbounded(eps: float) -> None:
 def test_singular_consistent(eps: float) -> None:
     # Redundant equalities and a free variable give a nonunique optimum.
     p = problem(np.diag([eps, 0, 0]), [-1, 0, 0], [[0, 1, 0], [0, 2, 0]], [1, 2])
-    cfg = settings(
-        refine_init_reg=1e-4, refine_iters=0, ruiz_iters=0, tol_infeas_rel=1e-14
-    )
+    cfg = settings(refine_iters=0, ruiz_iters=0, tol_infeas_rel=1e-14)
     s = cpo3.solve(p, settings=cfg)
     verify(p, s, cpo3.SolverStatus.SOLVED)
     assert abs(s.x[0] * eps - 1) < 1e-7
