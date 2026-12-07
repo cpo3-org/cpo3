@@ -13,7 +13,6 @@ use crate::linear_algebra::{dot, norm};
 /// Blocks of at most this dimension store `H` densely in the KKT matrix, as
 /// in Clarabel; larger ones use a rank-2 sparse expansion.
 const DENSE_MAX_DIM: usize = 4;
-const ROOT_2: f64 = std::f64::consts::SQRT_2;
 
 /// A second-order cone block of dimension at least 2.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,10 +41,9 @@ impl SecondOrderCone {
     ) {
         let eta2 = eta * eta;
         if self.is_dense() {
-            // diag(eta^2 (2 w w' - J)); 2 w_0^2 - 1 is factored to avoid cancellation.
-            diagonal[0] = eta2 * ((ROOT_2 * w[0] - 1.0) * (ROOT_2 * w[0] + 1.0));
+            diagonal[0] = eta2 * (2.0 * w[0]).mul_add(w[0], -1.0);
             for (d, &w) in diagonal[1..].iter_mut().zip(&w[1..]) {
-                *d = eta2 * (2.0 * w * w + 1.0);
+                *d = eta2 * (2.0 * w).mul_add(w, 1.0);
             }
         } else {
             // D = eta^2 I in H = eta^2 (I + u u' - v v').
@@ -76,7 +74,7 @@ impl<'a> Nt<'a> {
         }
     }
 
-    /// `out = W x` by the ECOS formula.
+    /// `out = W x` by ECOS equation (14).
     fn mul_w(&self, x: &[f64], out: &mut [f64]) {
         let zeta = dot(&self.w[1..], &x[1..]);
         let c = x[0] + zeta / (1.0 + self.w[0]);
@@ -86,7 +84,7 @@ impl<'a> Nt<'a> {
         }
     }
 
-    /// `out = W^{-1} x` by the ECOS formula.
+    /// `out = W^{-1} x` by ECOS equation (15).
     fn mul_w_inverse(&self, x: &[f64], out: &mut [f64]) {
         let zeta = dot(&self.w[1..], &x[1..]);
         let c = -x[0] + zeta / (1.0 + self.w[0]);
@@ -120,11 +118,6 @@ fn expansion_vectors(w: &[f64], u: &mut [f64], v: &mut [f64]) {
 fn residual(x: &[f64]) -> f64 {
     let n = norm(&x[1..]);
     (x[0] - n) * (x[0] + n)
-}
-
-fn sqrt_residual(x: &[f64]) -> f64 {
-    let r = residual(x);
-    if r > 0.0 { r.sqrt() } else { 0.0 }
 }
 
 // Check that `v` is strictly interior, i.e. `v_0 > ||v_1||` and finite.
@@ -279,38 +272,76 @@ impl ConeKernel for SecondOrderCone {
         1 + 2 * self.dim
     }
 
+    /// In §III-C.2 of the [ECOS paper], our `s` and `y` are the paper's s and z.
+    /// We store the normalized scaling point w̄ in `w`.
+    ///
+    /// [ECOS paper]: https://web.stanford.edu/~boyd/papers/pdf/ecos_ecc.pdf
     fn update_scaling(&self, s: &[f64], y: &[f64], diagonal: &mut [f64], data: &mut [f64]) {
-        let y_scale = sqrt_residual(y);
-        let s_scale = sqrt_residual(s);
-        let eta = (s_scale / y_scale).sqrt();
-        // w = normalize(s / s_scale + J y / y_scale).
-        let mut w = s.iter().map(|s| s / s_scale).collect::<Vec<_>>();
-        w[0] += y[0] / y_scale;
-        for (w, y) in w[1..].iter_mut().zip(&y[1..]) {
-            *w -= y / y_scale;
-        }
-        let w_scale = sqrt_residual(&w);
-        for w in &mut w {
-            *w /= w_scale;
-        }
-        // Force w' J w = 1 despite rounding.
-        w[0] = (1.0 + dot(&w[1..], &w[1..])).sqrt();
-        // lambda = W y = W^{-1} s, in closed form.
+        let y_scale = residual(y).sqrt(); // √(y₀² − y₁ᵀy₁)
+        let s_scale = residual(s).sqrt(); // √(s₀² − s₁ᵀs₁)
+        let eta = (s_scale / y_scale).sqrt(); // Eq. (7)
+        let s0 = s[0] / s_scale;
+        let y0 = y[0] / y_scale;
+
+        // With s̄ = s / s_scale and ȳ = y / y_scale, ECOS divides
+        // u := (s̄₀ + ȳ₀, s̄₁ − ȳ₁) by w_scale := 2γ just before eq. (7).
+        // The factor 2γ is chosen so that w̄₀² - w̄₁ᵀw̄₁ = 1.
+        // Thus, w_scale² = u₀² − u₁ᵀu₁ = 2(1 + s̄ᵀȳ).
+        // The clamp enforces s̄ᵀȳ ≥ 1 if roundoff puts it below that bound.
+        let w_scale = (2.0 * (1.0 + (dot(s, y) / s_scale / y_scale).max(1.0))).sqrt();
         let gamma = 0.5 * w_scale;
-        let mut lambda = vec![0.0; self.dim];
-        lambda[0] = gamma;
-        let (cs, cy) = (
-            (gamma + y[0] / y_scale) / s_scale,
-            (gamma + s[0] / s_scale) / y_scale,
-        );
-        let denominator = s[0] / s_scale + y[0] / y_scale + 2.0 * gamma;
-        for ((lambda, s), y) in lambda[1..].iter_mut().zip(&s[1..]).zip(&y[1..]) {
-            *lambda = (cs * s + cy * y) / denominator;
-        }
+
+        // Reused quantities, computed once
+        let cs = (gamma + y0) / s_scale;
+        let cy = (gamma + s0) / y_scale;
+        let denominator = s0 + y0 + w_scale;
         let root = (s_scale * y_scale).sqrt();
-        for lambda in &mut lambda {
-            *lambda *= root;
+
+        let mut w = vec![0.0; self.dim]; // w̄ in ECOS notation, §III-C.2
+        let mut lambda = vec![0.0; self.dim]; // λ = W^{-1} s = W z
+
+        // Eq. (14), with y₀ = y[0] and y₁ = y[1..]:
+        // λ₀ = η (w̄₀ y₀ + ζ)
+        //
+        // Substitute ζ = w̄₁ᵀ y₁, then w̄ = u / (2γ).
+        //    = η (w̄₀ y₀ + w̄₁ᵀ y₁)
+        //    = η [(s̄₀ + ȳ₀) y₀ + (s̄₁ − ȳ₁)ᵀ y₁] / (2γ)
+        //
+        // Use y = y_scale * ȳ and collect the dot products.
+        //    = η y_scale [(s̄₀ + ȳ₀) ȳ₀ + (s̄₁ − ȳ₁)ᵀ ȳ₁] / (2γ)
+        //    = η y_scale [(s̄₀ ȳ₀ + s̄₁ᵀ ȳ₁) + (ȳ₀² − ȳ₁ᵀ ȳ₁)] / (2γ)
+        //
+        // Use ȳ₀² − ȳ₁ᵀ ȳ₁ = 1, then 1 + s̄ᵀȳ = 2γ².
+        //    = η y_scale (s̄ᵀȳ + 1) / (2γ)
+        //    = η y_scale (2γ²) / (2γ)
+        //
+        // Use η * y_scale = √(s_scale * y_scale) = root.
+        //    = γ root.
+        lambda[0] = gamma * root;
+
+        for i in 1..self.dim {
+            w[i] = (s[i] / s_scale - y[i] / y_scale) / w_scale;
+
+            // Eq. (14), i ≥ 1:
+            // λᵢ = η [yᵢ + (y₀ + ζ / (1 + w̄₀)) w̄ᵢ]
+            //
+            // Substitute ζ from the λ₀ derivation.
+            //    = η [yᵢ + (y₀ + (γ y_scale − w̄₀ y₀) / (1 + w̄₀)) w̄ᵢ]
+            //    = η [yᵢ + ((y₀ + γ y_scale) / (1 + w̄₀)) w̄ᵢ]
+            //
+            // Use y = y_scale * ȳ, then substitute w̄ᵢ = (s̄ᵢ − ȳᵢ) / (2γ).
+            //    = η y_scale [ȳᵢ + ((ȳ₀ + γ) / (1 + w̄₀)) w̄ᵢ]
+            //    = η y_scale [ȳᵢ + (γ + ȳ₀)(s̄ᵢ − ȳᵢ) / (2γ(1 + w̄₀))]
+            //
+            // Use root = √(s_scale * y_scale) and D = 2γ(1 + w̄₀) = 2γ + s̄₀ + ȳ₀.
+            //    = root * [ȳᵢ + (γ + ȳ₀)(s̄ᵢ − ȳᵢ) / D]
+            //    = root * [(γ + ȳ₀)s̄ᵢ + (D − γ − ȳ₀)ȳᵢ] / D
+            //    = root * [(γ + ȳ₀)s̄ᵢ + (γ + s̄₀)ȳᵢ] / D
+            //    = root * [((γ + ȳ₀) / s_scale) sᵢ + ((γ + s̄₀) / y_scale) yᵢ] / D
+            //    = ((cs * s[i] + cy * y[i]) / denominator) * root.
+            lambda[i] = ((cs * s[i] + cy * y[i]) / denominator) * root;
         }
+        w[0] = (1.0 + dot(&w[1..], &w[1..])).sqrt(); // Force w̄₀² - w̄₁ᵀw̄₁ = 1
         self.write_scaling(eta, &w, &lambda, diagonal, data);
     }
 
@@ -452,6 +483,7 @@ impl ConeKernel for SecondOrderCone {
 )]
 mod tests {
     use super::*;
+    use approx::{assert_abs_diff_eq, assert_relative_eq};
 
     fn dense_h(eta: f64, w: &[f64]) -> Vec<Vec<f64>> {
         let n = w.len();
@@ -482,15 +514,6 @@ mod tests {
         let mut out = x.iter().map(|x| -x / r).collect::<Vec<_>>();
         out[0] = x[0] / r;
         out
-    }
-
-    fn assert_close(a: &[f64], b: &[f64], tolerance: f64) {
-        for (a, b) in a.iter().zip(b) {
-            assert!(
-                (a - b).abs() <= tolerance * (1.0 + b.abs()),
-                "{a:?} vs {b:?}"
-            );
-        }
     }
 
     /// Interior pairs of dimensions spanning the dense and expanded layouts.
@@ -527,17 +550,17 @@ mod tests {
             let h = dense_h(nt.eta, nt.w);
             // H y = s and H s^{-1} = y^{-1}, through both the dense matrix
             // and the matrix-free product.
-            assert_close(&mul(&h, &y), &s, 1e-12);
-            assert_close(&mul(&h, &inverse(&s)), &inverse(&y), 1e-12);
+            assert_relative_eq!(mul(&h, &y), s, max_relative = 1e-12);
+            assert_abs_diff_eq!(mul(&h, &inverse(&s)), inverse(&y), epsilon = 1e-12);
             let mut product = vec![0.0; s.len()];
             cone.mul_scaling(block, &y, &mut product);
-            assert_close(&product, &s, 1e-12);
+            assert_relative_eq!(product, s, max_relative = 1e-12);
             // lambda = W y = W^{-1} s.
             let mut wy = vec![0.0; s.len()];
             nt.mul_w(&y, &mut wy);
-            assert_close(&wy, nt.lambda, 1e-12);
+            assert_relative_eq!(wy[..], nt.lambda, max_relative = 1e-12);
             nt.mul_w_inverse(&s, &mut wy);
-            assert_close(&wy, nt.lambda, 1e-12);
+            assert_relative_eq!(wy[..], nt.lambda, max_relative = 1e-12);
             // |H| |v| is exact.
             let v = (0..s.len()).map(|i| (i as f64) - 1.5).collect::<Vec<_>>();
             cone.abs_mul_scaling(block, &v, &mut product);
@@ -545,7 +568,7 @@ mod tests {
                 .iter()
                 .map(|row| row.iter().zip(&v).map(|(h, v)| (h * v).abs()).sum::<f64>())
                 .collect::<Vec<_>>();
-            assert_close(&product, &exact, 1e-12);
+            assert_relative_eq!(product, exact, max_relative = 1e-12);
         }
     }
 
@@ -605,12 +628,12 @@ mod tests {
                 _ => unreachable!(),
             }
             for (row, expected) in rebuilt.iter().zip(&h) {
-                assert_close(row, expected, 1e-12);
+                assert_relative_eq!(row, expected, max_relative = 1e-12);
             }
             if n <= DENSE_MAX_DIM {
                 assert_eq!(cone.scaling_shape(), ScalingShape::Dense);
                 for i in 0..n {
-                    assert!((diagonal[i] - h[i][i]).abs() <= 1e-12 * h[i][i]);
+                    assert_relative_eq!(diagonal[i], h[i][i], max_relative = 1e-12);
                 }
             }
         }
@@ -642,6 +665,7 @@ mod tests {
             let mut diagonal = vec![0.0; n];
             let mut data = vec![0.0; cone.scaling_len()];
             cone.identity_scaling(&mut diagonal, &mut data);
+            assert_eq!(diagonal[0], 1.0);
             let block = BlockScaling {
                 diagonal: &diagonal,
                 data: &data,
@@ -649,7 +673,7 @@ mod tests {
             let v = (0..n).map(|i| i as f64 + 1.0).collect::<Vec<_>>();
             let mut product = vec![0.0; n];
             cone.mul_scaling(block, &v, &mut product);
-            assert_close(&product, &v, 1e-15);
+            assert_relative_eq!(product, v, max_relative = 1e-15);
         }
     }
 
@@ -686,13 +710,13 @@ mod tests {
             }
             let mut check = vec![0.0; n];
             circ(lambda, &z, &mut check);
-            assert_close(&check, &shift, 1e-12);
+            assert_relative_eq!(check, shift, max_relative = 1e-12);
             let mut expected = vec![0.0; n];
             nt.mul_w(&z, &mut expected);
             for value in &mut expected {
                 *value = -*value;
             }
-            assert_close(&out, &expected, 1e-11);
+            assert_relative_eq!(out, expected, max_relative = 1e-11);
         }
     }
 
@@ -706,7 +730,7 @@ mod tests {
             circ(&y, &out, &mut product);
             let mut expected = vec![0.0; y.len()];
             expected[0] = 2.0;
-            assert_close(&product, &expected, 1e-14);
+            assert_abs_diff_eq!(product, expected, epsilon = 1e-14);
         }
     }
 
@@ -730,7 +754,11 @@ mod tests {
                 .map(|(s, d)| s + alpha * d)
                 .collect::<Vec<_>>();
             if alpha < 1.0 {
-                assert!(residual(&point).abs() < 1e-10 * (1.0 + dot(&point, &point)));
+                assert_abs_diff_eq!(
+                    residual(&point),
+                    0.0,
+                    epsilon = 1e-10 * (1.0 + dot(&point, &point))
+                );
             } else {
                 assert!(residual(&point) >= 0.0);
             }
@@ -747,7 +775,7 @@ mod tests {
         assert_eq!(polar, [0.0, 0.0, 0.0]);
         let mut outside = vec![0.0, 3.0, 4.0];
         project(&mut outside);
-        assert_close(&outside, &[2.5, 1.5, 2.0], 1e-15);
+        assert_relative_eq!(outside[..], [2.5, 1.5, 2.0], max_relative = 1e-15);
         for floor in [1e-32, 1e-3] {
             let mut v = vec![5.0, 3.0, 4.0];
             floor_margin(&mut v, floor);
@@ -774,7 +802,7 @@ mod tests {
                 .zip(&y_inv)
                 .map(|(r, t)| r - mu * t)
                 .collect::<Vec<_>>();
-            assert_close(&residual_out, &r, 1e-14);
+            assert_relative_eq!(residual_out, r, max_relative = 1e-14);
             let det = residual(&y);
             let mut m = dense_h(1.0, &y_inv);
             for i in 0..n {
@@ -793,10 +821,7 @@ mod tests {
             }
             let solution = solve_dense(m, r.clone());
             let expected = dot(&r, &solution);
-            assert!(
-                (sum - expected).abs() <= 1e-12 * expected,
-                "{sum} vs {expected}"
-            );
+            assert_relative_eq!(sum, expected, max_relative = 1e-12);
         }
     }
 
