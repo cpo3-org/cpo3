@@ -10,24 +10,23 @@
 use super::{BlockScaling, CompositeConeError, ConeKernel, ConeSide, ScalingShape, StepFractions};
 use crate::linear_algebra::{dot, norm};
 
-/// Blocks of at most this dimension store `H` densely in the KKT matrix, as
-/// in Clarabel; larger ones use a rank-2 sparse expansion.
+/// Only blocks of at most this dimension can use dense KKT storage.
 const DENSE_MAX_DIM: usize = 4;
 
 /// A second-order cone block of dimension at least 2.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SecondOrderCone {
     dim: usize,
+    pub(super) dense: bool,
 }
 
 impl SecondOrderCone {
     pub(super) fn new(dim: usize) -> Self {
         debug_assert!(dim >= 2);
-        Self { dim }
-    }
-
-    fn is_dense(&self) -> bool {
-        self.dim <= DENSE_MAX_DIM
+        Self {
+            dim,
+            dense: dim <= DENSE_MAX_DIM,
+        }
     }
 
     /// Write the stored diagonal `D` of `H` and the data `(eta, w, lambda)`.
@@ -40,7 +39,7 @@ impl SecondOrderCone {
         data: &mut [f64],
     ) {
         let eta2 = eta * eta;
-        if self.is_dense() {
+        if self.dense {
             diagonal[0] = eta2 * (2.0 * w[0]).mul_add(w[0], -1.0);
             for (d, &w) in diagonal[1..].iter_mut().zip(&w[1..]) {
                 *d = eta2 * (2.0 * w).mul_add(w, 1.0);
@@ -204,7 +203,7 @@ impl ConeKernel for SecondOrderCone {
     }
 
     fn scaling_shape(&self) -> ScalingShape {
-        if self.is_dense() {
+        if self.dense {
             ScalingShape::Dense
         } else {
             ScalingShape::Expanded { rank: 2 }
@@ -375,7 +374,7 @@ impl ConeKernel for SecondOrderCone {
     ) {
         let nt = Nt::new(scaling.data);
         let eta2 = nt.eta * nt.eta;
-        if self.is_dense() {
+        if self.dense {
             let mut next = 0;
             for j in 1..self.dim {
                 for i in 0..j {

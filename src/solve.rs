@@ -450,7 +450,19 @@ mod tests {
 
     #[test]
     fn second_order_cones_solve_in_dense_and_expanded_layouts() {
-        for dim in [1, 2, 3, 5, 12] {
+        // Rotating the 2D ball preserves its optimum and gives the SOC four
+        // affine entries, so it uses dense storage alongside the sparse cases.
+        let rotated = Problem::new(
+            None,
+            vec![-1.0; 2],
+            crate::linear_algebra::test_matrix(3, 2, vec![0.0, 0.0, -0.6, 0.8, -0.8, -0.6])
+                .unwrap(),
+            vec![1.0, 0.0, 0.0],
+            vec![Cone::SecondOrder(3)],
+        )
+        .unwrap();
+        for problem in [1, 2, 3, 5, 12].into_iter().map(ball).chain([rotated]) {
+            let dim = problem.variable_count();
             for presolve in [false, true] {
                 for cvxopt_init in [false, true] {
                     let settings = Settings {
@@ -458,7 +470,7 @@ mod tests {
                         cvxopt_init,
                         ..Settings::default()
                     };
-                    let solution = solve(&ball(dim), &settings).unwrap();
+                    let solution = solve(&problem, &settings).unwrap();
                     assert_eq!(solution.status(), SolverStatus::Solved, "{dim}");
                     let root = (dim as f64).sqrt();
                     for x in solution.x() {

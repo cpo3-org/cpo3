@@ -48,15 +48,31 @@ impl CompositeCone {
         let mut blocks = Vec::with_capacity(cones.len());
         let mut offset = 0usize;
         let mut barrier_parameter = 0usize;
+        let mut row_nnz = Vec::new();
 
         for (block, cone) in cones.iter().enumerate() {
             let end = offset.strict_add(cone.vector_dim());
-            let Some(implementation) = SupportedCone::new(cone) else {
+            let Some(mut implementation) = SupportedCone::new(cone) else {
                 return Err(CompositeConeError::UnsupportedCone {
                     block,
                     name: cone.name(),
                 });
             };
+            if let SupportedCone::SecondOrder(soc) = &mut implementation
+                && soc.dense
+            {
+                // For d <= 4, the dense block adds fewer KKT edges than the
+                // two expansion columns. Use it only if it also adds fewer
+                // edges than this block already has to primal variables.
+                if row_nnz.is_empty() {
+                    row_nnz.resize(problem.constraint_count(), 0usize);
+                    crate::linear_algebra::visit_entries(problem.a(), |row, _, value| {
+                        row_nnz[row] += usize::from(value != 0.0);
+                    });
+                }
+                let d = end - offset;
+                soc.dense = d * (d - 1) / 2 < row_nnz[offset..end].iter().sum::<usize>();
+            }
             barrier_parameter =
                 barrier_parameter.strict_add(implementation.kernel().barrier_parameter());
             blocks.push(Block {
@@ -290,6 +306,31 @@ impl CompositeCone {
 mod tests {
     use super::*;
     use crate::Cone;
+
+    #[test]
+    fn dense_soc_requires_fewer_edges_than_the_affine_block() {
+        let problem = Problem::new(
+            None,
+            vec![0.0; 2],
+            crate::linear_algebra::test_matrix(
+                6,
+                2,
+                vec![1., 0., 1., 0., 1., 0., 1., 0., 1., 0., 1., 1.],
+            )
+            .unwrap(),
+            vec![0.0; 6],
+            vec![Cone::SecondOrder(3), Cone::SecondOrder(3)],
+        )
+        .unwrap();
+        let layout = CompositeCone::new(&problem).unwrap();
+        assert_eq!(
+            layout.scaling_layout().collect::<Vec<_>>(),
+            [
+                (0..3, ScalingShape::Expanded { rank: 2 }),
+                (3..6, ScalingShape::Dense),
+            ]
+        );
+    }
 
     #[test]
     fn scaling_layout_reports_each_block_shape() {
