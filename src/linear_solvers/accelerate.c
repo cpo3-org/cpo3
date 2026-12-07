@@ -44,7 +44,6 @@ Cpo3Accelerate *cpo3_accelerate_new(int n, long *columns, int *rows, int *status
         .control = SparseDefaultControl, .orderMethod = SparseOrderDefault,
         .malloc = malloc, .free = free, .reportError = report_error
     };
-    // Keep pivots within supernodes to avoid extra fill from delayed pivots.
     factor->symbolic = SparseFactor(SparseFactorizationLDLTSBK, factor->matrix, options);
     *status = factor->symbolic.status;
     if (*status != SparseStatusOK) { cpo3_accelerate_free(factor); return NULL; }
