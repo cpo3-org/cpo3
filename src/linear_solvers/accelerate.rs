@@ -35,6 +35,7 @@ pub(super) struct AccelerateFactorization {
     source: TriangleSource,
     dim: usize,
     floor: f64,
+    positive_only: bool,
 }
 
 impl LinearSolverBackend for AccelerateFactorization {
@@ -86,6 +87,7 @@ impl LinearSolverBackend for AccelerateFactorization {
             source,
             dim,
             floor: 0.0,
+            positive_only: false,
         })
     }
 
@@ -97,7 +99,9 @@ impl LinearSolverBackend for AccelerateFactorization {
         if self.floor > 0.0 {
             for &(slot, _) in self.source.entries.iter().take(self.dim) {
                 let x = self.values[slot];
-                self.values[slot] = x.abs().max(self.floor).copysign(x);
+                if !self.positive_only || x > 0.0 {
+                    self.values[slot] = x.abs().max(self.floor).copysign(x);
+                }
             }
         }
         // SAFETY: The live handle and its fixed CSC buffers remain owned by self.
@@ -116,6 +120,19 @@ impl LinearSolverBackend for AccelerateFactorization {
             && report.iterations > 0
             && report.status != RefinementStatus::Converged
         {
+            // If the largest diagonal in a coupled KKT system is positive,
+            // stabilize that block first. Flooring small negative entries
+            // can distort the constraint equations and stall refinement.
+            // Decide once, before the retry changes either block.
+            if self.source.entries.len() > self.dim {
+                let (mut positive, mut negative) = (0.0_f64, 0.0_f64);
+                for &(slot, _) in self.source.entries.iter().take(self.dim) {
+                    let x = self.values[slot];
+                    positive = positive.max(x);
+                    negative = negative.max(-x);
+                }
+                self.positive_only = positive > negative;
+            }
             self.floor = f64::EPSILON.sqrt();
             return RefinementAction::Refactor;
         }
@@ -141,6 +158,7 @@ impl AccelerateFactorization {
         if self.values.len() == self.dim || self.floor >= f64::EPSILON.cbrt() {
             return false;
         }
+        self.positive_only = false;
         self.floor = if self.floor == 0.0 {
             f64::EPSILON.sqrt()
         } else {
@@ -187,6 +205,44 @@ fn check(status: i32) -> Result<(), LinearSystemError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coupled_retry_selects_which_diagonals_to_protect() {
+        if !available() {
+            return;
+        }
+        let floor = f64::EPSILON.sqrt();
+        for (positive, expected) in [(2e-12, -1e-12), (1e-12, -floor)] {
+            let matrix = CscMatrix::new(
+                2,
+                2,
+                vec![0, 1, 3],
+                vec![0, 0, 1],
+                vec![positive, 1.0, -1e-12],
+            )
+            .unwrap();
+            let mut factor =
+                AccelerateFactorization::analyze(matrix, &[0, 2, 1], &[1, -1], 0).unwrap();
+            let entries = [positive, -1e-12, 1.0];
+            factor.factorize(&entries).unwrap();
+            let report = RefinementReport {
+                initial_error: 1.0,
+                final_error: 0.9,
+                iterations: 2,
+                status: RefinementStatus::Stalled,
+            };
+            assert_eq!(
+                factor.observe_refinement(&report),
+                RefinementAction::Refactor
+            );
+            factor.factorize(&entries).unwrap();
+            assert_eq!(factor.values, [floor, 1.0, expected]);
+
+            assert!(factor.retry_singular());
+            factor.factorize(&entries).unwrap();
+            assert_eq!(factor.values[2], -f64::EPSILON.cbrt());
+        }
+    }
 
     #[test]
     fn stalled_refinement_protects_the_diagonal_once() {
