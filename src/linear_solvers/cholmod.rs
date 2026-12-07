@@ -163,6 +163,13 @@ unsafe extern "C" {
     fn cpo3_cholmod_solve(solver: *mut c_void, columns: usize, rhs: *mut f64) -> i32;
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Regularization {
+    None,
+    Pivots,
+    PivotsAndPositiveDiagonal,
+}
+
 pub(super) struct CholmodFactorization {
     handle: NonNull<c_void>,
     // The C handle borrows these fixed buffers until Drop.
@@ -172,7 +179,7 @@ pub(super) struct CholmodFactorization {
     source: TriangleSource,
     dim: usize,
     // Once enabled, keep using dbound but recompute its size at each KKT update.
-    regularized: bool,
+    regularization: Regularization,
     bound: f64,
     min_pivot: f64,
 }
@@ -219,7 +226,7 @@ impl LinearSolverBackend for CholmodFactorization {
             values,
             source,
             dim,
-            regularized: false,
+            regularization: Regularization::None,
             bound: 0.0,
             min_pivot: f64::INFINITY,
         })
@@ -227,6 +234,14 @@ impl LinearSolverBackend for CholmodFactorization {
 
     fn factorize(&mut self, entries: &[f64]) -> Result<(), LinearSystemError> {
         self.source.gather(entries, &mut self.values);
+        if self.regularization == Regularization::PivotsAndPositiveDiagonal {
+            for &(slot, _) in self.source.entries.iter().take(self.dim) {
+                let x = &mut self.values[slot];
+                if *x > 0.0 {
+                    *x = x.max(f64::EPSILON.sqrt());
+                }
+            }
+        }
         // A diagonal system has no elimination error to repair.
         self.bound = if self.values.len() == self.dim {
             0.0
@@ -237,13 +252,20 @@ impl LinearSolverBackend for CholmodFactorization {
     }
 
     fn observe_refinement(&mut self, report: &RefinementReport) -> RefinementAction {
-        // A bound below every pivot would reproduce exactly the same factors.
-        if !self.regularized
+        // Activate protection only when dbound can change a pivot.
+        if self.regularization == Regularization::None
             && self.min_pivot < self.bound
             && report.iterations > 0
             && report.status != RefinementStatus::Converged
         {
-            self.regularized = true;
+            // In a coupled system dbound can become much smaller than
+            // √ε. Protect the positive block separately while keeping
+            // the scale-sensitive bound for the remaining pivots.
+            self.regularization = if self.source.entries.len() > self.dim {
+                Regularization::PivotsAndPositiveDiagonal
+            } else {
+                Regularization::Pivots
+            };
             return RefinementAction::Refactor;
         }
         RefinementAction::Accept
@@ -273,7 +295,11 @@ impl CholmodFactorization {
     }
 
     fn factor_numeric(&mut self) -> Result<(), LinearSystemError> {
-        let bound = if self.regularized { self.bound } else { 0.0 };
+        let bound = if self.regularization == Regularization::None {
+            0.0
+        } else {
+            self.bound
+        };
         // SAFETY: The handle, its CSC buffers and the pivot output are live
         // and uniquely owned for the duration of the call.
         check(unsafe { cpo3_cholmod_factor(self.handle.as_ptr(), bound, &mut self.min_pivot) })
@@ -286,8 +312,10 @@ impl CholmodFactorization {
     ) -> Result<(), LinearSystemError> {
         *factorizations += 1;
         match self.factorize(entries) {
-            Err(LinearSystemError::Singular) if !self.regularized && self.bound > 0.0 => {
-                self.regularized = true;
+            Err(LinearSystemError::Singular)
+                if self.regularization == Regularization::None && self.bound > 0.0 =>
+            {
+                self.regularization = Regularization::Pivots;
                 *factorizations += 1;
                 self.factor_numeric()
             }
@@ -322,6 +350,32 @@ fn check(status: i32) -> Result<(), LinearSystemError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coupled_retry_separates_the_positive_floor_from_dbound() {
+        if !available() {
+            return;
+        }
+        let matrix =
+            CscMatrix::new(2, 2, vec![0, 1, 3], vec![0, 0, 1], vec![1e-12, 4.0, -1e-12]).unwrap();
+        let mut factor = CholmodFactorization::analyze(matrix, &[0, 2, 1], &[1, -1], 1).unwrap();
+        let entries = [1e-12, -1e-12, 4.0];
+        factor.factorize(&entries).unwrap();
+        let report = RefinementReport {
+            initial_error: 1.0,
+            final_error: 0.9,
+            iterations: 2,
+            status: RefinementStatus::Stalled,
+        };
+        assert_eq!(
+            factor.observe_refinement(&report),
+            RefinementAction::Refactor
+        );
+        factor.factorize(&entries).unwrap();
+        let floor = f64::EPSILON.sqrt();
+        assert_eq!(factor.bound, floor / 2.0);
+        assert_eq!(factor.values, [floor, 4.0, -1e-12]);
+    }
 
     #[test]
     fn pivot_bound_scales_only_with_changing_off_diagonals() {
