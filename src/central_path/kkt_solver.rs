@@ -15,19 +15,6 @@ use crate::{
 };
 use thiserror::Error;
 
-/// The backward error that refinement must reach on rows of coupled cone
-/// blocks, when `refine_tol` is looser.
-///
-/// The slack of a step comes from linearized complementarity, so the KKT
-/// residual of a cone row enters the primal residual of the next iterate
-/// directly. Near the boundary of a second-order cone the factorization of
-/// its block loses accuracy like the condition of `H`, whose largest
-/// eigenvalue grows like `1 / mu`. A residual allowed at `refine_tol` then
-/// stalls the primal residual near `refine_tol`, which grows as `mu` falls.
-/// Rounding in the residual itself is about `eps` relative to the row's
-/// normalizer, so this target stays attainable.
-const COUPLED_REFINE_TOL: f64 = 1e-13;
-
 /// Failures while assembling or solving a shifted KKT system.
 #[derive(Clone, Debug, Error, PartialEq)]
 pub(crate) enum KktError {
@@ -659,10 +646,6 @@ impl KktWorkspace {
         let mut stats = LinearAlgebraStats::default();
         let workspace = &mut self.refinement;
         let operator = KktOperator::shifted(problem, scaling, shift, d_diagonal);
-        // Scaling a row's normalizer by this factor makes it meet
-        // COUPLED_REFINE_TOL whenever refine_tol does.
-        let coupled_factor = (COUPLED_REFINE_TOL / factorization.settings().refine_tol).min(1.0);
-        let n = pattern.variable_count;
         let result = refine_with(
             rhs,
             initial,
@@ -671,7 +654,6 @@ impl KktWorkspace {
             |solution, rhs, out| operator.residual(rhs, solution, out),
             |solution, rhs, residual, denominator| {
                 operator.residual_and_denominator(rhs, solution, residual, denominator);
-                scaling.scale_coupled_rows(&mut denominator[n..], coupled_factor);
             },
             |residual, out| {
                 pattern.solve_preconditioner_into(factorization, d_factor, residual, out, reduced)

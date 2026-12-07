@@ -60,9 +60,6 @@ Cpo3Cholmod *cpo3_cholmod_new(const Cpo3CholmodApi *api, size_t n,
     common->supernodal = CHOLMOD_SIMPLICIAL;
     common->final_ll = 0;
     common->final_pack = 0;
-    common->dbound = 0;
-    common->nmethods = 1;
-    common->method[0].ordering = CHOLMOD_AMD;
     if (threads > 0) common->nthreads_max = threads;
     solver->matrix = (cholmod_sparse) {
         .nrow = n, .ncol = n, .nzmax = (size_t)columns[n],
@@ -70,26 +67,34 @@ Cpo3Cholmod *cpo3_cholmod_new(const Cpo3CholmodApi *api, size_t n,
         .stype = 1, .itype = CHOLMOD_LONG, .xtype = CHOLMOD_REAL,
         .dtype = CHOLMOD_DOUBLE, .sorted = 1, .packed = 1
     };
+    // The default ordering search can try nested dissection when AMD
+    // predicts excessive fill and work.
     solver->factor = api->analyze(&solver->matrix, common);
     *status = common->status;
     if (!solver->factor) { cpo3_cholmod_free(solver); return NULL; }
     return solver;
 }
 
-int cpo3_cholmod_factor(Cpo3Cholmod *solver) {
+int cpo3_cholmod_factor(Cpo3Cholmod *solver, double bound, double *min_pivot) {
+    solver->common.dbound = bound;
     if (!solver->api->factorize(&solver->matrix, solver->factor, &solver->common)) {
         return solver->common.status;
     }
-    if (solver->common.status != CHOLMOD_OK) return solver->common.status;
+    // DSMALL reports that CHOLMOD applied the requested bound to D.
+    int status = solver->common.status;
+    if (status != CHOLMOD_OK && !(bound > 0 && status == CHOLMOD_DSMALL)) return status;
     if (solver->factor->minor != solver->factor->n) return CHOLMOD_NOT_POSDEF;
     // Simplicial LDL' stores D at the first entry of each column of L.
     const int64_t *columns = solver->factor->p;
     const double *values = solver->factor->x;
+    double smallest = INFINITY;
     for (size_t column = 0; column < solver->factor->n; ++column) {
         double pivot = values[columns[column]];
         if (!isfinite(pivot)) return CHOLMOD_INVALID;
         if (pivot == 0.0) return CHOLMOD_NOT_POSDEF;
+        if (fabs(pivot) < smallest) smallest = fabs(pivot);
     }
+    *min_pivot = smallest;
     return CHOLMOD_OK;
 }
 

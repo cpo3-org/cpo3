@@ -197,12 +197,17 @@ impl Factorization {
                 settings.threads,
             )?)),
             #[cfg(all(feature = "accelerate", target_os = "macos"))]
-            LinearSolver::Accelerate => FactorizationInner::Accelerate(Box::new(
-                AccelerateFactorization::new(matrix, variable_positions, settings.threads)?,
-            )),
+            LinearSolver::Accelerate => {
+                FactorizationInner::Accelerate(Box::new(AccelerateFactorization::analyze(
+                    matrix,
+                    variable_positions,
+                    signs,
+                    settings.threads,
+                )?))
+            }
             #[cfg(feature = "cholmod")]
             LinearSolver::Cholmod => FactorizationInner::Cholmod(Box::new(
-                CholmodFactorization::new(matrix, variable_positions, settings.threads)?,
+                CholmodFactorization::analyze(matrix, variable_positions, signs, settings.threads)?,
             )),
             #[cfg(feature = "pardiso")]
             LinearSolver::Pardiso => FactorizationInner::Pardiso(Box::new(
@@ -293,8 +298,7 @@ impl Factorization {
     pub(crate) fn factor(&mut self, factorizations: &mut usize) -> Result<(), LinearSystemError> {
         match &mut self.inner {
             FactorizationInner::Faer(factor) => {
-                *factorizations += 1;
-                factor.factorize(&self.entries)
+                factor.refactor_entries(&self.entries, factorizations)
             }
             #[cfg(all(feature = "accelerate", target_os = "macos"))]
             FactorizationInner::Accelerate(factor) => {
@@ -319,9 +323,9 @@ impl Factorization {
         let action = match &mut self.inner {
             FactorizationInner::Faer(factor) => factor.observe_refinement(report),
             #[cfg(all(feature = "accelerate", target_os = "macos"))]
-            FactorizationInner::Accelerate(_) => RefinementAction::Accept,
+            FactorizationInner::Accelerate(factor) => factor.observe_refinement(report),
             #[cfg(feature = "cholmod")]
-            FactorizationInner::Cholmod(_) => RefinementAction::Accept,
+            FactorizationInner::Cholmod(factor) => factor.observe_refinement(report),
             #[cfg(feature = "pardiso")]
             FactorizationInner::Pardiso(_) => RefinementAction::Accept,
         };
@@ -335,6 +339,14 @@ impl Factorization {
         mut solve: impl FnMut(&mut Self) -> Result<T, LinearSystemError>,
     ) -> Result<T, LinearSystemError> {
         let result = solve(self);
+        // A nonfinite primary solve can fail before refinement has a report.
+        #[cfg(all(feature = "accelerate", target_os = "macos"))]
+        if !self.refactor_requested
+            && matches!(result, Err(LinearSystemError::Singular))
+            && let FactorizationInner::Accelerate(factor) = &mut self.inner
+        {
+            self.refactor_requested = factor.retry_singular();
+        }
         if !std::mem::take(&mut self.refactor_requested) {
             return result;
         }
@@ -382,6 +394,8 @@ pub(crate) struct RefinementWorkspace {
     denominator: Vec<f64>,
     correction: Vec<f64>,
     best: Vec<f64>,
+    // Allocated only if unit corrections stall.
+    projection: Vec<f64>,
 }
 
 /// Refine against an implicit matrix. The initial callback writes the residual
@@ -413,6 +427,7 @@ pub(crate) fn refine_with(
         denominator,
         correction,
         best,
+        projection,
     } = workspace;
     residual.resize(rhs.len(), 0.0);
     denominator.resize(rhs.len(), 0.0);
@@ -427,6 +442,7 @@ pub(crate) fn refine_with(
     });
     let mut best_error: Option<f64> = None;
     let mut errors = [f64::INFINITY; 2];
+    let mut minimize = false;
     loop {
         let iteration = report.iterations;
         let error = report.final_error;
@@ -462,8 +478,13 @@ pub(crate) fn refine_with(
             if rate.is_nan()
                 || (rate > STALL_RATE && error * rate.powi(remaining) > settings.refine_tol)
             {
-                report.status = RefinementStatus::Stalled;
-                break;
+                // Once unit steps stall, try minimizing along the next
+                // correction. A second stall goes back to the backend.
+                if minimize || correction.iter().all(|&v| v == 0.0) {
+                    report.status = RefinementStatus::Stalled;
+                    break;
+                }
+                minimize = true;
             }
         }
         errors = [errors[1], error];
@@ -475,6 +496,18 @@ pub(crate) fn refine_with(
                 expected: rhs.len(),
                 actual: correction.len(),
             });
+        }
+        if minimize
+            && !minimize_residual(
+                correction,
+                residual,
+                denominator,
+                projection,
+                &mut residual_into,
+            )
+        {
+            report.status = RefinementStatus::Stalled;
+            break;
         }
         if !strict && improved {
             // After a best-effort swap, `solution` is the stale output buffer.
@@ -495,6 +528,42 @@ pub(crate) fn refine_with(
         report.final_error = backward_error(residual, denominator);
     }
     settle_refinement(best_error, strict, best, solution, stats)
+}
+
+/// Minimize sum_i (r_i - alpha (K p)_i)^2 / d_i along the correction p.
+/// Reuse r as scratch. The caller recomputes the true residual after the update.
+fn minimize_residual(
+    step: &mut [f64],
+    residual: &mut [f64],
+    denominator: &[f64],
+    scratch: &mut Vec<f64>,
+    residual_into: &mut impl FnMut(&[f64], &[f64], &mut [f64]),
+) -> bool {
+    use crate::linear_algebra::{dot, scale, stable_norm};
+    if scratch.len() != 2 * step.len() {
+        scratch.clear();
+        scratch.resize(2 * step.len(), 0.0);
+    }
+    let (image, zero) = scratch.split_at_mut(step.len());
+    residual_into(step, zero, image);
+    // Limit the weight of rows below working precision.
+    let floor =
+        (denominator.iter().copied().fold(0.0_f64, f64::max) * f64::EPSILON).max(f64::MIN_POSITIVE);
+    for i in 0..step.len() {
+        let weight = denominator[i].max(floor).sqrt();
+        image[i] = -image[i] / weight;
+        residual[i] /= weight;
+    }
+    let norm = stable_norm(image.iter().copied());
+    if !norm.is_finite() || norm == 0.0 {
+        return false;
+    }
+    for i in 0..step.len() {
+        image[i] /= norm;
+        step[i] /= norm;
+    }
+    scale(step, dot(image, residual));
+    true
 }
 
 fn settle_refinement(
@@ -752,6 +821,37 @@ mod tests {
         assert_eq!(count, 2);
     }
 
+    #[cfg(all(feature = "accelerate", target_os = "macos"))]
+    #[test]
+    fn accelerate_retries_a_failed_primary_solve_before_refinement() {
+        if !LinearSolver::Accelerate.is_available() {
+            return;
+        }
+        let mut factor = Factorization::prepare(
+            CscMatrix::new(2, 2, vec![0, 1, 3], vec![0, 0, 1], vec![1e-12, 1.0, -1e-12]).unwrap(),
+            &[0, 2],
+            &[1, -1],
+            &KktSettings::new(LinearSolver::Accelerate),
+        )
+        .unwrap();
+        let mut count = 0;
+        factor.factor(&mut count).unwrap();
+        let mut first = true;
+        let result = factor
+            .with_refactor(&mut count, |factor| {
+                if std::mem::take(&mut first) {
+                    return Err(LinearSystemError::Singular);
+                }
+                let d = f64::EPSILON.sqrt();
+                let mut rhs = [d, 1.0, 1.0, -d];
+                factor.solve_pair_in_place(&mut rhs)?;
+                Ok(rhs)
+            })
+            .unwrap();
+        approx::assert_abs_diff_eq!(result[..], [1.0, 0.0, 0.0, 1.0][..], epsilon = 1e-14);
+        assert_eq!(count, 2);
+    }
+
     #[test]
     fn refinement_corrects_a_componentwise_inaccurate_solution() {
         let mut stats = LinearAlgebraStats::default();
@@ -825,6 +925,42 @@ mod tests {
             } else {
                 assert_eq!(result.unwrap(), vec![1.0]);
             }
+            assert_eq!(stats.refinement_solves, solves);
+        }
+    }
+
+    #[test]
+    fn refinement_minimizes_an_oscillating_correction_within_budget() {
+        // K = 1 and M = 1/2 give Richardson iterates 0, 2, 0, ...
+        // Minimizing along p = 2r takes the half step to x = 1.
+        for (initial, budget, expected, solves) in [
+            (1.0 - 1e-9, 3, 1.0 - 1e-9, 0),
+            (0.0, 2, 0.0, 2),
+            (0.0, 3, 1.0, 3),
+        ] {
+            let mut stats = LinearAlgebraStats::default();
+            let result = refine_with(
+                &[1.0],
+                vec![initial],
+                &KktSettings {
+                    refine_iters: budget,
+                    ..KktSettings::from(&Settings::default())
+                },
+                &mut RefinementWorkspace::default(),
+                |x, b, r| r[0] = b[0] - x[0],
+                |x, b, r, d| {
+                    r[0] = b[0] - x[0];
+                    d[0] = b[0].abs() + x[0].abs();
+                },
+                |r, out| {
+                    out.clear();
+                    out.push(2.0 * r[0]);
+                    Ok(())
+                },
+                &mut stats,
+            )
+            .unwrap();
+            assert_eq!(result, vec![expected]);
             assert_eq!(stats.refinement_solves, solves);
         }
     }
