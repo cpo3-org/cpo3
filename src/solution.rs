@@ -13,9 +13,9 @@ use crate::{
 
 /// An ordinary solver termination status.
 ///
-/// `MaxIterations` and `TimeLimit` return the interior-point iterate with the
-/// lowest stopping score, which need not be the last one. Numerical failures
-/// return `SolveError` instead.
+/// `MaxIterations`, `TimeLimit` and `NumericalError` return the interior-point
+/// iterate with the lowest stopping score, which need not be the last one.
+/// Numerical failures before the first iterate exists return `SolveError` instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SolverStatus {
@@ -24,6 +24,9 @@ pub enum SolverStatus {
     DualInfeasible,
     MaxIterations,
     TimeLimit,
+    /// An interior-point step failed numerically, for example because no
+    /// clamp of the KKT factorization gave finite directions.
+    NumericalError,
 }
 
 impl SolverStatus {
@@ -34,6 +37,7 @@ impl SolverStatus {
             Self::DualInfeasible => "dual_infeasible",
             Self::MaxIterations => "max_iterations",
             Self::TimeLimit => "time_limit",
+            Self::NumericalError => "numerical_error",
         }
     }
 }

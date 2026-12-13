@@ -41,6 +41,18 @@ impl MehrotraError {
             Self::State(_) | Self::CompositeCone(_) | Self::InvalidDualityMeasure(_) => false,
         }
     }
+
+    /// Failures of the arithmetic, after which the solve stops with its best
+    /// iterate. The others (an unavailable backend, invalid dimensions) are
+    /// returned as errors.
+    pub(crate) fn is_breakdown(&self) -> bool {
+        match self {
+            Self::Resolvent(error) => error.is_numerical(),
+            Self::State(error) => error.is_breakdown(),
+            Self::CompositeCone(error) => error.is_breakdown(),
+            Self::InvalidDualityMeasure(_) => true,
+        }
+    }
 }
 
 /// One accepted outer iterate and the scalars that produced it.
@@ -244,6 +256,43 @@ mod tests {
                 let alpha = step_size(&state, &geometry, ds, dy, fractions).unwrap();
                 assert!((alpha - expected).abs() < 1e-12);
             }
+        }
+    }
+
+    #[test]
+    fn breakdowns_are_arithmetic_failures_not_invalid_layouts() {
+        use crate::{central_path::kkt_solver::KktError, linear_solvers::LinearSystemError};
+        let kkt = |error| MehrotraError::from(ResolventError::Kkt(KktError::LinearSystem(error)));
+        for error in [
+            kkt(LinearSystemError::NonFiniteRightHandSide),
+            kkt(LinearSystemError::Singular),
+            kkt(LinearSystemError::RefinementDiverged(1.0)),
+            MehrotraError::from(ResolventError::InvalidTauPolynomial),
+            MehrotraError::State(StateError::NonFiniteResult),
+            MehrotraError::State(StateError::NonPositiveTau),
+            MehrotraError::State(StateError::NonInteriorPoint { variable: "s" }),
+            MehrotraError::CompositeCone(CompositeConeError::NonFiniteInput { argument: "s" }),
+            MehrotraError::InvalidDualityMeasure(f64::NAN),
+        ] {
+            assert!(error.is_breakdown(), "{error:?}");
+        }
+        for error in [
+            kkt(LinearSystemError::Unavailable("pardiso".into())),
+            kkt(LinearSystemError::InvalidRightHandSide {
+                expected: 1,
+                actual: 2,
+            }),
+            MehrotraError::State(StateError::IncorrectLength {
+                variable: "x",
+                expected: 1,
+                actual: 2,
+            }),
+            MehrotraError::CompositeCone(CompositeConeError::UnsupportedCone {
+                block: 0,
+                name: "psd",
+            }),
+        ] {
+            assert!(!error.is_breakdown(), "{error:?}");
         }
     }
 

@@ -284,5 +284,6 @@ fn status_title(status: SolverStatus) -> &'static str {
         SolverStatus::DualInfeasible => "Dual infeasible",
         SolverStatus::MaxIterations => "Maximum iterations",
         SolverStatus::TimeLimit => "Time limit",
+        SolverStatus::NumericalError => "Numerical error",
     }
 }

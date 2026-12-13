@@ -303,7 +303,8 @@ impl Context<'_> {
                 }
 
                 // Restore ||(x, y, tau)|| = sqrt(nu + 1) before evaluating
-                // complementarity, scaling s by the same factor.
+                // complementarity, scaling s by the same factor. A failed
+                // normalization leaves the state unchanged.
                 let step = state
                     .normalize_sphere(cone_layout)
                     .map_err(MehrotraError::from)
@@ -320,8 +321,12 @@ impl Context<'_> {
                 let step = match step {
                     Ok(step) => step,
                     Err(error) => {
+                        let breakdown = error.is_breakdown();
                         let error = SolveError::from(error);
                         log.failure(iteration + 1, &error.to_string());
+                        if breakdown {
+                            break Termination::Point(SolverStatus::NumericalError);
+                        }
                         return Err(error);
                     }
                 };
@@ -346,7 +351,11 @@ impl Context<'_> {
         // Only a strictly better earlier iterate replaces the last one.
         if matches!(
             termination,
-            Termination::Point(SolverStatus::MaxIterations | SolverStatus::TimeLimit)
+            Termination::Point(
+                SolverStatus::MaxIterations
+                    | SolverStatus::TimeLimit
+                    | SolverStatus::NumericalError
+            )
         ) && best.score < last_score
         {
             recovery.update(&best.state, best.sy);
@@ -396,8 +405,8 @@ impl Context<'_> {
 /// The iterate with the lowest stopping score so far.
 ///
 /// Once the iterates reach the accuracy that the KKT solves allow, further
-/// steps can make every measure worse, so a limit returns this iterate
-/// rather than the last one.
+/// steps can make every measure worse, so a limit or a numerical breakdown
+/// returns this iterate rather than the last one.
 struct BestIterate {
     state: State,
     /// sᵀy of `state`, for recomputing its homogeneous ratio.
@@ -811,6 +820,71 @@ mod tests {
         assert_eq!(solution.info().iters, 3);
         assert_eq!(solution.x(), reference.x());
         assert_eq!(solution.s(), reference.s());
+    }
+
+    #[test]
+    fn numerical_breakdowns_stop_with_the_best_iterate() {
+        let problem = random_lp(7);
+        let reference = solve(&problem, &settings_with(2)).unwrap();
+        let breakdown = || {
+            MehrotraError::from(crate::central_path::resolvent::ResolventError::Kkt(
+                crate::central_path::kkt_solver::KktError::LinearSystem(
+                    crate::linear_solvers::LinearSystemError::NonFiniteRightHandSide,
+                ),
+            ))
+        };
+        // Two good steps, one back to the start, then a failed step.
+        let solution = solve_with_steps(
+            &problem,
+            &settings_with(100),
+            degrading_steps(2, |call, first| {
+                if call == 3 {
+                    back_to(first)
+                } else {
+                    Err(breakdown())
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(solution.status(), SolverStatus::NumericalError);
+        assert_eq!(solution.info().iters, 3);
+        assert_eq!(solution.x(), reference.x());
+        assert_eq!(solution.y(), reference.y());
+        assert_eq!(solution.info().pobj, reference.info().pobj);
+
+        // A failed first step returns the starting point, as a zero time limit does.
+        let start = solve(
+            &problem,
+            &Settings {
+                time_limit: Some(Duration::ZERO),
+                ..settings_with(100)
+            },
+        )
+        .unwrap();
+        assert_eq!(start.info().iters, 0);
+        let first = solve_with_steps(
+            &problem,
+            &settings_with(100),
+            degrading_steps(0, |_, _| Err(breakdown())),
+        )
+        .unwrap();
+        assert_eq!(first.status(), SolverStatus::NumericalError);
+        assert_eq!(first.info().iters, 0);
+        assert_eq!(first.x(), start.x());
+
+        // Errors that are not numerical breakdowns are still errors.
+        let invalid = solve_with_steps(
+            &problem,
+            &settings_with(100),
+            degrading_steps(1, |_, _| {
+                Err(MehrotraError::State(StateError::IncorrectLength {
+                    variable: "x",
+                    expected: 1,
+                    actual: 2,
+                }))
+            }),
+        );
+        assert!(matches!(invalid, Err(SolveError::Numerical(_))));
     }
 
     fn lp(a: Vec<f64>, rows: usize, b: Vec<f64>, c: Vec<f64>) -> Problem {

@@ -27,6 +27,7 @@ SOLVER_STATUSES = {
     "primal_infeasible",
     "dual_infeasible",
     "time_limit",
+    "numerical_error",
 }
 
 
