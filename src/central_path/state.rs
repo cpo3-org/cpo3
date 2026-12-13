@@ -88,6 +88,14 @@ impl State {
         Ok(Self { embedding, s })
     }
 
+    /// Overwrite this state with `other`, reusing its buffers.
+    pub(crate) fn assign_from(&mut self, other: &Self) {
+        self.embedding.xy.clone_from(&other.embedding.xy);
+        self.embedding.x_len = other.embedding.x_len;
+        self.embedding.tau = other.embedding.tau;
+        self.s.clone_from(&other.s);
+    }
+
     pub(crate) fn x(&self) -> &[f64] {
         self.embedding.x()
     }

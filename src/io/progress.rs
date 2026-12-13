@@ -186,6 +186,14 @@ impl ProgressReporter {
         }
     }
 
+    /// Note that the solution is an earlier iterate than the last one shown.
+    pub(crate) fn best_iterate(&mut self, iteration: usize) {
+        if self.enabled {
+            self.print_pending();
+            eprintln!("\nReturning iterate {iteration}, the one with the lowest stopping score");
+        }
+    }
+
     fn separator(&self) -> &'static str {
         if self.unicode { "·" } else { "|" }
     }

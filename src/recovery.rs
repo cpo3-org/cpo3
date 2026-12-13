@@ -163,7 +163,8 @@ pub(crate) struct ConvergenceMetrics {
 }
 
 impl ConvergenceMetrics {
-    fn stopping_score(&self, settings: &Settings) -> f64 {
+    /// The largest ratio of a stopping measure to its tolerance: below one is solved.
+    pub(crate) fn stopping_score(&self, settings: &Settings) -> f64 {
         self.measures.score(
             settings.tol_feas,
             settings.tol_gap_abs,

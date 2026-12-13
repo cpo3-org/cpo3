@@ -11,7 +11,11 @@ from .settings import Settings
 
 
 class SolverStatus(str, Enum):
-    """Ordinary termination outcomes; numerical failures raise RuntimeError."""
+    """Termination outcomes; numerical failures raise RuntimeError.
+
+    ``MAX_ITERATIONS`` and ``TIME_LIMIT`` return the interior-point iterate
+    with the lowest stopping score, which need not be the last one.
+    """
 
     SOLVED = "solved"
     PRIMAL_INFEASIBLE = "primal_infeasible"

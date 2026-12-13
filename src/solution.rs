@@ -11,7 +11,11 @@ use crate::{
     recovery::{Certificate, Measures, Recovery, Termination},
 };
 
-/// An ordinary solver termination status. Numerical failures return `SolveError` instead.
+/// An ordinary solver termination status.
+///
+/// `MaxIterations` and `TimeLimit` return the interior-point iterate with the
+/// lowest stopping score, which need not be the last one. Numerical failures
+/// return `SolveError` instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SolverStatus {
