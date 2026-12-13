@@ -25,9 +25,10 @@ class Settings:
 
     Parameters
     ----------
-    max_iters : int, default=100
+    max_iters : int, default=200
         Maximum number of interior-point iterations. Must be positive.
-        Unused for equality-only problems.
+        Unused for equality-only problems. The default matches Clarabel's.
+        A problem that stalls runs to the limit.
     time_limit : float or None, default=None
         Elapsed-time limit in seconds, including presolve. Must be nonnegative;
         None disables the limit. Checked between solver iterations.
@@ -127,7 +128,7 @@ class Settings:
     with max_iters strictly positive.
     """
 
-    max_iters: int = 100
+    max_iters: int = 200
     time_limit: float | None = None
     verbose: bool = False
     presolve: bool = True

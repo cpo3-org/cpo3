@@ -7,6 +7,8 @@ use crate::{LinearSolver, SolveError};
 pub struct Settings {
     // Run controls.
     /// Maximum interior-point iterations; unused for equality-only problems.
+    /// The default, 200, matches Clarabel's. A problem that stalls runs to
+    /// the limit, so a higher limit costs time on those problems.
     pub max_iters: usize,
     pub time_limit: Option<Duration>,
     pub verbose: bool,
@@ -97,7 +99,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            max_iters: 100,
+            max_iters: 200,
             time_limit: None,
             verbose: false,
             presolve: true,
