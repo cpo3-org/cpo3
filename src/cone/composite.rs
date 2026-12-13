@@ -22,6 +22,13 @@ pub(crate) enum CompositeConeError {
     NonFiniteInput { argument: &'static str },
 }
 
+impl CompositeConeError {
+    /// A non-finite iterate, as opposed to an unsupported cone or a length bug.
+    pub(crate) fn is_breakdown(&self) -> bool {
+        matches!(self, Self::NonFiniteInput { .. })
+    }
+}
+
 /// One cone block and the consecutive rows it occupies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Block {
