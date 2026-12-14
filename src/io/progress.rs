@@ -186,6 +186,14 @@ impl ProgressReporter {
         }
     }
 
+    /// Note that the solution is an earlier iterate than the last one shown.
+    pub(crate) fn best_iterate(&mut self, iteration: usize) {
+        if self.enabled {
+            self.print_pending();
+            eprintln!("\nReturning iterate {iteration}, the one with the lowest stopping score");
+        }
+    }
+
     fn separator(&self) -> &'static str {
         if self.unicode { "·" } else { "|" }
     }
@@ -276,5 +284,6 @@ fn status_title(status: SolverStatus) -> &'static str {
         SolverStatus::DualInfeasible => "Dual infeasible",
         SolverStatus::MaxIterations => "Maximum iterations",
         SolverStatus::TimeLimit => "Time limit",
+        SolverStatus::NumericalError => "Numerical error",
     }
 }

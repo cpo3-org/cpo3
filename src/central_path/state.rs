@@ -29,6 +29,21 @@ pub(crate) enum StateError {
     NonFiniteResult,
 }
 
+impl StateError {
+    /// Failures of the arithmetic on an iterate, as opposed to an invalid
+    /// state layout (a bug).
+    pub(crate) fn is_breakdown(&self) -> bool {
+        match self {
+            Self::NonFiniteState
+            | Self::NonPositiveTau
+            | Self::NonInteriorPoint { .. }
+            | Self::NonFiniteResult => true,
+            Self::CompositeCone(error) => error.is_breakdown(),
+            Self::IncorrectLength { .. } => false,
+        }
+    }
+}
+
 /// Embedding point u = (x, y, τ), with x and y stored in one buffer.
 /// A trial can have τ = 0. Accepted states require τ > 0.
 #[derive(Clone, Debug, PartialEq)]
@@ -86,6 +101,14 @@ impl State {
             return Err(StateError::NonFiniteState);
         }
         Ok(Self { embedding, s })
+    }
+
+    /// Overwrite this state with `other`, reusing its buffers.
+    pub(crate) fn assign_from(&mut self, other: &Self) {
+        self.embedding.xy.clone_from(&other.embedding.xy);
+        self.embedding.x_len = other.embedding.x_len;
+        self.embedding.tau = other.embedding.tau;
+        self.s.clone_from(&other.s);
     }
 
     pub(crate) fn x(&self) -> &[f64] {

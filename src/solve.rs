@@ -8,7 +8,7 @@ use crate::{
     central_path::{
         init::{self, WarmStart},
         kkt_solver::KktCache,
-        mehrotra::{self, MehrotraError, StepParameters},
+        mehrotra::{self, MehrotraError, Step, StepParameters},
         state::{State, StateError},
     },
     cone::{CompositeCone, CompositeConeError},
@@ -218,7 +218,33 @@ impl Context<'_> {
         warm_start: Option<&WarmStart>,
         presolve_summary: Option<(usize, usize)>,
         original: Option<(&Problem, &Presolved, &CompositeCone)>,
+        log: ProgressReporter,
+    ) -> Result<Solution, SolveError> {
+        self.solve_core_with(
+            warm_start,
+            presolve_summary,
+            original,
+            log,
+            mehrotra::predictor_corrector_step,
+        )
+    }
+
+    /// `solve_core` with the interior-point step as a parameter, so that
+    /// tests can make steps fail or lose accuracy.
+    fn solve_core_with(
+        &self,
+        warm_start: Option<&WarmStart>,
+        presolve_summary: Option<(usize, usize)>,
+        original: Option<(&Problem, &Presolved, &CompositeCone)>,
         mut log: ProgressReporter,
+        mut take_step: impl FnMut(
+            &Problem,
+            &CompositeCone,
+            &State,
+            &KktSettings,
+            &Settings,
+            &mut KktCache,
+        ) -> Result<Step, MehrotraError>,
     ) -> Result<Solution, SolveError> {
         let problem = self.problem;
         let settings = self.settings;
@@ -259,6 +285,8 @@ impl Context<'_> {
         let mut iteration = 0;
         let diagnostics = StepDiagnostics::new(cone_layout, &state, None);
         let metrics = recovery.update(&state, diagnostics.sy);
+        let mut last_score = metrics.stopping_score(settings);
+        let mut best = BestIterate::new(&state, diagnostics.sy, last_score);
 
         log.header(problem, settings, presolve_summary);
         log.iteration(metrics.iteration_record(iteration, started.elapsed(), diagnostics));
@@ -274,27 +302,34 @@ impl Context<'_> {
                     break Termination::Point(SolverStatus::TimeLimit);
                 }
 
-                let mut report_failure = |error: &SolveError| {
-                    log.failure(iteration + 1, &error.to_string());
-                };
-
                 // Restore ||(x, y, tau)|| = sqrt(nu + 1) before evaluating
-                // complementarity, scaling s by the same factor.
-                state
+                // complementarity, scaling s by the same factor. A failed
+                // normalization leaves the state unchanged.
+                let step = state
                     .normalize_sphere(cone_layout)
-                    .map_err(SolveError::from)
-                    .inspect_err(&mut report_failure)?;
-
-                let step = mehrotra::predictor_corrector_step(
-                    equilibrated.problem(),
-                    cone_layout,
-                    &state,
-                    &kkt_settings,
-                    settings,
-                    &mut kkt_cache,
-                )
-                .map_err(SolveError::from)
-                .inspect_err(report_failure)?;
+                    .map_err(MehrotraError::from)
+                    .and_then(|()| {
+                        take_step(
+                            equilibrated.problem(),
+                            cone_layout,
+                            &state,
+                            &kkt_settings,
+                            settings,
+                            &mut kkt_cache,
+                        )
+                    });
+                let step = match step {
+                    Ok(step) => step,
+                    Err(error) => {
+                        let breakdown = error.is_breakdown();
+                        let error = SolveError::from(error);
+                        log.failure(iteration + 1, &error.to_string());
+                        if breakdown {
+                            break Termination::Point(SolverStatus::NumericalError);
+                        }
+                        return Err(error);
+                    }
+                };
 
                 state = step.state;
                 iteration += 1;
@@ -308,8 +343,24 @@ impl Context<'_> {
                 {
                     break termination;
                 }
+                last_score = metrics.stopping_score(settings);
+                best.consider(&state, diagnostics.sy, last_score, iteration);
             }
         };
+
+        // Only a strictly better earlier iterate replaces the last one.
+        if matches!(
+            termination,
+            Termination::Point(
+                SolverStatus::MaxIterations
+                    | SolverStatus::TimeLimit
+                    | SolverStatus::NumericalError
+            )
+        ) && best.score < last_score
+        {
+            recovery.update(&best.state, best.sy);
+            log.best_iterate(best.iteration);
+        }
 
         let info = SolutionInfo {
             iters: iteration,
@@ -348,6 +399,40 @@ impl Context<'_> {
         let solution = build_solution(termination, recovery, info, self.started);
         log.finish(&solution);
         Ok(solution)
+    }
+}
+
+/// The iterate with the lowest stopping score so far.
+///
+/// Once the iterates reach the accuracy that the KKT solves allow, further
+/// steps can make every measure worse, so a limit or a numerical breakdown
+/// returns this iterate rather than the last one.
+struct BestIterate {
+    state: State,
+    /// sᵀy of `state`, for recomputing its homogeneous ratio.
+    sy: f64,
+    score: f64,
+    iteration: usize,
+}
+
+impl BestIterate {
+    fn new(state: &State, sy: f64, score: f64) -> Self {
+        Self {
+            state: state.clone(),
+            sy,
+            score,
+            iteration: 0,
+        }
+    }
+
+    /// Keep `state` if its score is strictly lower; a tie keeps the earlier iterate.
+    fn consider(&mut self, state: &State, sy: f64, score: f64, iteration: usize) {
+        if score < self.score {
+            self.state.assign_from(state);
+            self.sy = sy;
+            self.score = score;
+            self.iteration = iteration;
+        }
     }
 }
 
@@ -585,6 +670,221 @@ mod tests {
                 assert_relative_eq!(solution.info().pobj, objective, max_relative = 1e-6);
             }
         }
+    }
+
+    /// A bounded, strictly feasible LP that takes several iterations:
+    /// b = A x0 + 1 and c = -A' y0 with y0 > 0.
+    fn random_lp(seed: u64) -> Problem {
+        let (rows, columns) = (12, 6);
+        let mut rng = Lcg(seed);
+        let a = (0..rows * columns)
+            .map(|_| rng.normal())
+            .collect::<Vec<_>>();
+        let x0 = (0..columns).map(|_| rng.normal()).collect::<Vec<_>>();
+        let y0 = (0..rows).map(|_| 0.5 + rng.uniform()).collect::<Vec<_>>();
+        let b = (0..rows)
+            .map(|i| {
+                1.0 + (0..columns)
+                    .map(|j| a[i * columns + j] * x0[j])
+                    .sum::<f64>()
+            })
+            .collect();
+        let c = (0..columns)
+            .map(|j| -(0..rows).map(|i| a[i * columns + j] * y0[i]).sum::<f64>())
+            .collect();
+        lp(a, rows, b, c)
+    }
+
+    /// Run the core loop with `take_step` in place of the Mehrotra step.
+    fn solve_with_steps(
+        problem: &Problem,
+        settings: &Settings,
+        take_step: impl FnMut(
+            &Problem,
+            &CompositeCone,
+            &State,
+            &KktSettings,
+            &Settings,
+            &mut KktCache,
+        ) -> Result<Step, MehrotraError>,
+    ) -> Result<Solution, SolveError> {
+        let ctx = Context {
+            problem,
+            settings,
+            started: Instant::now(),
+            presolve_time: Duration::ZERO,
+        };
+        ctx.solve_core_with(None, None, None, ProgressReporter::new(false), take_step)
+    }
+
+    /// Mehrotra steps for the first `good` calls; afterwards call number
+    /// `call` returns `after(call, first)`, with `first` the state it was
+    /// first given (so `back_to(first)` returns to the starting point).
+    fn degrading_steps(
+        good: usize,
+        mut after: impl FnMut(usize, &State) -> Result<Step, MehrotraError>,
+    ) -> impl FnMut(
+        &Problem,
+        &CompositeCone,
+        &State,
+        &KktSettings,
+        &Settings,
+        &mut KktCache,
+    ) -> Result<Step, MehrotraError> {
+        let mut calls = 0;
+        let mut first: Option<State> = None;
+        move |problem, geometry, state, kkt, settings, cache| {
+            calls += 1;
+            let first = first.get_or_insert_with(|| state.clone());
+            if calls <= good {
+                mehrotra::predictor_corrector_step(problem, geometry, state, kkt, settings, cache)
+            } else {
+                after(calls, first)
+            }
+        }
+    }
+
+    fn back_to(state: &State) -> Result<Step, MehrotraError> {
+        Ok(Step {
+            state: state.clone(),
+            parameters: StepParameters {
+                sigma: 1.0,
+                alpha_affine: 0.0,
+                alpha: 0.0,
+            },
+        })
+    }
+
+    fn settings_with(max_iters: usize) -> Settings {
+        Settings {
+            max_iters,
+            presolve: false,
+            threads: 1,
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn limits_return_the_best_iterate_rather_than_the_last() {
+        let problem = random_lp(7);
+        let reference = solve(&problem, &settings_with(3)).unwrap();
+        assert_eq!(reference.status(), SolverStatus::MaxIterations);
+        assert_eq!(reference.info().iters, 3);
+
+        // Iterates 4 and 5 return to the starting point, which scores worse
+        // than iterate 3: the solve must return iterate 3.
+        let solution = solve_with_steps(
+            &problem,
+            &settings_with(5),
+            degrading_steps(3, |_, first| back_to(first)),
+        )
+        .unwrap();
+        assert_eq!(solution.status(), SolverStatus::MaxIterations);
+        assert_eq!(solution.info().iters, 5);
+        assert_eq!(solution.x(), reference.x());
+        assert_eq!(solution.y(), reference.y());
+        assert_eq!(solution.s(), reference.s());
+        assert_eq!(solution.info().pobj, reference.info().pobj);
+        assert_eq!(solution.info().dres, reference.info().dres);
+
+        // With nothing better than the last iterate, the last one is returned.
+        let unchanged = solve_with_steps(
+            &problem,
+            &settings_with(3),
+            mehrotra::predictor_corrector_step,
+        )
+        .unwrap();
+        assert_eq!(unchanged.x(), reference.x());
+    }
+
+    #[test]
+    fn the_time_limit_also_returns_the_best_iterate() {
+        let problem = random_lp(7);
+        let reference = solve(&problem, &settings_with(2)).unwrap();
+        let limit = Duration::from_millis(200);
+        let settings = Settings {
+            time_limit: Some(limit),
+            ..settings_with(100)
+        };
+        // The third step returns to the start and uses up the time budget.
+        let solution = solve_with_steps(
+            &problem,
+            &settings,
+            degrading_steps(2, |_, first| {
+                std::thread::sleep(limit + Duration::from_millis(50));
+                back_to(first)
+            }),
+        )
+        .unwrap();
+        assert_eq!(solution.status(), SolverStatus::TimeLimit);
+        assert_eq!(solution.info().iters, 3);
+        assert_eq!(solution.x(), reference.x());
+        assert_eq!(solution.s(), reference.s());
+    }
+
+    #[test]
+    fn numerical_breakdowns_stop_with_the_best_iterate() {
+        let problem = random_lp(7);
+        let reference = solve(&problem, &settings_with(2)).unwrap();
+        let breakdown = || {
+            MehrotraError::from(crate::central_path::resolvent::ResolventError::Kkt(
+                crate::central_path::kkt_solver::KktError::LinearSystem(
+                    crate::linear_solvers::LinearSystemError::NonFiniteRightHandSide,
+                ),
+            ))
+        };
+        // Two good steps, one back to the start, then a failed step.
+        let solution = solve_with_steps(
+            &problem,
+            &settings_with(100),
+            degrading_steps(2, |call, first| {
+                if call == 3 {
+                    back_to(first)
+                } else {
+                    Err(breakdown())
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(solution.status(), SolverStatus::NumericalError);
+        assert_eq!(solution.info().iters, 3);
+        assert_eq!(solution.x(), reference.x());
+        assert_eq!(solution.y(), reference.y());
+        assert_eq!(solution.info().pobj, reference.info().pobj);
+
+        // A failed first step returns the starting point, as a zero time limit does.
+        let start = solve(
+            &problem,
+            &Settings {
+                time_limit: Some(Duration::ZERO),
+                ..settings_with(100)
+            },
+        )
+        .unwrap();
+        assert_eq!(start.info().iters, 0);
+        let first = solve_with_steps(
+            &problem,
+            &settings_with(100),
+            degrading_steps(0, |_, _| Err(breakdown())),
+        )
+        .unwrap();
+        assert_eq!(first.status(), SolverStatus::NumericalError);
+        assert_eq!(first.info().iters, 0);
+        assert_eq!(first.x(), start.x());
+
+        // Errors that are not numerical breakdowns are still errors.
+        let invalid = solve_with_steps(
+            &problem,
+            &settings_with(100),
+            degrading_steps(1, |_, _| {
+                Err(MehrotraError::State(StateError::IncorrectLength {
+                    variable: "x",
+                    expected: 1,
+                    actual: 2,
+                }))
+            }),
+        );
+        assert!(matches!(invalid, Err(SolveError::Numerical(_))));
     }
 
     fn lp(a: Vec<f64>, rows: usize, b: Vec<f64>, c: Vec<f64>) -> Problem {
