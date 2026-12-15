@@ -76,15 +76,10 @@ impl<'a> Context<'a> {
         })
     }
 
-    pub(crate) fn run_once(mut self, presolve: bool) -> Result<Solution, SolveError> {
+    pub(crate) fn run_once(mut self) -> Result<Solution, SolveError> {
         let problem = self.problem;
-        let outcome = if presolve {
-            let outcome = presolve::presolve(problem, self.settings)?;
-            self.presolve_summary = Some(outcome.summary(problem, self.started.elapsed()));
-            outcome
-        } else {
-            PresolveOutcome::Unchanged
-        };
+        let outcome = presolve::presolve(problem, self.settings)?;
+        self.presolve_summary = Some(outcome.summary(problem, self.started.elapsed()));
         match outcome {
             PresolveOutcome::Unchanged => {
                 let mut workspace = Workspace::new(problem, self.settings)?;

@@ -164,12 +164,11 @@ fn solve_error(error: SolveError) -> PyErr {
 }
 
 #[pyfunction(name = "_solve")]
-#[pyo3(signature = (problem, settings, *, presolve = true, warm_start = None))]
+#[pyo3(signature = (problem, settings, *, warm_start = None))]
 fn solve_py(
     py: Python<'_>,
     problem: &PyProblem,
     settings: &Bound<'_, PyAny>,
-    presolve: bool,
     warm_start: Option<PyPoint<'_>>,
 ) -> PyResult<PySolution> {
     let settings = settings::from_python(settings)?;
@@ -177,8 +176,8 @@ fn solve_py(
     let warm = warm_start.map(warm_start_from_python).transpose()?;
     let inner = py
         .detach(move || match warm.as_ref() {
-            Some(start) => solve_from(problem, &settings, start, presolve),
-            None => solve(problem, &settings, presolve),
+            Some(start) => solve_from(problem, &settings, start),
+            None => solve(problem, &settings),
         })
         .map_err(solve_error)?;
     Ok(PySolution { inner })

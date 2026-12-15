@@ -96,12 +96,11 @@ def solve(
     problem: Problem,
     *,
     settings: Settings = Settings(),
-    presolve: bool = True,
     warm_start: Point | None = None,
 ) -> Solution:
-    """Solve a problem, running external presolve by default.
+    """Solve a problem with presolve.
 
-    Pass ``presolve=False`` to use the same numerical path as ``Solver``.
+    Use ``Solver(problem, settings=settings).solve()`` to skip presolve.
     Solutions and certificates always use the original problem coordinates.
 
     ``warm_start`` is an ``(x, y, s)`` tuple in original coordinates, such as
@@ -118,6 +117,5 @@ def solve(
     return bindings._solve(
         problem._native,
         settings,
-        presolve=presolve,
         warm_start=_warm_start(warm_start),
     )
