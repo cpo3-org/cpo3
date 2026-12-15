@@ -99,13 +99,13 @@ pub(crate) fn symmetric_mul_into(matrix: &CscMatrix, x: &[f64], out: &mut Vec<f6
     symmetric_accumulate(matrix, x, [out], |product| [product]);
 }
 
-pub(crate) fn matrix_mul(matrix: &CscMatrix, vector: &[f64]) -> Vec<f64> {
+pub(crate) fn matmul(matrix: &CscMatrix, vector: &[f64]) -> Vec<f64> {
     let mut product = Vec::new();
-    matrix_mul_into(matrix, vector, &mut product);
+    matmul_into(matrix, vector, &mut product);
     product
 }
 
-pub(crate) fn matrix_mul_into(matrix: &CscMatrix, vector: &[f64], product: &mut Vec<f64>) {
+pub(crate) fn matmul_into(matrix: &CscMatrix, vector: &[f64], product: &mut Vec<f64>) {
     product.resize(matrix.rows(), 0.0);
     sparse_dense_matmul(
         ColMut::from_slice_mut(product).as_mat_mut(),
@@ -274,7 +274,7 @@ mod arithmetic_tests {
         )
         .unwrap();
         for matrix in [&canonical, &sparse] {
-            assert_eq!(matrix_mul(matrix, &[1.0, 2.0, 3.0]), vec![-1.0, 18.0]);
+            assert_eq!(matmul(matrix, &[1.0, 2.0, 3.0]), vec![-1.0, 18.0]);
             assert_eq!(
                 matrix_transpose_mul(matrix, &[2.0, -1.0]),
                 vec![4.0, -3.0, -6.0]

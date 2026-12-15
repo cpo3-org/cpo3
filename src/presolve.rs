@@ -278,24 +278,24 @@ impl Presolved {
     pub(crate) fn expand_s_from_ax(
         &self,
         original: &Problem,
-        geometry: &CompositeCone,
+        cone: &CompositeCone,
         s: &[f64],
         ax: &[f64],
     ) -> Vec<f64> {
         let mut full = Vec::new();
-        self.expand_s_into(original, geometry, s, ax, &mut full);
+        self.expand_s_into(original, cone, s, ax, &mut full);
         full
     }
 
     pub(crate) fn expand_s_into(
         &self,
         original: &Problem,
-        geometry: &CompositeCone,
+        cone: &CompositeCone,
         s: &[f64],
         ax: &[f64],
         full: &mut Vec<f64>,
     ) {
-        geometry.reconstruct_slack(original.b(), ax, full);
+        cone.reconstruct_slack(original.b(), ax, full);
         for &row in self.postsolve.original_conic_rows() {
             full[row] = original.b()[row] - ax[row];
         }
@@ -307,14 +307,10 @@ impl Presolved {
         // interior coordinates can leave a cone block outside its cone by the
         // primal residual; project the assembled blocks back.
         if !self.postsolve.original_conic_rows().is_empty() {
-            geometry.project_primal(full);
+            cone.project_primal(full);
         }
     }
-    pub(crate) fn reduce_warm_start(
-        &self,
-        geometry: &CompositeCone,
-        warm: &WarmStart,
-    ) -> WarmStart {
+    pub(crate) fn reduce_warm_start(&self, cone: &CompositeCone, warm: &WarmStart) -> WarmStart {
         let y: Vec<_> = self
             .postsolve
             .original_linear_rows()
@@ -344,10 +340,10 @@ impl Presolved {
                 conic_slack: &conic_slack,
             });
         let mut y = self.map.warm_dual(&p);
-        let ax = crate::linear_algebra::matrix_mul(self.problem.a(), &p.x);
+        let ax = crate::linear_algebra::matmul(self.problem.a(), &p.x);
         let mut s = Vec::new();
-        geometry.reconstruct_slack(self.problem.b(), &ax, &mut s);
-        geometry.project_dual(&mut y);
+        cone.reconstruct_slack(self.problem.b(), &ax, &mut s);
+        cone.project_dual(&mut y);
         WarmStart { x: p.x, y, s }
     }
 }

@@ -145,7 +145,7 @@ impl SupportedCone {
 }
 
 #[cfg(test)]
-pub(crate) fn test_geometry(cones: Vec<Cone>) -> CompositeCone {
+pub(crate) fn test_cone(cones: Vec<Cone>) -> CompositeCone {
     let dim = cones.iter().map(Cone::vector_dim).sum();
     let problem = crate::Problem::new(
         None,

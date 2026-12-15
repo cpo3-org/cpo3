@@ -13,7 +13,7 @@ use crate::{
     },
     cone::{CompositeCone, CompositeConeError},
     io::progress::{IterationRecord, ProgressReporter},
-    linear_algebra::{dot, matrix_mul},
+    linear_algebra::{dot, matmul},
     linear_solvers::KktSettings,
     presolve::{self, PresolveOutcome, Presolved},
     recovery::{ConvergenceMetrics, Measures, Recovery, Termination},
@@ -109,10 +109,10 @@ impl Context<'_> {
         y: Vec<f64>,
         log: ProgressReporter,
     ) -> Result<Solution, SolveError> {
-        let ax = matrix_mul(self.problem.a(), &x);
+        let ax = matmul(self.problem.a(), &x);
         let mut s = Vec::new();
-        let cone_layout = CompositeCone::new(self.problem)?;
-        cone_layout.reconstruct_slack(self.problem.b(), &ax, &mut s);
+        let cone = CompositeCone::new(self.problem)?;
+        cone.reconstruct_slack(self.problem.b(), &ax, &mut s);
         Ok(self.solution_from_presolve(SolverStatus::Solved, Point { x, y, s }, log))
     }
 
@@ -140,11 +140,11 @@ impl Context<'_> {
         warm_start: Option<&WarmStart>,
         log: ProgressReporter,
     ) -> Result<Solution, SolveError> {
-        let cone_layout = CompositeCone::new(self.problem)?;
+        let cone = CompositeCone::new(self.problem)?;
         if presolved.problem().variable_count() == 0 {
             let (x, y) = presolved.expand_point(&[], &[]);
-            let ax = matrix_mul(self.problem.a(), &x);
-            let s = presolved.expand_s_from_ax(self.problem, &cone_layout, &[], &ax);
+            let ax = matmul(self.problem.a(), &x);
+            let s = presolved.expand_s_from_ax(self.problem, &cone, &[], &ax);
             return Ok(self.solution_from_presolve(SolverStatus::Solved, Point { x, y, s }, log));
         }
 
@@ -155,7 +155,7 @@ impl Context<'_> {
         reduced_ctx.solve_core(
             warm_start,
             Some((presolved.rows_removed(), presolved.columns_removed())),
-            Some((self.problem, presolved, &cone_layout)),
+            Some((self.problem, presolved, &cone)),
             log,
         )
     }
@@ -168,7 +168,7 @@ impl Context<'_> {
         log: ProgressReporter,
     ) -> Solution {
         let measures = if status == SolverStatus::Solved {
-            let ax = matrix_mul(self.problem.a(), &point.x);
+            let ax = matmul(self.problem.a(), &point.x);
             Measures::new(self.problem, &point.x, &point.y, &point.s, ax)
         } else {
             Measures::nan()
@@ -250,11 +250,11 @@ impl Context<'_> {
         let settings = self.settings;
         let started = self.started;
 
-        let cone_layout = &CompositeCone::new(problem)?;
-        let equilibrated = EquilibratedProblem::new(problem, cone_layout, settings)?;
-        let mut recovery = Recovery::new(problem, &equilibrated, cone_layout, original);
+        let cone = &CompositeCone::new(problem)?;
+        let equilibrated = EquilibratedProblem::new(problem, cone, settings)?;
+        let mut recovery = Recovery::new(problem, &equilibrated, cone, original);
 
-        if cone_layout.barrier_parameter() == 0 {
+        if cone.barrier_parameter() == 0 {
             return self.solve_equality_only(
                 &equilibrated,
                 recovery,
@@ -265,9 +265,7 @@ impl Context<'_> {
         }
 
         let reduced_warm_start = match (original, warm_start) {
-            (Some((_, presolved, _)), Some(warm)) => {
-                Some(presolved.reduce_warm_start(cone_layout, warm))
-            }
+            (Some((_, presolved, _)), Some(warm)) => Some(presolved.reduce_warm_start(cone, warm)),
             _ => None,
         };
         let warm_start = reduced_warm_start.as_ref().or(warm_start);
@@ -275,7 +273,7 @@ impl Context<'_> {
         let kkt_settings = KktSettings::from(settings);
         let mut kkt_cache = KktCache::new();
         let (mut state, init_report) = init::initial_state(
-            cone_layout,
+            cone,
             &equilibrated,
             warm_start,
             settings,
@@ -283,7 +281,7 @@ impl Context<'_> {
             &mut kkt_cache,
         )?;
         let mut iteration = 0;
-        let diagnostics = StepDiagnostics::new(cone_layout, &state, None);
+        let diagnostics = StepDiagnostics::new(cone, &state, None);
         let metrics = recovery.update(&state, diagnostics.sy);
         let mut last_score = metrics.stopping_score(settings);
         let mut best = BestIterate::new(&state, diagnostics.sy, last_score);
@@ -306,12 +304,12 @@ impl Context<'_> {
                 // complementarity, scaling s by the same factor. A failed
                 // normalization leaves the state unchanged.
                 let step = state
-                    .normalize_sphere(cone_layout)
+                    .normalize_sphere(cone)
                     .map_err(MehrotraError::from)
                     .and_then(|()| {
                         take_step(
                             equilibrated.problem(),
-                            cone_layout,
+                            cone,
                             &state,
                             &kkt_settings,
                             settings,
@@ -334,7 +332,7 @@ impl Context<'_> {
                 state = step.state;
                 iteration += 1;
 
-                let diagnostics = StepDiagnostics::new(cone_layout, &state, Some(step.parameters));
+                let diagnostics = StepDiagnostics::new(cone, &state, Some(step.parameters));
                 let metrics = recovery.update(&state, diagnostics.sy);
                 log.iteration(metrics.iteration_record(iteration, started.elapsed(), diagnostics));
 
@@ -446,8 +444,8 @@ struct StepDiagnostics {
 }
 
 impl StepDiagnostics {
-    fn new(geometry: &CompositeCone, state: &State, parameters: Option<StepParameters>) -> Self {
-        let nu = geometry.barrier_parameter();
+    fn new(cone: &CompositeCone, state: &State, parameters: Option<StepParameters>) -> Self {
+        let nu = cone.barrier_parameter();
         let sy = if nu == 0 {
             0.0
         } else {
@@ -745,11 +743,11 @@ mod tests {
     ) -> Result<Step, MehrotraError> {
         let mut calls = 0;
         let mut first: Option<State> = None;
-        move |problem, geometry, state, kkt, settings, cache| {
+        move |problem, cone, state, kkt, settings, cache| {
             calls += 1;
             let first = first.get_or_insert_with(|| state.clone());
             if calls <= good {
-                mehrotra::predictor_corrector_step(problem, geometry, state, kkt, settings, cache)
+                mehrotra::predictor_corrector_step(problem, cone, state, kkt, settings, cache)
             } else {
                 after(calls, first)
             }
