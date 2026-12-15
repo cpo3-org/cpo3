@@ -1,7 +1,6 @@
 """Solving entry point and result types."""
 
 from enum import Enum
-from typing import TypeAlias
 
 import numpy as np
 import numpy.typing as npt
@@ -31,14 +30,13 @@ class SolverStatus(str, Enum):
     NUMERICAL_ERROR = "numerical_error"
 
 
-_Point: TypeAlias = tuple[
-    npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]
-]
-
-
 def _warm_start(
     point: Solution | tuple[np.ndarray, np.ndarray, np.ndarray] | None,
-) -> Solution | _Point | None:
+) -> (
+    Solution
+    | tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]]
+    | None
+):
     if point is None or isinstance(point, Solution):
         return point
     x, y, s = point
