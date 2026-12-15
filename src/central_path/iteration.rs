@@ -11,12 +11,12 @@ use super::{
 use crate::{
     SolutionInfo, SolveError, SolverStatus,
     cone::CompositeCone,
+    driver::{Context, time_limit_reached},
     io::progress::{IterationRecord, ProgressReporter},
     linear_algebra::dot,
     linear_solvers::KktSettings,
     recovery::{ConvergenceMetrics, Recovery, Termination},
     ruiz::EquilibratedProblem,
-    solve::{Context, time_limit_reached},
 };
 
 pub(crate) fn solve(

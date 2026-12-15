@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     Problem, Settings, Solution, SolutionInfo, SolveError, SolverStatus, WarmStart,
-    central_path::{iterate, kkt_solver::KktCache},
+    central_path::{iteration, kkt_solver::KktCache},
     cone::CompositeCone,
     io::progress::ProgressReporter,
     linear_algebra::matmul,
@@ -147,7 +147,7 @@ impl<'a> Context<'a> {
             ..*self
         };
         let mut kkt_cache = KktCache::new();
-        let (termination, info) = iterate::solve(
+        let (termination, info) = iteration::solve(
             &ctx,
             cone,
             &equilibrated,

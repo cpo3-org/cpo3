@@ -4,8 +4,8 @@ use crate::{
     Problem, Settings, Solution, WarmStart,
     central_path::{mehrotra::MehrotraError, state::StateError},
     cone::CompositeConeError,
+    driver::Context,
     io::progress::ProgressReporter,
-    solve::Context,
 };
 use thiserror::Error;
 

@@ -48,6 +48,7 @@
 
 mod central_path;
 mod cone;
+mod driver;
 mod equality;
 mod io;
 mod linear_algebra;
@@ -58,7 +59,6 @@ mod recovery;
 mod ruiz;
 mod settings;
 mod solution;
-mod solve;
 mod solver;
 
 #[cfg(feature = "python")]
