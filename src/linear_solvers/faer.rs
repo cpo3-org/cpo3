@@ -211,12 +211,37 @@ impl LinearSolverBackend for FaerFactorization {
 }
 
 impl FaerFactorization {
+    // Faer writes replaced pivots as exactly ±threshold. Its supernodal
+    // replacement count can omit negative pivots, so inspect D directly.
+    fn has_pivot_at_threshold(&self) -> bool {
+        match self.symbolic.raw() {
+            sparse_cholesky::SymbolicCholeskyRaw::Simplicial(raw) => raw.col_ptr()[..self.dim]
+                .iter()
+                .any(|&i| self.factor_values[i].abs() == self.threshold),
+            sparse_cholesky::SymbolicCholeskyRaw::Supernodal(raw) => {
+                let factor =
+                    sparse_cholesky::supernodal::SupernodalLdltRef::new(raw, &self.factor_values);
+                (0..raw.n_supernodes()).any(|s| {
+                    let block = factor.supernode(s).val();
+                    (0..block.ncols()).any(|i| block[(i, i)].abs() == self.threshold)
+                })
+            }
+        }
+    }
+
     /// Retry numeric LDLᵀ using the cached pattern, permutation and workspace.
     pub(super) fn refactor_entries(
         &mut self,
         entries: &[f64],
         factorizations: &mut usize,
     ) -> Result<(), LinearSystemError> {
+        // Drop an unused floor unless refinement requested a stronger one.
+        if self.threshold > 0.0
+            && self.threshold == self.factored_threshold
+            && !self.has_pivot_at_threshold()
+        {
+            self.threshold = 0.0;
+        }
         loop {
             *factorizations += 1;
             match self.factorize(entries) {
@@ -383,9 +408,28 @@ mod tests {
             );
             assert_eq!(factor.factor_values, original);
             assert_eq!(factor.observe_refinement(&report), RefinementAction::Accept);
-            factor.factorize(&[1.0, -1.0]).unwrap();
+            factor.refactor_entries(&[1.0, -1.0], &mut 0).unwrap();
             assert_eq!(factor.threshold, expected);
         }
+    }
+
+    #[test]
+    fn unused_floor_does_not_replace_a_later_small_pivot() {
+        let tiny = f64::EPSILON;
+        let matrix =
+            CscMatrix::from_triplets(2, 2, vec![0, 0, 1], vec![0, 1, 1], vec![1.0, tiny, -1.0])
+                .unwrap();
+        let mut factor = FaerFactorization::analyze(matrix, &[0, 2], &[1, -1], 1).unwrap();
+        let mut count = 0;
+        factor.threshold = strong_threshold();
+        factor.refactor_entries(&[1.0, -1.0], &mut count).unwrap();
+        factor.refactor_entries(&[tiny, -1.0], &mut count).unwrap();
+
+        let mut rhs = [tiny, tiny];
+        factor.solve_in_place(&mut rhs, 1).unwrap();
+        assert!((rhs[0] - 1.0).abs() < 1e-12);
+        assert!(rhs[1].abs() < 1e-12);
+        assert_eq!(count, 2);
     }
 
     #[test]
@@ -401,10 +445,8 @@ mod tests {
         assert!((rhs[1] + 1.0).abs() < 1e-12);
     }
 
-    #[test]
-    fn configured_threads_apply_to_supernodal_factorization_and_solves() {
-        let n = 128;
-        let matrix = CscMatrix::from_triplets(
+    fn dense_upper_triangle(n: usize, off_diagonal: f64) -> CscMatrix {
+        CscMatrix::from_triplets(
             n,
             n,
             (0..n).flat_map(|column| 0..=column).collect(),
@@ -413,11 +455,33 @@ mod tests {
                 .collect(),
             (0..n)
                 .flat_map(|column| {
-                    (0..=column).map(move |row| if row == column { 2.0 } else { 0.001 })
+                    (0..=column).map(move |row| if row == column { 2.0 } else { off_diagonal })
                 })
                 .collect(),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn negative_supernodal_pivots_keep_the_floor() {
+        let n = 128;
+        let matrix = dense_upper_triangle(n, f64::EPSILON);
+        let positions = super::super::diagonal_positions(&matrix);
+        let mut factor = FaerFactorization::analyze(matrix, &positions, &vec![-1; n], 1).unwrap();
+        let mut count = 0;
+        factor.threshold = strong_threshold();
+        let diagonal = vec![-weak_threshold(); n];
+        for _ in 0..2 {
+            factor.refactor_entries(&diagonal, &mut count).unwrap();
+            assert_eq!(factor.factored_threshold, strong_threshold());
+        }
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn configured_threads_apply_to_supernodal_factorization_and_solves() {
+        let n = 128;
+        let matrix = dense_upper_triangle(n, 0.001);
         for threads in [0, 1, 2, 3] {
             let positions = super::super::diagonal_positions(&matrix);
             let mut factor =
