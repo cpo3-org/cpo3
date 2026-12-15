@@ -27,6 +27,8 @@ fn weak_threshold() -> f64 {
 pub(super) struct FaerFactorization {
     /// Pivot threshold for the next numeric factorization. Zero disables replacement.
     threshold: f64,
+    /// Pivot threshold used by the current factors.
+    factored_threshold: f64,
     /// Expected pivot signs in Faer's elimination order.
     signs: Vec<i8>,
     dim: usize,
@@ -91,6 +93,7 @@ impl LinearSolverBackend for FaerFactorization {
         })?;
         let mut factorization = Self {
             threshold: 0.0,
+            factored_threshold: 0.0,
             signs: Vec::new(),
             dim,
             pattern,
@@ -120,6 +123,7 @@ impl LinearSolverBackend for FaerFactorization {
         {
             self.threshold = strong_threshold();
         }
+        self.factored_threshold = self.threshold;
         let regularization = LdltRegularization {
             dynamic_regularization_signs: Some(&self.signs),
             dynamic_regularization_delta: self.threshold,
@@ -174,13 +178,19 @@ impl LinearSolverBackend for FaerFactorization {
         }
         // Stalling near attainable precision does not justify changing the
         // factors. The cube-root cutoff is an empirical backward-error guard.
-        let poor_solve = self.threshold == 0.0 && report.initial_error >= f64::EPSILON.cbrt();
+        // Raise the floor at most once per factorization, even for paired solves.
+        let poor_solve = self.threshold == self.factored_threshold
+            && report.initial_error >= f64::EPSILON.cbrt();
         self.threshold = match report.status {
             RefinementStatus::Diverged if poor_solve || !report.final_error.is_finite() => {
                 strong_threshold()
             }
             RefinementStatus::Stalled | RefinementStatus::IterationLimit if poor_solve => {
-                weak_threshold()
+                if self.threshold == 0.0 {
+                    weak_threshold()
+                } else {
+                    strong_threshold()
+                }
             }
             _ => return RefinementAction::Accept,
         };
@@ -340,6 +350,19 @@ mod tests {
                 RefinementStatus::Diverged,
                 weak_threshold(),
                 f64::INFINITY,
+                strong_threshold(),
+            ),
+            // Poor finite solves must also escalate from a weak floor.
+            (
+                RefinementStatus::Diverged,
+                weak_threshold(),
+                5.0,
+                strong_threshold(),
+            ),
+            (
+                RefinementStatus::Stalled,
+                weak_threshold(),
+                0.1,
                 strong_threshold(),
             ),
         ] {
