@@ -36,7 +36,9 @@ _Point: TypeAlias = tuple[
 ]
 
 
-def _warm_start(point: Solution | _Point | None) -> Solution | _Point | None:
+def _warm_start(
+    point: Solution | tuple[np.ndarray, np.ndarray, np.ndarray] | None,
+) -> Solution | _Point | None:
     if point is None or isinstance(point, Solution):
         return point
     x, y, s = point
@@ -97,7 +99,11 @@ class Solver:
             None if b is None else _vector(b, "b"),
         )
 
-    def solve(self, *, warm_start: Solution | _Point | None = None) -> Solution:
+    def solve(
+        self,
+        *,
+        warm_start: Solution | tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    ) -> Solution:
         """Solve the prepared problem with a cold start by default.
 
         Pass an earlier Solution or an (x, y, s) tuple in original coordinates
@@ -110,7 +116,7 @@ def solve(
     problem: Problem,
     *,
     settings: Settings | None = None,
-    warm_start: Solution | _Point | None = None,
+    warm_start: Solution | tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> Solution:
     """Solve a previously constructed problem.
 
