@@ -5,7 +5,7 @@ import numpy as np
 import numpy.typing as npt
 
 from .settings import LinearSolver, Settings
-from .solver import SolverStatus
+from .solver import Point, SolverStatus
 
 _CscParts: TypeAlias = tuple[
     int, int, npt.NDArray[np.uintp], npt.NDArray[np.uintp], npt.NDArray[np.float64]
@@ -129,15 +129,7 @@ class _Solver:
         b: npt.NDArray[np.float64] | None,
     ) -> None: ...
 
-    def solve(
-        self,
-        *,
-        warm_start: Solution
-        | tuple[
-            npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]
-        ]
-        | None = ...,
-    ) -> Solution: ...
+    def solve(self, *, warm_start: Solution | Point | None = ...) -> Solution: ...
 
 
 def _read_cbf(path: str | PathLike[str]) -> _Problem: ...
@@ -158,9 +150,7 @@ def _solve(
     problem: _Problem,
     settings: Settings,
     *,
-    warm_start: Solution
-    | tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]]
-    | None = ...,
+    warm_start: Solution | Point | None = ...,
 ) -> Solution: ...
 
 

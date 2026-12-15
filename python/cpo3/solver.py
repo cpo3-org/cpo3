@@ -1,6 +1,7 @@
 """Solving entry point and result types."""
 
 from enum import Enum
+from typing import TypeAlias
 
 import numpy as np
 import numpy.typing as npt
@@ -10,6 +11,8 @@ from . import bindings
 from .bindings import Solution
 from .problem import Problem, _matrix_parts, _vector
 from .settings import Settings
+
+Point: TypeAlias = tuple[np.ndarray, np.ndarray, np.ndarray]
 
 
 class SolverStatus(str, Enum):
@@ -30,13 +33,7 @@ class SolverStatus(str, Enum):
     NUMERICAL_ERROR = "numerical_error"
 
 
-def _warm_start(
-    point: Solution | tuple[np.ndarray, np.ndarray, np.ndarray] | None,
-) -> (
-    Solution
-    | tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]]
-    | None
-):
+def _warm_start(point: Solution | Point | None) -> Solution | Point | None:
     if point is None or isinstance(point, Solution):
         return point
     x, y, s = point
@@ -89,11 +86,7 @@ class Solver:
             None if b is None else _vector(b, "b"),
         )
 
-    def solve(
-        self,
-        *,
-        warm_start: Solution | tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
-    ) -> Solution:
+    def solve(self, *, warm_start: Solution | Point | None = None) -> Solution:
         """Solve the prepared problem with a cold start by default.
 
         Pass an earlier Solution or an (x, y, s) tuple in original coordinates
@@ -106,7 +99,7 @@ def solve(
     problem: Problem,
     *,
     settings: Settings = Settings(),
-    warm_start: Solution | tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    warm_start: Solution | Point | None = None,
 ) -> Solution:
     """Solve a previously constructed problem.
 
