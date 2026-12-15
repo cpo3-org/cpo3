@@ -75,52 +75,21 @@ problem = cpo3.Problem(
     b=np.array([4.0]),
     cones=[cpo3.NonnegativeCone(1)],
 )
-solution = cpo3.solve(problem)
-print(solution.status)
 
-if solution.status == cpo3.SolverStatus.SOLVED:
-    print(solution.x)  # approximately [1.0, 2.0]
+solution = cpo3.solve(problem)
+print(solution.x)  # [1.0, 2.0]
 ```
 
-### Repeated solves
-
-Use `Solver` to reuse symbolic factorization and workspaces across problems
-with the same dimensions, cones, and sparse matrix patterns. Both
-`cpo3.Solver` and `cpo3.solve` use structural presolve and Ruiz equilibration
-by default.
+For repeated solves with the same sparsity pattern, use `cpo3.Solver`.
 
 ```python
 solver = cpo3.Solver(problem)
 first = solver.solve()
-print(first.info.symbolic_factorizations)  # 1
 
-solver.update(b=[4.01], c=[-1.0, -2.01])
+solver.update(b=[2.0])
 second = solver.solve(warm_start=first)
-print(second.info.symbolic_factorizations)  # 0
-print(second.info.warm_start_used)  # True
+print(second.x)  # [0.5, 1.5]
 ```
-
-`update()` accepts any subset of `P`, `c`, `A`, and `b` in original coordinates.
-Supply the full symmetric `P`. Preserve stored zeros in both matrices to allow
-coefficients to cross zero. Create a new solver for a different sparsity pattern.
-
-Structural presolve removes constant constraints, fixes variables from singleton
-equalities, and solves independent variables with simple bounds.
-Updates to `b` or `c` reuse the structural reduction and its symbolic analysis.
-If rounding makes a reduction unreliable, the solver can fall back to the full
-problem, which may need its own symbolic analysis. Updating `A` or `P` rebuilds
-the reduction and discards symbolic analysis. To reuse symbolic analysis
-across matrix updates, pass `settings=cpo3.Settings(presolve=False)`.
-
-Ruiz equilibration runs at construction and after every data update, including
-changes to `b` or `c`. Set `ruiz_iters=0` in the settings to disable it.
-Each solve starts cold unless given a previous solution or an `(x, y, s)`
-tuple in original coordinates.
-Infeasibility certificates cannot serve as warm starts.
-
-The time limit and reported solve time cover each call to `solve()`. For a
-reusable solver, this excludes construction and updates. For `cpo3.solve`,
-it includes presolve and equilibration.
 
 ### Rust
 
