@@ -146,8 +146,8 @@ pub(super) trait ConeKernel: std::fmt::Debug {
         }
     }
 
-    /// Write a componentwise upper bound on `|H| |v|`, the normalizer of the
-    /// KKT backward error. The default applies a diagonal `H` exactly.
+    /// Bound `|H| |v|` componentwise to guard against cancellation when
+    /// scaling KKT residuals. The default applies a diagonal `H` exactly.
     fn abs_mul_scaling(&self, scaling: BlockScaling<'_>, v: &[f64], out: &mut [f64]) {
         for ((out, h), v) in out.iter_mut().zip(scaling.diagonal).zip(v) {
             *out = h.abs() * v.abs();

@@ -102,8 +102,8 @@ impl<'a> KktOperator<'a> {
     }
 
     /// Accumulate signed products, optionally collecting absolute products in
-    /// the same pass. `map` receives each term with a bound on its magnitude,
-    /// which is exact except on coupled cone blocks.
+    /// the same pass. `map` receives each term and its normalization.
+    /// The second output, when present, collects the row scales.
     fn accumulate<const N: usize>(
         &self,
         (x, y): (&[f64], &[f64]),
@@ -131,12 +131,17 @@ impl<'a> KktOperator<'a> {
             scalar,
         );
         if let Some(dual) = &self.dual {
-            dual.scaling
-                .visit_shifted_product(self.shift, dual.d, y, |i, value, magnitude| {
+            dual.scaling.visit_shifted_product(
+                self.shift,
+                dual.d,
+                y,
+                N == 2,
+                |i, value, magnitude| {
                     for (out, value) in out_y.iter_mut().zip(map(value, magnitude)) {
                         out[i] += value;
                     }
-                });
+                },
+            );
         }
     }
 }
@@ -667,6 +672,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn mixed_cone_rows_use_the_magnitude_of_the_scaling_product() {
+        let problem = Problem::new(
+            None,
+            vec![0.0],
+            CscMatrix::from_triplets(4, 1, vec![], vec![], vec![]).unwrap(),
+            vec![0.0; 4],
+            vec![Cone::Zero(1), Cone::Nonnegative(1), Cone::SecondOrder(2)],
+        )
+        .unwrap();
+        let geometry = crate::cone::CompositeCone::new(&problem).unwrap();
+        let s = [0.0, 3.0, 2.0, 0.0];
+        let y = [1.0, 2.0, 2.0, 1.0];
+        let scaling = geometry.scaling(&s, &y).unwrap();
+        let shift = 0.25;
+        let d = scaling
+            .kkt_diagonal()
+            .iter()
+            .map(|v| v + shift)
+            .collect::<Vec<_>>();
+        let operator = KktOperator::shifted(&problem, &scaling, shift, &d);
+        let mut r = [0.0; 5];
+        let mut scale = [0.0; 5];
+        // H y = s, including a cancelling SOC tail. A termwise absolute
+        // product would inflate the last denominator despite that cancellation.
+        operator.residual_and_denominator(
+            &[0.0; 5],
+            &[0.0, 1.0, 2.0, 2.0, 1.0],
+            &mut r,
+            &mut scale,
+        );
+        for i in 0..4 {
+            let expected = s[i] + shift * y[i];
+            approx::assert_abs_diff_eq!(r[i + 1], expected, epsilon = 1e-14);
+            approx::assert_abs_diff_eq!(scale[i + 1], expected, epsilon = 1e-14);
+        }
+
+        // With no shift the last row cancels exactly: -4/3 + 4/3.
+        // Its scale retains a roundoff allowance, unlike the zero cone.
+        let operator = KktOperator::shifted(&problem, &scaling, 0.0, scaling.kkt_diagonal());
+        operator.residual_and_denominator(
+            &[0.0; 5],
+            &[0.0, 1.0, 2.0, 2.0, 1.0],
+            &mut r,
+            &mut scale,
+        );
+        assert_eq!(scale[1], 0.0);
+        approx::assert_abs_diff_eq!(scale[4], f64::EPSILON.sqrt() * 8.0 / 3.0, epsilon = 1e-20);
     }
 
     #[test]
