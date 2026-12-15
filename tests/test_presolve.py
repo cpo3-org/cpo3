@@ -35,6 +35,42 @@ def test_metadata_and_original_coordinates(fixed_variable: bool) -> None:
         np.testing.assert_allclose(warm.x, s.x, atol=1e-6)
 
 
+@pytest.mark.parametrize("one_shot", [False, True], ids=["reusable", "one-shot"])
+@pytest.mark.parametrize("primal", [False, True], ids=["dual", "primal"])
+def test_infeasibility_certificates(primal: bool, one_shot: bool) -> None:
+    p = cpo3.Problem(
+        P=None,
+        c=[1] if primal else [-1],
+        A=sparse.csc_matrix([[1], [-1]] if primal else [[-1]]),
+        b=[-1, 0] if primal else [0],
+        cones=[cpo3.NonnegativeCone(2 if primal else 1)],
+    )
+    settings = cpo3.Settings(threads=1)
+    s = (
+        cpo3.solve(p, settings=settings)
+        if one_shot
+        else cpo3.Solver(p, settings=settings).solve()
+    )
+    assert (s.info.iters == 0) == one_shot
+    assert (s.info.factorizations == 0) == one_shot
+    assert s.info.presolve_rows_removed == (p.constraint_count if one_shot else 0)
+    assert s.info.presolve_columns_removed == (p.variable_count if one_shot else 0)
+    assert s.info.cvxopt_init_used is (None if one_shot else False)
+    assert np.isnan(s.info.pobj) and np.isnan(s.info.dobj)
+    assert s.info.solve_time >= s.info.presolve_time
+    if primal:
+        assert s.status is cpo3.SolverStatus.PRIMAL_INFEASIBLE
+        assert np.all(np.isnan(s.x))
+        assert p.b @ s.y == pytest.approx(-1, abs=1e-6)
+        np.testing.assert_allclose(p.A.T @ s.y, 0, rtol=0, atol=1e-6)
+        assert np.all(s.y >= 0)
+    else:
+        assert s.status is cpo3.SolverStatus.DUAL_INFEASIBLE
+        assert np.all(np.isnan(s.y))
+        assert p.c @ s.x == pytest.approx(-1, abs=1e-6)
+        np.testing.assert_allclose(p.A @ s.x + s.s, 0, rtol=0, atol=1e-6)
+
+
 def test_only_one_shot_solve_runs_presolve() -> None:
     p = cpo3.Problem(
         P=None,

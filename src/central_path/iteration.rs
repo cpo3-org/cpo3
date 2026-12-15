@@ -112,10 +112,12 @@ fn solve_with(
             let metrics = recovery.update(&state, diagnostics.sy);
             log.iteration(metrics.iteration_record(iteration, started.elapsed(), diagnostics));
 
-            last_score = metrics.stopping_score(settings);
-            if let Some(termination) = recovery.termination_after_step(&state, settings) {
+            if let Some(termination) =
+                metrics.termination_after_step(problem, equilibrated, &state, settings)
+            {
                 break termination;
             }
+            last_score = metrics.stopping_score(settings);
             best.consider(&state, diagnostics.sy, last_score, iteration);
         }
     };
@@ -135,7 +137,7 @@ fn solve_with(
     let info = SolutionInfo {
         iters: iteration,
         linear_algebra: kkt_cache.stats(),
-        ..SolutionInfo::new(settings, Some(init_report), ctx.presolve_summary)
+        ..SolutionInfo::new(settings, Some(init_report), ctx.presolve_time)
     };
     Ok((termination, info))
 }
@@ -229,7 +231,7 @@ mod tests {
     use super::*;
     use crate::{
         Cone, CscMatrix, Problem, Settings, Solution, Solver, central_path::state::StateError,
-        ruiz::Equilibration,
+        ruiz::Equilibration, solution::build_solution,
     };
     use approx::assert_relative_eq;
 
@@ -397,8 +399,7 @@ mod tests {
                 (calls > good).then(|| after(calls, first))
             },
         )?;
-        let (status, point, measures) = recovery.finish(termination);
-        Ok(Solution::new(status, point, measures, info, ctx.started))
+        Ok(build_solution(termination, recovery, info, ctx.started))
     }
 
     fn back_to(state: &State) -> Result<Step, MehrotraError> {

@@ -36,14 +36,16 @@ impl ConeKernel for ZeroCone {
     }
 
     fn unit_shift(&self, v: &mut [f64], _alpha: f64, side: ConeSide) {
-        self.project(v, side);
-    }
-
-    fn project(&self, v: &mut [f64], side: ConeSide) {
         if side == ConeSide::Primal {
             v.fill(0.0);
         }
     }
+
+    fn reconstruct_slack(&self, _b: &[f64], _ax: &[f64], out: &mut [f64]) {
+        out.fill(0.0);
+    }
+
+    fn project_dual(&self, _y: &mut [f64]) {}
 
     fn floor_interior(&self, s: &mut [f64], _y: &mut [f64], _floor: f64) {
         s.fill(0.0);
