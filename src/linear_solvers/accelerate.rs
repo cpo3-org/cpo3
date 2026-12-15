@@ -3,8 +3,9 @@
 use std::{ffi::c_void, ptr::NonNull};
 
 use super::{
-    LinearSystemError, TriangleSource,
+    LinearSystemError,
     backend::{LinearSolverBackend, RefinementAction, RefinementReport, RefinementStatus},
+    factorization::TriangleSource,
 };
 use crate::CscMatrix;
 

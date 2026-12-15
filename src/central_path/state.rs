@@ -86,10 +86,10 @@ impl State {
     fn from_step(
         embedding: EmbeddingPoint,
         s: Vec<f64>,
-        geometry: &CompositeCone,
+        cone: &CompositeCone,
     ) -> Result<Self, StateError> {
         let mut state = Self::from_parts(embedding, s)?;
-        geometry.floor_interior(&mut state.s, state.embedding.y_mut());
+        cone.floor_interior(&mut state.s, state.embedding.y_mut());
         Ok(state)
     }
 
@@ -132,7 +132,7 @@ impl State {
         &self,
         trial: TrialPoint,
         alpha: f64,
-        geometry: &CompositeCone,
+        cone: &CompositeCone,
     ) -> Result<Self, StateError> {
         let mut embedding = trial.embedding;
         let (x_next, y_next) = embedding.xy.split_at_mut(embedding.x_len);
@@ -143,14 +143,14 @@ impl State {
         interpolate(self.y(), y_next, alpha);
         embedding.tau = damped_tau(self.tau(), embedding.tau, alpha)?;
 
-        Self::from_step(embedding, s_next, geometry)
+        Self::from_step(embedding, s_next, cone)
     }
 
     /// Normalize all homogeneous coordinates using the floored sphere norm.
     /// Validate the scale before mutating so failure leaves the state intact.
     // Paper: eq:iterate_normalisation; scale s along with u = (x, y, tau).
-    pub(crate) fn normalize_sphere(&mut self, cg: &CompositeCone) -> Result<(), StateError> {
-        let nu = cg.barrier_parameter();
+    pub(crate) fn normalize_sphere(&mut self, cone: &CompositeCone) -> Result<(), StateError> {
+        let nu = cone.barrier_parameter();
         let embedding = &mut self.embedding;
         let norm = faer::ColRef::from_slice(&embedding.xy)
             .norm_l2()
@@ -185,14 +185,14 @@ impl State {
         }
         crate::linear_algebra::scale(&mut embedding.xy, scale);
         crate::linear_algebra::scale(&mut self.s, scale);
-        cg.floor_interior(&mut self.s, embedding.y_mut());
+        cone.floor_interior(&mut self.s, embedding.y_mut());
         embedding.tau = (embedding.tau * scale).max(INTERIOR_FLOOR);
         Ok(())
     }
 
     /// Duality measure `mu = <s, y> / nu`, zero when the cone has no barrier.
-    pub(crate) fn duality_measure(&self, geometry: &CompositeCone) -> f64 {
-        let nu = geometry.barrier_parameter();
+    pub(crate) fn duality_measure(&self, cone: &CompositeCone) -> f64 {
+        let nu = cone.barrier_parameter();
         if nu == 0 {
             return 0.0;
         }
@@ -202,7 +202,7 @@ impl State {
     pub(crate) fn validate(
         &self,
         problem: &Problem,
-        geometry: &CompositeCone,
+        cone: &CompositeCone,
     ) -> Result<(), StateError> {
         if self.x().len() != problem.variable_count() {
             return Err(StateError::IncorrectLength {
@@ -225,10 +225,10 @@ impl State {
                 actual: self.y().len(),
             });
         }
-        if !geometry.is_primal_interior(&self.s)? {
+        if !cone.is_primal_interior(&self.s)? {
             return Err(StateError::NonInteriorPoint { variable: "s" });
         }
-        if !geometry.is_dual_interior(self.y())? {
+        if !cone.is_dual_interior(self.y())? {
             return Err(StateError::NonInteriorPoint { variable: "y" });
         }
         Ok(())
@@ -270,7 +270,7 @@ mod tests {
 
     #[test]
     fn constructors_validate_before_flooring() {
-        let geometry = crate::cone::test_geometry(vec![Cone::Nonnegative(1)]);
+        let cone = crate::cone::test_cone(vec![Cone::Nonnegative(1)]);
         for (x, s, y, tau, error) in [
             (0.0, 0.0, 0.0, 0.0, StateError::NonPositiveTau),
             (0.0, 0.0, 0.0, f64::NAN, StateError::NonPositiveTau),
@@ -291,7 +291,7 @@ mod tests {
                         tau
                     },
                     vec![s],
-                    &geometry
+                    &cone
                 ),
                 Err(error)
             );
@@ -303,7 +303,7 @@ mod tests {
             x_len: 1,
             tau: 1.0,
         };
-        let accepted = State::from_step(embedding, vec![0.0], &geometry).unwrap();
+        let accepted = State::from_step(embedding, vec![0.0], &cone).unwrap();
         assert_eq!(accepted.s(), [INTERIOR_FLOOR]);
         assert_eq!(accepted.y(), [INTERIOR_FLOOR]);
     }
@@ -311,13 +311,13 @@ mod tests {
     #[test]
     fn sphere_projection_preserves_the_projective_solution_and_cone_geometry() {
         let problem = test_problem();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem).unwrap();
         let original = State::new(vec![3.0, -4.0], vec![0.0, 7.0], vec![-2.0, 5.0], 0.5).unwrap();
         let mut state = original.clone();
-        state.normalize_sphere(&geometry).unwrap();
+        state.normalize_sphere(&cone).unwrap();
         let norm_squared =
             dot(state.x(), state.x()) + dot(state.y(), state.y()) + state.tau().powi(2);
-        assert!((norm_squared - (geometry.barrier_parameter() + 1) as f64).abs() < 1e-14);
+        assert!((norm_squared - (cone.barrier_parameter() + 1) as f64).abs() < 1e-14);
         for (before, after) in original
             .x()
             .iter()
@@ -327,15 +327,15 @@ mod tests {
         {
             assert!((before / original.tau() - after / state.tau()).abs() < 1e-13);
         }
-        let old_gap = original.duality_measure(&geometry) / original.tau().powi(2);
-        let new_gap = state.duality_measure(&geometry) / state.tau().powi(2);
+        let old_gap = original.duality_measure(&cone) / original.tau().powi(2);
+        let new_gap = state.duality_measure(&cone) / state.tau().powi(2);
         assert!((old_gap - new_gap).abs() < 1e-12);
-        state.validate(&problem, &geometry).unwrap();
+        state.validate(&problem, &cone).unwrap();
     }
 
     #[test]
     fn sphere_projection_handles_extreme_scales_and_the_norm_floor() {
-        let geometry = crate::cone::test_geometry(vec![Cone::Zero(2), Cone::Nonnegative(1)]);
+        let cone = crate::cone::test_cone(vec![Cone::Zero(2), Cone::Nonnegative(1)]);
         let mut underflow = State::new(
             vec![1e300, 1e-300],
             vec![0.0, 0.0, 1e-300],
@@ -343,13 +343,13 @@ mod tests {
             1e-300,
         )
         .unwrap();
-        underflow.normalize_sphere(&geometry).unwrap();
+        underflow.normalize_sphere(&cone).unwrap();
         assert_eq!(underflow.x()[1], 0.0);
         assert_eq!(underflow.s(), [0.0, 0.0, INTERIOR_FLOOR]);
         assert_eq!(underflow.y(), [0.0, 0.0, INTERIOR_FLOOR]);
         assert_eq!(underflow.tau(), INTERIOR_FLOOR);
 
-        let unconstrained = crate::cone::test_geometry(vec![]);
+        let unconstrained = crate::cone::test_cone(vec![]);
         let mut tiny = State::new(vec![], vec![], vec![], 1e-300).unwrap();
         tiny.normalize_sphere(&unconstrained).unwrap();
         assert_eq!(tiny.tau(), INTERIOR_FLOOR);
@@ -364,10 +364,10 @@ mod tests {
 
     #[test]
     fn overflowing_slack_scaling_leaves_the_state_unchanged() {
-        let geometry = crate::cone::test_geometry(vec![Cone::Nonnegative(1)]);
+        let cone = crate::cone::test_cone(vec![Cone::Nonnegative(1)]);
         let original = State::new(vec![], vec![1e308], vec![1e-300], 1e-300).unwrap();
         let mut state = original.clone();
-        assert!(state.normalize_sphere(&geometry).is_err());
+        assert!(state.normalize_sphere(&cone).is_err());
         assert_eq!(state, original);
     }
 

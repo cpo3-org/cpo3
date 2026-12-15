@@ -5,8 +5,8 @@ use crate::{
     central_path::state::State,
     cone::CompositeCone,
     linear_algebra::{
-        dot, matrix_mul_into, matrix_products_into, matrix_transpose_mul,
-        matrix_transpose_mul_into, norm, symmetric_mul_into,
+        dot, matmul_into, matrix_products_into, matrix_transpose_mul, matrix_transpose_mul_into,
+        norm, symmetric_mul_into,
     },
     presolve::{self, Presolved},
     ruiz::EquilibratedProblem,
@@ -304,7 +304,7 @@ impl CertificateWorkspace {
             }
         }
         if ray.ctx < -settings.tol_infeas_abs {
-            matrix_mul_into(problem.a(), &ray.x, &mut self.products.ax);
+            matmul_into(problem.a(), &ray.x, &mut self.products.ax);
             if let Some(p) = problem.p() {
                 symmetric_mul_into(p, &ray.x, &mut self.products.px);
             } else {
@@ -342,7 +342,7 @@ pub(crate) struct Recovery<'a> {
 struct PresolveRecovery<'a> {
     problem: &'a Problem,
     presolved: &'a Presolved,
-    geometry: &'a CompositeCone,
+    cone: &'a CompositeCone,
     workspace: presolve::RecoveryWorkspace,
     slack: Vec<f64>,
 }
@@ -351,17 +351,17 @@ impl<'a> Recovery<'a> {
     pub(crate) fn new(
         problem: &'a Problem,
         equilibrated: &'a EquilibratedProblem<'a>,
-        geometry: &CompositeCone,
+        cone: &CompositeCone,
         original: Option<(&'a Problem, &'a Presolved, &'a CompositeCone)>,
     ) -> Self {
         Self {
             problem,
             equilibrated,
-            nu: geometry.barrier_parameter(),
-            presolve: original.map(|(problem, presolved, geometry)| PresolveRecovery {
+            nu: cone.barrier_parameter(),
+            presolve: original.map(|(problem, presolved, cone)| PresolveRecovery {
                 problem,
                 presolved,
-                geometry,
+                cone,
                 workspace: presolved.recovery_workspace(),
                 slack: Vec::new(),
             }),
@@ -413,7 +413,7 @@ impl<'a> Recovery<'a> {
                 self.products.update(presolve.problem, x, y);
                 presolve.presolved.expand_s_into(
                     presolve.problem,
-                    presolve.geometry,
+                    presolve.cone,
                     &point.s,
                     &self.products.ax,
                     &mut presolve.slack,
@@ -458,7 +458,7 @@ fn infinity_norm(vector: &[f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::linear_algebra::matrix_mul;
+    use crate::linear_algebra::matmul;
     use crate::{Cone, CscMatrix, WarmStart, presolve::PresolveOutcome};
 
     fn lp(a: Vec<f64>, rows: usize, b: Vec<f64>, c: Vec<f64>) -> Problem {
@@ -484,7 +484,7 @@ mod tests {
         )
         .unwrap();
         let x = [1.0, 2.0];
-        let ax = matrix_mul(problem.a(), &x);
+        let ax = matmul(problem.a(), &x);
         let measures = Measures::new(&problem, &x, &[3.0, 4.0], &[5.0, 6.0], ax);
         assert_eq!(measures.pres, 9.0);
         assert_eq!(measures.dres, 20.0);
@@ -505,14 +505,14 @@ mod tests {
             &[0.0],
             &[1.0, 1.0],
             &[0.0, 0.0],
-            matrix_mul(problem.a(), &[0.0]),
+            matmul(problem.a(), &[0.0]),
         );
         let large = Measures::new(
             &problem,
             &[0.0],
             &[1e10, 1e10],
             &[0.0, 0.0],
-            matrix_mul(problem.a(), &[0.0]),
+            matmul(problem.a(), &[0.0]),
         );
         assert_eq!(small.dres, large.dres);
         assert_eq!(small.dual_scale, large.dual_scale);
@@ -522,7 +522,7 @@ mod tests {
             &[0.0],
             &[f64::NAN, 1.0],
             &[0.0, 0.0],
-            matrix_mul(problem.a(), &[0.0]),
+            matmul(problem.a(), &[0.0]),
         );
         assert_eq!(invalid.score(1e-8, 1e-8, 1e-8), f64::INFINITY);
     }
@@ -556,9 +556,9 @@ mod tests {
             panic!("expected singleton substitution");
         };
         assert_eq!(presolved.problem().variable_count(), 2);
-        let geometry = CompositeCone::new(presolved.problem()).unwrap();
+        let cone = CompositeCone::new(presolved.problem()).unwrap();
         let WarmStart { x, y, s } = presolved.reduce_warm_start(
-            &geometry,
+            &cone,
             &WarmStart {
                 x: vec![-1e6, 1.0, 0.0],
                 y: vec![-1.0, 1e6 - 2.0 + 1e-4, 0.0, 1e6 - 1.0 + 1e-4],
@@ -577,15 +577,15 @@ mod tests {
         .unwrap();
         let state = State::new(x, s, y, 1.0).unwrap();
         let sy = dot(state.s(), state.y());
-        let mut reduced = Recovery::new(presolved.problem(), &equilibrated, &geometry, None);
+        let mut reduced = Recovery::new(presolved.problem(), &equilibrated, &cone, None);
         assert!(reduced.update(&state, sy).is_solved(&settings));
 
-        let original_geometry = CompositeCone::new(&problem).unwrap();
+        let original_cone = CompositeCone::new(&problem).unwrap();
         let mut recovery = Recovery::new(
             presolved.problem(),
             &equilibrated,
-            &geometry,
-            Some((&problem, &presolved, &original_geometry)),
+            &cone,
+            Some((&problem, &presolved, &original_cone)),
         );
         for _ in 0..2 {
             let metrics = recovery.update(&state, sy);
@@ -594,8 +594,8 @@ mod tests {
         }
         let (point, _) = recovery.into_point_and_measures();
         let (x, y) = presolved.expand_point(state.x(), state.y());
-        let ax = matrix_mul(problem.a(), &x);
-        let s = presolved.expand_s_from_ax(&problem, &original_geometry, state.s(), &ax);
+        let ax = matmul(problem.a(), &x);
+        let s = presolved.expand_s_from_ax(&problem, &original_cone, state.s(), &ax);
         assert_eq!((point.x, point.y, point.s), (x, y, s));
     }
 
@@ -771,8 +771,8 @@ mod tests {
         .unwrap();
         let state = State::new(vec![0.25], vec![0.5], vec![1.0], 1.0).unwrap();
 
-        let geometry = CompositeCone::new(&problem).unwrap();
-        let mut recovery = Recovery::new(&problem, &equilibrated, &geometry, None);
+        let cone = CompositeCone::new(&problem).unwrap();
+        let mut recovery = Recovery::new(&problem, &equilibrated, &cone, None);
         let metrics = recovery.update(&state, dot(state.s(), state.y()));
         // The equality-derived slack would be b - A x = 0.75.
         assert_eq!(metrics.measures.pres, 0.25);

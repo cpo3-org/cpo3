@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::{
     LinearSolver, Problem, Settings,
     central_path::init,
-    linear_algebra::matrix_mul,
+    linear_algebra::matmul,
     linear_solvers::LinearAlgebraStats,
     presolve::Presolved,
     recovery::{Certificate, Measures, Recovery, Termination},
@@ -131,10 +131,7 @@ impl Point {
     }
 
     pub(crate) fn dual_infeasibility_certificate(problem: &Problem, x: Vec<f64>) -> Self {
-        let s = matrix_mul(problem.a(), &x)
-            .into_iter()
-            .map(|v| -v)
-            .collect();
+        let s = matmul(problem.a(), &x).into_iter().map(|v| -v).collect();
         Self {
             x,
             y: vec![f64::NAN; problem.constraint_count()],

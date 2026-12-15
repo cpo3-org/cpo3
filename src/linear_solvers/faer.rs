@@ -1,8 +1,9 @@
 //! FAER factorization adapter.
 
 use super::{
-    LinearSystemError, TriangleSource,
+    LinearSystemError,
     backend::{LinearSolverBackend, RefinementAction, RefinementReport, RefinementStatus},
+    factorization::TriangleSource,
 };
 use crate::CscMatrix;
 use ::faer::{
@@ -466,7 +467,7 @@ mod tests {
     fn negative_supernodal_pivots_keep_the_floor() {
         let n = 128;
         let matrix = dense_upper_triangle(n, f64::EPSILON);
-        let positions = super::super::diagonal_positions(&matrix);
+        let positions = super::super::factorization::diagonal_positions(&matrix);
         let mut factor = FaerFactorization::analyze(matrix, &positions, &vec![-1; n], 1).unwrap();
         let mut count = 0;
         factor.threshold = strong_threshold();
@@ -483,7 +484,7 @@ mod tests {
         let n = 128;
         let matrix = dense_upper_triangle(n, 0.001);
         for threads in [0, 1, 2, 3] {
-            let positions = super::super::diagonal_positions(&matrix);
+            let positions = super::super::factorization::diagonal_positions(&matrix);
             let mut factor =
                 FaerFactorization::analyze(matrix.clone(), &positions, &vec![1; n], threads)
                     .unwrap();

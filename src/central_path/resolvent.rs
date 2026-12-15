@@ -32,7 +32,7 @@
 //!
 //! Both trials share the column z″. The cone scaling H represents the paper's D_k.
 
-use crate::linear_algebra::{dot, matrix_mul_into};
+use crate::linear_algebra::{dot, matmul_into};
 use thiserror::Error;
 
 use super::{
@@ -418,12 +418,12 @@ impl<'a> Resolvent<'a> {
     ) {
         let TrialPoint { embedding, s, dy } = trial;
         if self.scaling.is_coupled() {
-            matrix_mul_into(self.problem.a(), embedding.x(), s);
+            matmul_into(self.problem.a(), embedding.x(), s);
         } else {
             s.truncate(dy.len());
         }
         let diagonal = self.scaling.kkt_diagonal();
-        for (rows, shape) in self.scaling.geometry().scaling_layout() {
+        for (rows, shape) in self.scaling.cone().scaling_layout() {
             if shape.is_coupled() {
                 for i in rows {
                     let y_tilde = surrogate.y()[i];
@@ -529,7 +529,7 @@ mod tests {
             vec![Cone::Zero(1), Cone::Nonnegative(1), Cone::SecondOrder(3)],
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem).unwrap();
         let state = State::new(
             vec![0.5; 5],
             vec![0.0, 2.0, 3.0, -1.0, 0.5],
@@ -537,7 +537,7 @@ mod tests {
             1.0,
         )
         .unwrap();
-        let scaling = geometry.scaling(state.s(), state.y()).unwrap();
+        let scaling = cone.scaling(state.s(), state.y()).unwrap();
         let kkt = KktSettings::new(LinearSolver::Faer);
         let mut cache = KktCache::new();
         let mut resolvent =
@@ -577,9 +577,9 @@ mod tests {
             vec![Cone::Nonnegative(1)],
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem).unwrap();
         let state = State::new(vec![1.0], vec![rho], vec![1.0], 1.0).unwrap();
-        let scaling = geometry.scaling(state.s(), state.y()).unwrap();
+        let scaling = cone.scaling(state.s(), state.y()).unwrap();
         let kkt = KktSettings::new(LinearSolver::Faer);
         let mut cache = KktCache::new();
         let mut resolvent =

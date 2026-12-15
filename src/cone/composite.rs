@@ -341,10 +341,9 @@ mod tests {
 
     #[test]
     fn scaling_layout_reports_each_block_shape() {
-        let geometry =
-            crate::cone::test_geometry(vec![Cone::Zero(2), Cone::Nonnegative(3), Cone::Zero(1)]);
+        let cone = crate::cone::test_cone(vec![Cone::Zero(2), Cone::Nonnegative(3), Cone::Zero(1)]);
         assert_eq!(
-            geometry.scaling_layout().collect::<Vec<_>>(),
+            cone.scaling_layout().collect::<Vec<_>>(),
             [
                 (0..2, ScalingShape::Zero),
                 (2..5, ScalingShape::Diagonal),
@@ -355,29 +354,29 @@ mod tests {
 
     #[test]
     fn floor_and_projection_respect_equality_rows() {
-        let geometry = crate::cone::test_geometry(vec![Cone::Zero(1), Cone::Nonnegative(2)]);
+        let cone = crate::cone::test_cone(vec![Cone::Zero(1), Cone::Nonnegative(2)]);
         let mut s = [3.0, -1.0, 5.0];
         let mut y = [-4.0, 0.0, 2.0];
-        geometry.floor_interior_with_margin(&mut s, &mut y, 0.5);
+        cone.floor_interior_with_margin(&mut s, &mut y, 0.5);
         assert_eq!(s, [0.0, 0.5, 5.0]);
         assert_eq!(y, [-4.0, 0.5, 2.0]);
 
         let mut y = [-4.0, -1.0, 2.0];
-        geometry.project_dual(&mut y);
+        cone.project_dual(&mut y);
         assert_eq!(y, [-4.0, 0.0, 2.0]);
 
-        let identity = geometry.identity_scaling();
+        let identity = cone.identity_scaling();
         assert_eq!(identity.kkt_diagonal(), [0.0, 1.0, 1.0]);
-        assert!(geometry.kkt_couplings().is_empty());
+        assert!(cone.kkt_couplings().is_empty());
     }
 
     #[test]
     fn local_score_adds_the_barrier_only_on_cone_rows() {
-        let geometry = crate::cone::test_geometry(vec![Cone::Zero(1), Cone::Nonnegative(1)]);
+        let cone = crate::cone::test_cone(vec![Cone::Zero(1), Cone::Nonnegative(1)]);
         let (y, mu) = ([3.0, 2.0], 0.5);
         let mut residual = [1.0, 1.0];
         let mut sum = 0.0;
-        geometry.accumulate_local_score(&y, mu, &mut residual, &mut sum);
+        cone.accumulate_local_score(&y, mu, &mut residual, &mut sum);
         // r_1 = 1 - mu / 2 with weight mu + mu / 4.
         assert_eq!(residual, [1.0, 0.75]);
         assert_eq!(sum, 1.0 / mu + 0.75 * 0.75 / (mu + mu / 4.0));
@@ -385,36 +384,34 @@ mod tests {
 
     #[test]
     fn slack_reconstruction_overwrites_mixed_cone_rows() {
-        let geometry =
-            crate::cone::test_geometry(vec![Cone::Zero(1), Cone::Nonnegative(2), Cone::Zero(1)]);
+        let cone = crate::cone::test_cone(vec![Cone::Zero(1), Cone::Nonnegative(2), Cone::Zero(1)]);
         let mut slack = vec![f64::NAN; 4];
-        geometry.reconstruct_slack(&[5.0, 3.0, 1.0, -2.0], &[0.0, 1.0, 4.0, 0.0], &mut slack);
+        cone.reconstruct_slack(&[5.0, 3.0, 1.0, -2.0], &[0.0, 1.0, 4.0, 0.0], &mut slack);
         assert_eq!(slack, [0.0, 2.0, 0.0, 0.0]);
-        geometry.reconstruct_slack(&[0.0; 4], &[1.0, 2.0, -3.0, 4.0], &mut slack);
+        cone.reconstruct_slack(&[0.0; 4], &[1.0, 2.0, -3.0, 4.0], &mut slack);
         assert_eq!(slack, [0.0, 0.0, 3.0, 0.0]);
     }
 
     #[test]
     fn lays_out_mixed_blocks_and_builds_canonical_point() {
-        let geometry = crate::cone::test_geometry(vec![
+        let cone = crate::cone::test_cone(vec![
             Cone::Zero(2),
             Cone::Nonnegative(3),
             Cone::Zero(1),
             Cone::Nonnegative(1),
         ]);
-        assert_eq!(geometry.dim(), 7);
-        assert_eq!(geometry.barrier_parameter(), 4);
+        assert_eq!(cone.dim(), 7);
+        assert_eq!(cone.barrier_parameter(), 4);
 
         let mut point = vec![f64::NAN; 7];
-        geometry.canonical_identity(&mut point).unwrap();
+        cone.canonical_identity(&mut point).unwrap();
         assert_eq!(point, vec![0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0]);
         assert!(
-            geometry
-                .is_primal_interior(&[0.0, 0.0, 1.0, 2.0, 3.0, 0.0, 4.0])
+            cone.is_primal_interior(&[0.0, 0.0, 1.0, 2.0, 3.0, 0.0, 4.0])
                 .unwrap()
         );
         assert!(
-            !geometry
+            !cone
                 .is_primal_interior(&[1.0, 0.0, 1.0, 2.0, 3.0, 0.0, 4.0])
                 .unwrap()
         );
@@ -438,29 +435,29 @@ mod tests {
             })
         );
 
-        let geometry = crate::cone::test_geometry(vec![Cone::Nonnegative(2)]);
+        let cone = crate::cone::test_cone(vec![Cone::Nonnegative(2)]);
         assert_eq!(
-            geometry.is_primal_interior(&[1.0]),
+            cone.is_primal_interior(&[1.0]),
             Err(CompositeConeError::LengthMismatch {
                 argument: "s",
                 expected: 2,
                 actual: 1
             })
         );
-        assert!(!geometry.is_primal_interior(&[1.0, 0.0]).unwrap());
-        assert!(!geometry.is_dual_interior(&[1.0, 0.0]).unwrap());
+        assert!(!cone.is_primal_interior(&[1.0, 0.0]).unwrap());
+        assert!(!cone.is_dual_interior(&[1.0, 0.0]).unwrap());
         assert_eq!(
-            geometry.step_to_boundary_toward(&[1.0, 1.0], &[1.0, f64::NAN]),
+            cone.step_to_boundary_toward(&[1.0, 1.0], &[1.0, f64::NAN]),
             Err(CompositeConeError::NonFiniteInput { argument: "dv" })
         );
     }
 
     #[test]
     fn scaling_satisfies_both_self_scaled_identities() {
-        let geometry = crate::cone::test_geometry(vec![Cone::Zero(1), Cone::Nonnegative(3)]);
+        let cone = crate::cone::test_cone(vec![Cone::Zero(1), Cone::Nonnegative(3)]);
         let s = [0.0, 0.5, 2.0, 8.0];
         let y = [-3.0, 4.0, 1.0, 0.25];
-        let scaling = geometry.scaling(&s, &y).unwrap();
+        let scaling = cone.scaling(&s, &y).unwrap();
         assert_eq!(scaling.kkt_diagonal(), [0.0, 0.125, 2.0, 32.0]);
         let mut y_inverse = [f64::NAN; 4];
         scaling.centering_target(&y, 1.0, &mut y_inverse);
@@ -488,50 +485,46 @@ mod tests {
 
     #[test]
     fn step_length_follows_displacements_and_rejects_non_finite_ones() {
-        let geometry = crate::cone::test_geometry(vec![Cone::Zero(1), Cone::Nonnegative(2)]);
+        let cone = crate::cone::test_cone(vec![Cone::Zero(1), Cone::Nonnegative(2)]);
         let v = [5.0, 1.0, 2.0];
         assert_eq!(
-            geometry
-                .step_length(&v, &[-100.0, -4.0, 1.0], StepFractions::UNIT)
+            cone.step_length(&v, &[-100.0, -4.0, 1.0], StepFractions::UNIT)
                 .unwrap(),
             0.25
         );
         assert_eq!(
-            geometry
-                .step_length(&v, &[-100.0, 0.0, 1.0], StepFractions::UNIT)
+            cone.step_length(&v, &[-100.0, 0.0, 1.0], StepFractions::UNIT)
                 .unwrap(),
             1.0
         );
         assert_eq!(
-            geometry.step_length(&v, &[f64::INFINITY, 0.0, 1.0], StepFractions::UNIT),
+            cone.step_length(&v, &[f64::INFINITY, 0.0, 1.0], StepFractions::UNIT),
             Err(CompositeConeError::NonFiniteInput { argument: "dv" })
         );
     }
 
     #[test]
     fn dual_interior_ignores_zero_rows() {
-        let geometry = crate::cone::test_geometry(vec![Cone::Zero(1), Cone::Nonnegative(2)]);
-        assert!(geometry.is_dual_interior(&[-7.0, 1.0, 2.0]).unwrap());
-        assert!(!geometry.is_dual_interior(&[0.0, 1.0, 0.0]).unwrap());
-        assert!(!geometry.is_dual_interior(&[0.0, f64::NAN, 1.0]).unwrap());
+        let cone = crate::cone::test_cone(vec![Cone::Zero(1), Cone::Nonnegative(2)]);
+        assert!(cone.is_dual_interior(&[-7.0, 1.0, 2.0]).unwrap());
+        assert!(!cone.is_dual_interior(&[0.0, 1.0, 0.0]).unwrap());
+        assert!(!cone.is_dual_interior(&[0.0, f64::NAN, 1.0]).unwrap());
     }
 
     #[test]
     fn step_to_boundary_is_the_smallest_positive_ratio_capped_at_one() {
-        let geometry = crate::cone::test_geometry(vec![Cone::Zero(1), Cone::Nonnegative(3)]);
+        let cone = crate::cone::test_cone(vec![Cone::Zero(1), Cone::Nonnegative(3)]);
         let v = [5.0, 1.0, 2.0, 3.0];
         assert_eq!(
-            geometry
-                .step_to_boundary_toward(&v, &[-95.0, 0.5, -6.0, 4.0])
+            cone.step_to_boundary_toward(&v, &[-95.0, 0.5, -6.0, 4.0])
                 .unwrap(),
             0.25
         );
         assert_eq!(
-            geometry
-                .step_to_boundary_toward(&v, &[-95.0, 1.0, 1.0, 2.0])
+            cone.step_to_boundary_toward(&v, &[-95.0, 1.0, 1.0, 2.0])
                 .unwrap(),
             1.0
         );
-        assert_eq!(geometry.step_to_boundary_toward(&v, &v).unwrap(), 1.0);
+        assert_eq!(cone.step_to_boundary_toward(&v, &v).unwrap(), 1.0);
     }
 }

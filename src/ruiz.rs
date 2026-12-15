@@ -135,11 +135,11 @@ impl<'a> EquilibratedProblem<'a> {
         );
     }
 
-    /// Equilibrate `problem`, keeping each cone block of `geometry` invariant
+    /// Equilibrate `problem`, keeping each cone block of `cone` invariant
     /// under the row scaling.
     pub(crate) fn new(
         problem: &'a Problem,
-        geometry: &CompositeCone,
+        cone: &CompositeCone,
         settings: &Settings,
     ) -> Result<Self, SolveError> {
         if settings.ruiz_iters == 0 {
@@ -165,7 +165,7 @@ impl<'a> EquilibratedProblem<'a> {
 
             update_scales(&mut dx, &max_x);
             update_scales(&mut dy, &max_y);
-            geometry.rectify_row_scaling(&mut dy);
+            cone.rectify_row_scaling(&mut dy);
             if max_t > 0.0 {
                 dt /= max_t.sqrt();
             }

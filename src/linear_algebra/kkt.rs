@@ -633,8 +633,8 @@ mod tests {
             let problem =
                 Problem::from_upper_triangle(p, vec![0.0; 2], a, vec![0.0], vec![Cone::Zero(1)])
                     .unwrap();
-            let geometry = crate::cone::CompositeCone::new(&problem).unwrap();
-            let scaling = geometry.identity_scaling();
+            let cone = crate::cone::CompositeCone::new(&problem).unwrap();
+            let scaling = cone.identity_scaling();
             for shift in [0.0, 2.0] {
                 for d in [0.0, 3.0] {
                     let diagonal = [d];
@@ -684,10 +684,10 @@ mod tests {
             vec![Cone::Zero(1), Cone::Nonnegative(1), Cone::SecondOrder(2)],
         )
         .unwrap();
-        let geometry = crate::cone::CompositeCone::new(&problem).unwrap();
+        let cone = crate::cone::CompositeCone::new(&problem).unwrap();
         let s = [0.0, 3.0, 2.0, 0.0];
         let y = [1.0, 2.0, 2.0, 1.0];
-        let scaling = geometry.scaling(&s, &y).unwrap();
+        let scaling = cone.scaling(&s, &y).unwrap();
         let shift = 0.25;
         let d = scaling
             .kkt_diagonal()

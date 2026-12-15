@@ -4,6 +4,7 @@
 //! infeasibility candidate; minus its equality block is a primal certificate.
 use crate::{
     Problem, Settings, SolutionInfo, SolveError, SolverStatus,
+    driver::time_limit_reached,
     linear_algebra::{
         KktOperator, KktPreconditioner, assemble_unshifted_kkt,
         lsmr::{LsmrStop, lsmr_scratch, lsmr_with_control},
@@ -11,7 +12,6 @@ use crate::{
     linear_solvers::LinearAlgebraStats,
     recovery::{CertificateWorkspace, Recovery, Termination},
     ruiz::EquilibratedProblem,
-    solve::time_limit_reached,
 };
 use faer::{
     MatMut, MatRef,

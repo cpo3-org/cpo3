@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Problem, Settings,
     cone::{CompositeCone, ConeScaling, ConeSide},
-    linear_algebra::{dot, matrix_mul, matrix_transpose_mul, stable_norm},
+    linear_algebra::{dot, matmul, matrix_transpose_mul, stable_norm},
     linear_solvers::KktSettings,
     ruiz::EquilibratedProblem,
 };
@@ -51,7 +51,7 @@ const INTERIOR_MARGIN: f64 = 1.0;
 /// The supplied vectors are in original units; every candidate is formed in
 /// the solver's operating scale and projected onto the embedding sphere.
 fn warm_state(
-    geometry: &CompositeCone,
+    cone: &CompositeCone,
     equilibrated: &EquilibratedProblem<'_>,
     warm: &WarmStart,
 ) -> Option<(State, f64)> {
@@ -60,23 +60,21 @@ fn warm_state(
     let y = equilibrated.scale_y(&warm.y);
     let s = equilibrated.scale_s(&warm.s);
     // Flooring changes only y and s, so share the primal matrix products.
-    let ax = matrix_mul(problem.a(), &x);
+    let ax = matmul(problem.a(), &x);
     let px = problem.p_mul(&x);
     let mut best = None;
     let mut best_score = f64::INFINITY;
     for floor in WARM_FLOORS {
         let mut cy = y.clone();
         let mut cs = s.clone();
-        geometry.floor_interior_with_margin(&mut cs, &mut cy, floor);
+        cone.floor_interior_with_margin(&mut cs, &mut cy, floor);
         let Ok(mut candidate) = State::new(x.clone(), cs, cy, 1.0) else {
             continue;
         };
-        if candidate.normalize_sphere(geometry).is_err()
-            || candidate.validate(problem, geometry).is_err()
-        {
+        if candidate.normalize_sphere(cone).is_err() || candidate.validate(problem, cone).is_err() {
             continue;
         }
-        let score = local_score(problem, geometry, &candidate, &ax, &px);
+        let score = local_score(problem, cone, &candidate, &ax, &px);
         if score < best_score {
             best_score = score;
             best = Some(candidate);
@@ -88,12 +86,12 @@ fn warm_state(
 /// cpo3's guarded local residual metric divided by the square root of the candidate's own `mu`.
 fn local_score(
     problem: &Problem,
-    geometry: &CompositeCone,
+    cone: &CompositeCone,
     state: &State,
     ax: &[f64],
     px: &[f64],
 ) -> f64 {
-    let mu = state.duality_measure(geometry);
+    let mu = state.duality_measure(cone);
     if !mu.is_finite() || mu <= 0.0 {
         return f64::INFINITY;
     }
@@ -114,7 +112,7 @@ fn local_score(
         .map(|(i, &value)| -tau * ax[i] + problem.b()[i] * tau + mu * value)
         .collect::<Vec<_>>();
     let mut y_sq = 0.0;
-    geometry.accumulate_local_score(y, mu, &mut y_residual, &mut y_sq);
+    cone.accumulate_local_score(y, mu, &mut y_residual, &mut y_sq);
     let quadratic = tau * dot(x, px);
     let tau_residual = -dot(problem.c(), x) - dot(problem.b(), y) - quadratic / tau.max(LOCAL_EPS)
         + mu * (tau - 1.0 / tau.max(LOCAL_EPS));
@@ -133,23 +131,23 @@ fn local_score(
 /// warm starts. The canonical point already
 /// lies on the sphere, so cold starts of either strategy enter the loop at
 /// the same radius.
-fn sphere_factor(geometry: &CompositeCone, x: &[f64], y: &[f64]) -> f64 {
+fn sphere_factor(cone: &CompositeCone, x: &[f64], y: &[f64]) -> f64 {
     let norm = stable_norm(x.iter().chain(y).copied().chain(std::iter::once(1.0)));
-    (geometry.barrier_parameter() as f64 + 1.0).sqrt() / norm
+    (cone.barrier_parameter() as f64 + 1.0).sqrt() / norm
 }
 
 /// A point on the embedding sphere with inequality complementarity beta.
 fn canonical_state(
     problem: &Problem,
-    geometry: &CompositeCone,
+    cone: &CompositeCone,
     beta: f64,
 ) -> Result<State, StateError> {
-    let mut point = vec![0.0; geometry.dim()];
-    geometry.canonical_identity(&mut point)?;
+    let mut point = vec![0.0; cone.dim()];
+    cone.canonical_identity(&mut point)?;
     for value in &mut point {
         *value *= beta.sqrt();
     }
-    let tau = (1.0 + geometry.barrier_parameter() as f64 * (1.0 - beta)).sqrt();
+    let tau = (1.0 + cone.barrier_parameter() as f64 * (1.0 - beta)).sqrt();
     State::new(
         vec![0.0; problem.variable_count()],
         point.clone(),
@@ -175,12 +173,12 @@ fn canonical_state(
 /// starts, so both cold strategies begin at the same radius.
 fn cvxopt_state(
     problem: &Problem,
-    geometry: &CompositeCone,
+    cone: &CompositeCone,
     kkt: &KktSettings,
     cache: &mut KktCache,
 ) -> Result<State, String> {
     let (n, m) = (problem.variable_count(), problem.constraint_count());
-    let scaling = geometry.identity_scaling();
+    let scaling = cone.identity_scaling();
     let linear = problem
         .p()
         .is_none_or(|p| p.values().iter().all(|value| *value == 0.0));
@@ -204,20 +202,20 @@ fn cvxopt_state(
         let (x, y) = solutions[0].split_at(n);
         (x.to_vec(), y.to_vec())
     };
-    let mut s = matrix_mul(problem.a(), &x);
+    let mut s = matmul(problem.a(), &x);
     for (s, b) in s.iter_mut().zip(problem.b()) {
         *s = b - *s;
     }
     // Shifting also zeros equality slacks, which the solve only makes small.
-    geometry.shift_into_interior(&mut s, ConeSide::Primal, INTERIOR_MARGIN);
-    geometry.shift_into_interior(&mut y, ConeSide::Dual, INTERIOR_MARGIN);
-    let scale = sphere_factor(geometry, &x, &y);
+    cone.shift_into_interior(&mut s, ConeSide::Primal, INTERIOR_MARGIN);
+    cone.shift_into_interior(&mut y, ConeSide::Dual, INTERIOR_MARGIN);
+    let scale = sphere_factor(cone, &x, &y);
     crate::linear_algebra::scale(&mut x, scale);
     crate::linear_algebra::scale(&mut s, scale);
     crate::linear_algebra::scale(&mut y, scale);
     let state = State::new(x, s, y, scale).map_err(|error| error.to_string())?;
     state
-        .validate(problem, geometry)
+        .validate(problem, cone)
         .map_err(|error| error.to_string())?;
     Ok(state)
 }
@@ -265,13 +263,13 @@ fn cvxopt_solve(
 /// CVXOPT solve fails.
 fn cold_state(
     problem: &Problem,
-    geometry: &CompositeCone,
+    cone: &CompositeCone,
     settings: &Settings,
     kkt: &KktSettings,
     cache: &mut KktCache,
 ) -> Result<(State, InitialStart), StateError> {
     if settings.cvxopt_init {
-        match cvxopt_state(problem, geometry, kkt, cache) {
+        match cvxopt_state(problem, cone, kkt, cache) {
             Ok(state) => return Ok((state, InitialStart::Cvxopt)),
             Err(reason) => {
                 eprintln!(
@@ -281,24 +279,24 @@ fn cold_state(
         }
     }
     Ok((
-        canonical_state(problem, geometry, settings.initial_mu)?,
+        canonical_state(problem, cone, settings.initial_mu)?,
         InitialStart::Canonical,
     ))
 }
 
 /// Choose and prepare the starting point according to the settings.
 pub(crate) fn initial_state(
-    geometry: &CompositeCone,
+    cone: &CompositeCone,
     equilibrated: &EquilibratedProblem<'_>,
     warm: Option<&WarmStart>,
     settings: &Settings,
     kkt: &KktSettings,
     cache: &mut KktCache,
 ) -> Result<(State, InitReport), StateError> {
-    debug_assert!(geometry.barrier_parameter() > 0);
+    debug_assert!(cone.barrier_parameter() > 0);
     let problem = equilibrated.problem();
     if let Some(warm) = warm {
-        if let Some((candidate, score)) = warm_state(geometry, equilibrated, warm) {
+        if let Some((candidate, score)) = warm_state(cone, equilibrated, warm) {
             if settings.force_warm_start || score <= WARM_THRESHOLD {
                 return Ok((
                     candidate,
@@ -315,7 +313,7 @@ pub(crate) fn initial_state(
             eprintln!("cpo3: warm start ignored: no finite interior candidate");
         }
     }
-    let (cold, start) = cold_state(problem, geometry, settings, kkt, cache)?;
+    let (cold, start) = cold_state(problem, cone, settings, kkt, cache)?;
     Ok((
         cold,
         InitReport {
@@ -361,9 +359,9 @@ mod tests {
             &settings,
         )
         .unwrap();
-        let geometry = CompositeCone::new(problem).unwrap();
+        let cone = CompositeCone::new(problem).unwrap();
         initial_state(
-            &geometry,
+            &cone,
             &equilibrated,
             None,
             &settings,
@@ -389,14 +387,14 @@ mod tests {
             &crate::Settings::default(),
         )
         .unwrap();
-        let geometry = CompositeCone::new(scaled.problem()).unwrap();
+        let cone = CompositeCone::new(scaled.problem()).unwrap();
         for beta in [0.25, 1.0] {
             let settings = Settings {
                 initial_mu: beta,
                 ..Settings::default()
             };
             let (state, report) = initial_state(
-                &geometry,
+                &cone,
                 &scaled,
                 None,
                 &settings,
@@ -407,9 +405,9 @@ mod tests {
             assert_eq!(state.x(), [0.0]);
             assert_eq!(state.y(), [0.0, beta.sqrt()]);
             assert_eq!(state.s(), [0.0, beta.sqrt()]);
-            assert_relative_eq!(state.duality_measure(&geometry), beta, max_relative = 1e-12);
+            assert_relative_eq!(state.duality_measure(&cone), beta, max_relative = 1e-12);
             assert_relative_eq!(sphere_radius(&state), SQRT_2, max_relative = 1e-12);
-            state.validate(&problem, &geometry).unwrap();
+            state.validate(&problem, &cone).unwrap();
             assert_eq!(report.start, InitialStart::Canonical);
             assert_ne!(scaled.unscale_s(state.s()), state.s());
         }
@@ -465,7 +463,7 @@ mod tests {
         let x = state.x().iter().map(|v| v / tau).collect::<Vec<_>>();
         let s = state.s().iter().map(|v| v / tau).collect::<Vec<_>>();
         let y = state.y().iter().map(|v| v / tau).collect::<Vec<_>>();
-        let ax = matrix_mul(problem.a(), &x);
+        let ax = matmul(problem.a(), &x);
         // The equality row holds exactly and its slack is exactly zero.
         assert_relative_eq!(ax[0], problem.b()[0], max_relative = 1e-6);
         assert_eq!(state.s()[0], 0.0);
@@ -490,26 +488,26 @@ mod tests {
 
     #[test]
     fn interior_shift_moves_only_cone_rows_and_only_upward() {
-        let geometry = crate::cone::test_geometry(vec![
+        let cone = crate::cone::test_cone(vec![
             Cone::Zero(1),
             Cone::Nonnegative(1),
             Cone::Zero(1),
             Cone::Nonnegative(2),
         ]);
         let mut values = vec![-3.0, 0.5, -7.0, 2.0, -1.0];
-        geometry.shift_into_interior(&mut values, ConeSide::Dual, INTERIOR_MARGIN);
+        cone.shift_into_interior(&mut values, ConeSide::Dual, INTERIOR_MARGIN);
         assert_eq!(values, [-3.0, 2.5, -7.0, 4.0, 1.0]);
         // Primal equality slacks are projected onto zero instead.
         let mut values = vec![-3.0, 0.5, -7.0, 2.0, -1.0];
-        geometry.shift_into_interior(&mut values, ConeSide::Primal, INTERIOR_MARGIN);
+        cone.shift_into_interior(&mut values, ConeSide::Primal, INTERIOR_MARGIN);
         assert_eq!(values, [0.0, 2.5, 0.0, 4.0, 1.0]);
-        let geometry = crate::cone::test_geometry(vec![Cone::Nonnegative(2), Cone::Zero(1)]);
+        let cone = crate::cone::test_cone(vec![Cone::Nonnegative(2), Cone::Zero(1)]);
         let mut values = vec![7.0, 1.5, 4.0];
-        geometry.shift_into_interior(&mut values, ConeSide::Dual, INTERIOR_MARGIN);
+        cone.shift_into_interior(&mut values, ConeSide::Dual, INTERIOR_MARGIN);
         assert_eq!(values, [7.0, 1.5, 4.0]);
-        let geometry = crate::cone::test_geometry(vec![Cone::Zero(1)]);
+        let cone = crate::cone::test_cone(vec![Cone::Zero(1)]);
         let mut values = vec![-2.0];
-        geometry.shift_into_interior(&mut values, ConeSide::Dual, INTERIOR_MARGIN);
+        cone.shift_into_interior(&mut values, ConeSide::Dual, INTERIOR_MARGIN);
         assert_eq!(values, [-2.0]);
     }
 
@@ -523,12 +521,12 @@ mod tests {
             vec![Cone::Zero(1), Cone::Nonnegative(1)],
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem).unwrap();
         let state = State::new(vec![1.0], vec![0.0, 3.0], vec![-1.0, 2.0], 2.0).unwrap();
         // Here mu=6, residuals are (17, [1,17], -1), and the metric
         // weights are (6, [6,7.5], 7.5). The squared local norm is 87,
         // so the squared screening score is 87 / mu = 14.5.
-        let score = local_score(&problem, &geometry, &state, &[0.5, 1.0], &[1.0]);
+        let score = local_score(&problem, &cone, &state, &[0.5, 1.0], &[1.0]);
         assert!((score * score - 14.5).abs() < 1e-12);
     }
 
@@ -552,21 +550,21 @@ mod tests {
                 },
             )
             .unwrap();
-            let geometry = CompositeCone::new(&problem).unwrap();
+            let cone = CompositeCone::new(&problem).unwrap();
             let warm = WarmStart {
                 x: vec![0.0],
                 y: vec![0.0],
                 s: vec![0.0],
             };
-            let (candidate, score) = warm_state(&geometry, &equilibrated, &warm).unwrap();
-            candidate.validate(&problem, &geometry).unwrap();
+            let (candidate, score) = warm_state(&cone, &equilibrated, &warm).unwrap();
+            candidate.validate(&problem, &cone).unwrap();
             assert!(score.is_finite());
             // Enumerate the candidates independently; do not prescribe which floor wins.
             let candidates = WARM_FLOORS.map(|floor| {
                 let mut point = State::new(vec![0.0], vec![floor], vec![floor], 1.0).unwrap();
-                point.normalize_sphere(&geometry).unwrap();
-                point.validate(&problem, &geometry).unwrap();
-                let score = local_score(&problem, &geometry, &point, &[0.0], &[0.0]);
+                point.normalize_sphere(&cone).unwrap();
+                point.validate(&problem, &cone).unwrap();
+                let score = local_score(&problem, &cone, &point, &[0.0], &[0.0]);
                 (point, score)
             });
             assert!(
@@ -607,15 +605,15 @@ mod tests {
             &settings,
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem).unwrap();
         let warm = WarmStart {
             x: vec![0.0],
             y: vec![-3.0, -2.0, 0.0, 4.0, 7.0],
             s: vec![-1.0, 9.0, 2.0, 0.0, 8.0],
         };
-        let (state, score) = warm_state(&geometry, &equilibrated, &warm).unwrap();
+        let (state, score) = warm_state(&cone, &equilibrated, &warm).unwrap();
         assert!(score.is_finite());
-        state.validate(&problem, &geometry).unwrap();
+        state.validate(&problem, &cone).unwrap();
         assert_eq!(state.s()[1], 0.0);
         assert_eq!(state.s()[4], 0.0);
         for (i, expected) in [(1, -2.0), (3, 4.0), (4, 7.0)] {

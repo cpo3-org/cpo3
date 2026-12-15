@@ -5,8 +5,9 @@ use std::{ffi::c_void, path::PathBuf, ptr::NonNull, sync::OnceLock};
 use libloading::Library;
 
 use super::{
-    LinearSystemError, TriangleSource,
+    LinearSystemError,
     backend::{LinearSolverBackend, RefinementAction, RefinementReport, RefinementStatus},
+    factorization::TriangleSource,
     library_error,
 };
 use crate::CscMatrix;

@@ -63,28 +63,28 @@ pub(crate) struct StepParameters {
 /// One outer iteration, sharing a factorization across both trials.
 pub(crate) fn predictor_corrector_step(
     problem: &Problem,
-    geometry: &CompositeCone,
+    cone: &CompositeCone,
     state: &State,
     kkt: &KktSettings,
     settings: &Settings,
     cache: &mut KktCache,
 ) -> Result<Step, MehrotraError> {
-    debug_assert!(geometry.barrier_parameter() > 0);
+    debug_assert!(cone.barrier_parameter() > 0);
     // Complementarity in the current spherical coordinates.
-    let mu_k = state.duality_measure(geometry);
+    let mu_k = state.duality_measure(cone);
     if !mu_k.is_finite() {
         return Err(MehrotraError::InvalidDualityMeasure(mu_k));
     }
     // Near the cone boundary, cancellation in sᵀy can erase a positive KKT shift.
     let mu_k = f64::max(mu_k, f64::EPSILON);
     debug_assert_eq!(state.x().len(), problem.variable_count());
-    let scaling = geometry.scaling(state.s(), state.y())?;
+    let scaling = cone.scaling(state.s(), state.y())?;
     let mut resolvent = Resolvent::factor(problem, state, &scaling, mu_k, kkt, cache)?;
 
     let (predictor, ds_p, dy_p) = resolvent
         .solve_trial(&state.embedding, 0.0, None)?
         .into_steps(state);
-    let alpha_affine = step_size(state, geometry, &ds_p, &dy_p, StepFractions::UNIT)?;
+    let alpha_affine = step_size(state, cone, &ds_p, &dy_p, StepFractions::UNIT)?;
     let sigma = (1.0 - alpha_affine).powi(3);
 
     let delta = second_order_correction(&scaling, state, &ds_p, &dy_p);
@@ -95,8 +95,8 @@ pub(crate) fn predictor_corrector_step(
         default: settings.step_fraction,
         second_order: settings.soc_step_fraction,
     };
-    let alpha = step_size(state, geometry, &ds_c, &dy_c, step_fractions)?;
-    let next_state = state.step_toward(corrector, alpha, geometry)?;
+    let alpha = step_size(state, cone, &ds_c, &dy_c, step_fractions)?;
+    let next_state = state.step_toward(corrector, alpha, cone)?;
     Ok(Step {
         state: next_state,
         parameters: StepParameters {
@@ -117,13 +117,13 @@ fn step_to(current: &[f64], trial: &[f64]) -> Vec<f64> {
 
 fn step_size(
     state: &State,
-    geometry: &CompositeCone,
+    cone: &CompositeCone,
     ds: &[f64],
     dy: &[f64],
     step_fractions: StepFractions,
 ) -> Result<f64, CompositeConeError> {
-    let p_step = geometry.step_length(state.s(), ds, step_fractions)?;
-    let d_step = geometry.step_length(state.y(), dy, step_fractions)?;
+    let p_step = cone.step_length(state.s(), ds, step_fractions)?;
+    let d_step = cone.step_length(state.y(), dy, step_fractions)?;
     let alpha = f64::min(p_step, d_step);
     Ok(alpha)
 }
@@ -156,7 +156,7 @@ mod tests {
             vec![Cone::Nonnegative(1)],
         )
         .unwrap();
-        let geometry = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem).unwrap();
         let state = State::new(vec![6.0], vec![1.0], vec![1.0], 3.0).unwrap();
         let settings = Settings {
             step_fraction: 0.5,
@@ -165,7 +165,7 @@ mod tests {
         let mut cache = KktCache::new();
         let step = predictor_corrector_step(
             &problem,
-            &geometry,
+            &cone,
             &state,
             &KktSettings::new(LinearSolver::Faer),
             &settings,
@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn step_size_respects_each_cone_on_both_sides() {
-        let geometry = crate::cone::test_geometry(vec![Cone::Nonnegative(1), Cone::SecondOrder(2)]);
+        let cone = crate::cone::test_cone(vec![Cone::Nonnegative(1), Cone::SecondOrder(2)]);
         let base = vec![1.0, 2.0, 0.0];
         let state = State::new(vec![], base.clone(), base, 1.0).unwrap();
         let fractions = StepFractions {
@@ -206,7 +206,7 @@ mod tests {
         // In each case one block reaches its boundary at 1/2.
         for (direction, expected) in [([-2.0, 0.0, 0.0], 0.375), ([0.0, -4.0, 0.0], 0.25)] {
             for (ds, dy) in [(&direction, &zero), (&zero, &direction)] {
-                let alpha = step_size(&state, &geometry, ds, dy, fractions).unwrap();
+                let alpha = step_size(&state, &cone, ds, dy, fractions).unwrap();
                 assert!((alpha - expected).abs() < 1e-12);
             }
         }

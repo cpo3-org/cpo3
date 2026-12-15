@@ -12,7 +12,7 @@ use super::{BlockScaling, CompositeCone, CompositeConeError};
 /// alongside.
 #[derive(Debug)]
 pub(crate) struct ConeScaling<'a> {
-    geometry: &'a CompositeCone,
+    cone: &'a CompositeCone,
     diagonal: Vec<f64>,
     data: Vec<f64>,
     /// Whether any block stores KKT entries off the diagonal.
@@ -22,34 +22,34 @@ pub(crate) struct ConeScaling<'a> {
 impl<'a> ConeScaling<'a> {
     /// Compute the scaling at an interior pair `(s, y)`.
     pub(super) fn new(
-        geometry: &'a CompositeCone,
+        cone: &'a CompositeCone,
         s: &[f64],
         y: &[f64],
     ) -> Result<Self, CompositeConeError> {
-        geometry.ensure_length("s", s)?;
-        geometry.ensure_length("y", y)?;
-        debug_assert!(geometry.is_primal_interior(s).unwrap_or(false));
-        debug_assert!(geometry.is_dual_interior(y).unwrap_or(false));
-        Ok(Self::build(geometry, |kernel, rows, diagonal, data| {
+        cone.ensure_length("s", s)?;
+        cone.ensure_length("y", y)?;
+        debug_assert!(cone.is_primal_interior(s).unwrap_or(false));
+        debug_assert!(cone.is_dual_interior(y).unwrap_or(false));
+        Ok(Self::build(cone, |kernel, rows, diagonal, data| {
             kernel.update_scaling(&s[rows.clone()], &y[rows], diagonal, data);
         }))
     }
 
     /// Computes H for H e = e, where e is the jordan identity of the composite cone.
-    pub(super) fn identity(geometry: &'a CompositeCone) -> Self {
-        Self::build(geometry, |kernel, _, diagonal, data| {
+    pub(super) fn identity(cone: &'a CompositeCone) -> Self {
+        Self::build(cone, |kernel, _, diagonal, data| {
             kernel.identity_scaling(diagonal, data);
         })
     }
 
     fn build(
-        geometry: &'a CompositeCone,
+        cone: &'a CompositeCone,
         mut write: impl FnMut(&dyn super::ConeKernel, Range<usize>, &mut [f64], &mut [f64]),
     ) -> Self {
-        let mut diagonal = vec![0.0; geometry.dim()];
-        let mut data = vec![0.0; geometry.scaling_len()];
+        let mut diagonal = vec![0.0; cone.dim()];
+        let mut data = vec![0.0; cone.scaling_len()];
         let mut coupled = false;
-        for (rows, block_data, kernel) in geometry.scaling_blocks() {
+        for (rows, block_data, kernel) in cone.scaling_blocks() {
             coupled |= kernel.scaling_shape().is_coupled();
             write(
                 kernel,
@@ -59,15 +59,15 @@ impl<'a> ConeScaling<'a> {
             );
         }
         Self {
-            geometry,
+            cone,
             diagonal,
             data,
             coupled,
         }
     }
 
-    pub(crate) fn geometry(&self) -> &'a CompositeCone {
-        self.geometry
+    pub(crate) fn cone(&self) -> &'a CompositeCone {
+        self.cone
     }
 
     /// The diagonal `D` that the KKT matrix stores for `H`: the diagonal of
@@ -84,7 +84,7 @@ impl<'a> ConeScaling<'a> {
     /// Overwrite the rows of coupled blocks in `dy` with those of `exact`.
     /// Diagonal blocks keep their values, so their arithmetic is unchanged.
     pub(crate) fn adopt_coupled_rows(&self, dy: &mut [f64], exact: &[f64]) {
-        for (rows, _, kernel) in self.geometry.scaling_blocks() {
+        for (rows, _, kernel) in self.cone.scaling_blocks() {
             if kernel.scaling_shape().is_coupled() {
                 dy[rows.clone()].copy_from_slice(&exact[rows]);
             }
@@ -103,7 +103,7 @@ impl<'a> ConeScaling<'a> {
         if !self.coupled {
             return;
         }
-        for (rows, block_data, kernel) in self.geometry.scaling_blocks() {
+        for (rows, block_data, kernel) in self.cone.scaling_blocks() {
             let (off, expansion) = kernel.scaling_shape().coupling_len(rows.len());
             if off == 0 && expansion == 0 {
                 continue;
@@ -140,7 +140,7 @@ impl<'a> ConeScaling<'a> {
             return;
         }
         let (mut product, mut magnitude) = (Vec::new(), Vec::new());
-        for (rows, block_data, kernel) in self.geometry.scaling_blocks() {
+        for (rows, block_data, kernel) in self.cone.scaling_blocks() {
             if !kernel.scaling_shape().is_coupled() {
                 diagonal_rows(rows, &mut visit);
                 continue;
@@ -185,7 +185,7 @@ impl<'a> ConeScaling<'a> {
         }
         let mut sum = initial;
         let mut product = Vec::new();
-        for (rows, block_data, kernel) in self.geometry.scaling_blocks() {
+        for (rows, block_data, kernel) in self.cone.scaling_blocks() {
             if !kernel.scaling_shape().is_coupled() {
                 for i in rows {
                     sum += (d[i] * v[i]) * v[i];
@@ -208,7 +208,7 @@ impl<'a> ConeScaling<'a> {
     /// Write `H v`.
     #[cfg(test)]
     pub(crate) fn mul(&self, v: &[f64], out: &mut [f64]) {
-        for (rows, block_data, kernel) in self.geometry.scaling_blocks() {
+        for (rows, block_data, kernel) in self.cone.scaling_blocks() {
             kernel.mul_scaling(
                 self.block(rows.clone(), block_data),
                 &v[rows.clone()],
@@ -223,7 +223,7 @@ impl<'a> ConeScaling<'a> {
             out.fill(0.0);
             return;
         }
-        for (rows, _, kernel) in self.geometry.scaling_blocks() {
+        for (rows, _, kernel) in self.cone.scaling_blocks() {
             kernel.centering_target(&y[rows.clone()], mu, &mut out[rows]);
         }
     }
@@ -231,7 +231,7 @@ impl<'a> ConeScaling<'a> {
     /// Write the Mehrotra second-order correction for the affine slack and
     /// dual displacements; equality rows of `out` are left unchanged.
     pub(crate) fn correction(&self, y: &[f64], ds: &[f64], dy: &[f64], out: &mut [f64]) {
-        for (rows, block_data, kernel) in self.geometry.scaling_blocks() {
+        for (rows, block_data, kernel) in self.cone.scaling_blocks() {
             kernel.correction(
                 self.block(rows.clone(), block_data),
                 &y[rows.clone()],
