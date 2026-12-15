@@ -59,6 +59,7 @@ mod ruiz;
 mod settings;
 mod solution;
 mod solve;
+mod solver;
 
 #[cfg(feature = "python")]
 mod python;
@@ -72,7 +73,7 @@ pub use linear_solvers::{LinearAlgebraStats, LinearSolver};
 pub use problem::{Problem, ProblemError};
 pub use settings::Settings;
 pub use solution::{Solution, SolutionInfo, SolverStatus};
-pub use solve::{SolveError, solve, solve_from};
+pub use solver::{SolveError, solve, solve_from};
 
 #[cfg(feature = "python")]
 use pyo3::prelude::*;
