@@ -59,7 +59,8 @@ impl From<MehrotraError> for SolveError {
 /// let first = solver.solve()?;
 /// assert_eq!(first.info().linear_algebra.symbolic_factorizations, 1);
 /// solver.update(Update { b: Some(vec![1.01]), ..Default::default() })?;
-/// let next = solver.solve_from(first.warm_start())?;
+/// let start = first.warm_start().ok_or("expected a solution point")?;
+/// let next = solver.solve_from(start)?;
 /// assert_eq!(next.info().warm_start_used, Some(true));
 /// assert_eq!(next.info().linear_algebra.symbolic_factorizations, 0);
 /// # Ok(())
@@ -99,13 +100,12 @@ impl Solver {
 
     /// Cold solve using the prepared problem.
     pub fn solve(&mut self) -> Result<Solution, SolveError> {
-        self.solve_from(None)
+        Context::new(&self.problem, &self.settings, None)?.run(&mut self.workspace)
     }
 
-    /// Solve from an optional warm start in original coordinates.
-    pub fn solve_from(&mut self, warm_start: Option<&WarmStart>) -> Result<Solution, SolveError> {
-        let ctx = Context::new(&self.problem, &self.settings, warm_start)?;
-        ctx.run(&mut self.workspace)
+    /// Solve from a warm start in original coordinates.
+    pub fn solve_from(&mut self, warm_start: &WarmStart) -> Result<Solution, SolveError> {
+        Context::new(&self.problem, &self.settings, Some(warm_start))?.run(&mut self.workspace)
     }
 }
 
@@ -115,18 +115,19 @@ pub fn solve(
     settings: &Settings,
     presolve: bool,
 ) -> Result<Solution, SolveError> {
-    solve_from(problem, settings, None, presolve)
+    settings.validate()?;
+    Context::new(problem, settings, None)?.run_once(presolve)
 }
 
-/// Solve with an optional warm start in original coordinates, even when presolving.
+/// Solve from a warm start in original coordinates, even when presolving.
 pub fn solve_from(
     problem: &Problem,
     settings: &Settings,
-    warm_start: Option<&WarmStart>,
+    warm_start: &WarmStart,
     presolve: bool,
 ) -> Result<Solution, SolveError> {
     settings.validate()?;
-    Context::new(problem, settings, warm_start)?.run_once(presolve)
+    Context::new(problem, settings, Some(warm_start))?.run_once(presolve)
 }
 
 #[cfg(test)]

@@ -15,7 +15,9 @@ use pyo3::{
     types::PyAny,
 };
 
-use crate::{Cone, CscMatrix, LinearSolver, Problem, SolveError, Solver, Update, solve_from};
+use crate::{
+    Cone, CscMatrix, LinearSolver, Problem, SolveError, Solver, Update, solve, solve_from,
+};
 
 type PyCscParts<'py> = (
     usize,
@@ -171,7 +173,10 @@ fn solve_py(
     let problem = &problem.inner;
     let warm = warm_start.map(warm_start_from_python).transpose()?;
     let inner = py
-        .detach(move || solve_from(problem, &settings, warm.as_ref(), presolve))
+        .detach(move || match warm.as_ref() {
+            Some(start) => solve_from(problem, &settings, start, presolve),
+            None => solve(problem, &settings, presolve),
+        })
         .map_err(solve_error)?;
     Ok(PySolution { inner })
 }
@@ -239,7 +244,11 @@ impl PySolver {
     fn solve(&self, py: Python<'_>, warm_start: Option<PyPoint<'_>>) -> PyResult<PySolution> {
         let warm = warm_start.map(warm_start_from_python).transpose()?;
         self.with_solver(py, |solver| {
-            let inner = solver.solve_from(warm.as_ref()).map_err(solve_error)?;
+            let inner = match warm.as_ref() {
+                Some(start) => solver.solve_from(start),
+                None => solver.solve(),
+            }
+            .map_err(solve_error)?;
             Ok(PySolution { inner })
         })
     }
