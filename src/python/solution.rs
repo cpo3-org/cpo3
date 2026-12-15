@@ -1,9 +1,7 @@
-//! Python result types and conversion of previous solutions into warm starts.
-
-use std::borrow::Cow;
+//! Python result types and warm-start conversion.
 
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyAny};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyTuple};
 
 use super::array_slice;
 use crate::{Solution, SolutionInfo, WarmStart};
@@ -157,6 +155,18 @@ impl PySolution {
         self.inner.s().to_vec().into_pyarray(py)
     }
 
+    /// The ``(x, y, s)`` tuple in original coordinates for a warm start.
+    /// Raises ValueError for an infeasibility certificate.
+    #[getter]
+    fn point<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        if self.inner.warm_start().is_none() {
+            return Err(PyValueError::new_err(
+                "an infeasibility certificate has no warm-start point",
+            ));
+        }
+        PyTuple::new(py, [self.x(py), self.y(py), self.s(py)])
+    }
+
     #[getter]
     fn info(&self) -> PySolutionInfo {
         PySolutionInfo {
@@ -165,31 +175,17 @@ impl PySolution {
     }
 }
 
-type PyPoint<'py> = (
+pub(super) type PyPoint<'py> = (
     PyReadonlyArray1<'py, f64>,
     PyReadonlyArray1<'py, f64>,
     PyReadonlyArray1<'py, f64>,
 );
 
-/// Frozen solutions own immutable Rust vectors. Tuple inputs need an owned
-/// copy before releasing the GIL because the NumPy buffers may be mutable.
-pub(super) fn warm_start_from_python<'a>(
-    point: &'a Bound<'_, PyAny>,
-) -> PyResult<Cow<'a, WarmStart>> {
-    if let Ok(solution) = point.cast::<PySolution>() {
-        return solution
-            .get()
-            .inner
-            .warm_start()
-            .map(Cow::Borrowed)
-            .ok_or_else(|| {
-                PyValueError::new_err("an infeasibility certificate cannot be used as a warm start")
-            });
-    }
-    let (x, y, s): PyPoint<'_> = point.extract()?;
-    Ok(Cow::Owned(WarmStart {
+/// Copy the mutable NumPy buffers before releasing the GIL.
+pub(super) fn warm_start_from_python((x, y, s): PyPoint<'_>) -> PyResult<WarmStart> {
+    Ok(WarmStart {
         x: array_slice(&x, "warm_start x")?.to_vec(),
         y: array_slice(&y, "warm_start y")?.to_vec(),
         s: array_slice(&s, "warm_start s")?.to_vec(),
-    }))
+    })
 }

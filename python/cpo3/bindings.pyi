@@ -115,6 +115,9 @@ class Solution:
     def s(self) -> npt.NDArray[np.float64]: ...
 
     @property
+    def point(self) -> Point: ...
+
+    @property
     def info(self) -> SolutionInfo: ...
 
 
@@ -129,7 +132,7 @@ class _Solver:
         b: npt.NDArray[np.float64] | None,
     ) -> None: ...
 
-    def solve(self, *, warm_start: Solution | Point | None = ...) -> Solution: ...
+    def solve(self, *, warm_start: Point | None = ...) -> Solution: ...
 
 
 def _read_cbf(path: str | PathLike[str]) -> _Problem: ...
@@ -150,7 +153,7 @@ def _solve(
     problem: _Problem,
     settings: Settings,
     *,
-    warm_start: Solution | Point | None = ...,
+    warm_start: Point | None = ...,
 ) -> Solution: ...
 
 

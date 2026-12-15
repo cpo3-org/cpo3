@@ -33,9 +33,11 @@ class SolverStatus(str, Enum):
     NUMERICAL_ERROR = "numerical_error"
 
 
-def _warm_start(point: Solution | Point | None) -> Solution | Point | None:
-    if point is None or isinstance(point, Solution):
-        return point
+def _warm_start(point: Point | None) -> Point | None:
+    if point is None:
+        return None
+    if not isinstance(point, tuple) or len(point) != 3:
+        raise TypeError("warm_start must be an (x, y, s) tuple, such as solution.point")
     x, y, s = point
     return (
         np.ascontiguousarray(x, dtype=np.float64).ravel(),
@@ -86,11 +88,11 @@ class Solver:
             None if b is None else _vector(b, "b"),
         )
 
-    def solve(self, *, warm_start: Solution | Point | None = None) -> Solution:
+    def solve(self, *, warm_start: Point | None = None) -> Solution:
         """Solve the prepared problem with a cold start by default.
 
-        Pass an earlier Solution or an (x, y, s) tuple in original coordinates
-        to request a warm start. Infeasibility certificates are rejected.
+        Pass an ``(x, y, s)`` tuple in original coordinates, such as
+        ``warm_start=solution.point``, to request a warm start.
         """
         return self._native.solve(warm_start=_warm_start(warm_start))
 
@@ -99,14 +101,14 @@ def solve(
     problem: Problem,
     *,
     settings: Settings = Settings(),
-    warm_start: Solution | Point | None = None,
+    warm_start: Point | None = None,
 ) -> Solution:
     """Solve a previously constructed problem.
 
     Presolve runs by default. Use ``Settings(presolve=False)`` to skip it.
 
-    ``warm_start`` is a previous Solution or an ``(x, y, s)`` tuple in original
-    units. Infeasibility certificates are rejected. The solver screens three
+    ``warm_start`` is an ``(x, y, s)`` tuple in original coordinates, such as
+    ``solution.point`` from a previous solve. The solver screens three
     interior candidates and uses the best if its local residual score is at
     most 100. With ``settings.force_warm_start=True``, the solver uses the best
     finite candidate regardless of score. All-equality problems skip warm

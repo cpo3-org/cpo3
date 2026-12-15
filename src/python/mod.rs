@@ -1,7 +1,7 @@
 mod settings;
 mod solution;
 
-use solution::{PySolution, PySolutionInfo, warm_start_from_python};
+use solution::{PyPoint, PySolution, PySolutionInfo, warm_start_from_python};
 
 #[cfg(feature = "io")]
 use std::path::PathBuf;
@@ -164,13 +164,13 @@ fn solve_py(
     py: Python<'_>,
     problem: &PyProblem,
     settings: &Bound<'_, PyAny>,
-    warm_start: Option<&Bound<'_, PyAny>>,
+    warm_start: Option<PyPoint<'_>>,
 ) -> PyResult<PySolution> {
     let settings = settings::from_python(settings)?;
     let problem = &problem.inner;
     let warm = warm_start.map(warm_start_from_python).transpose()?;
     let inner = py
-        .detach(move || solve_from(problem, &settings, warm.as_deref()))
+        .detach(move || solve_from(problem, &settings, warm.as_ref()))
         .map_err(solve_error)?;
     Ok(PySolution { inner })
 }
@@ -235,10 +235,10 @@ impl PySolver {
     }
 
     #[pyo3(signature = (*, warm_start=None))]
-    fn solve(&self, py: Python<'_>, warm_start: Option<&Bound<'_, PyAny>>) -> PyResult<PySolution> {
+    fn solve(&self, py: Python<'_>, warm_start: Option<PyPoint<'_>>) -> PyResult<PySolution> {
         let warm = warm_start.map(warm_start_from_python).transpose()?;
         self.with_solver(py, |solver| {
-            let inner = solver.solve_from(warm.as_deref()).map_err(solve_error)?;
+            let inner = solver.solve_from(warm.as_ref()).map_err(solve_error)?;
             Ok(PySolution { inner })
         })
     }

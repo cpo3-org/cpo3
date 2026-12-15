@@ -60,11 +60,15 @@ def test_matrix_updates(
 def test_warm_starts_are_explicit() -> None:
     solver = cpo3.Solver(qp())
     first = solver.solve()
+    point = first.point
+    for actual, expected in zip(point, (first.x, first.y, first.s), strict=True):
+        np.testing.assert_array_equal(actual, expected)
     solver.update(b=[0.6, 2.0])
-    for warm in [first, (first.x, first.y, first.s)]:
-        result = solver.solve(warm_start=warm)
-        assert result.info.warm_start_used
-        np.testing.assert_allclose(result.x, [0.6, 1.4], atol=1e-6)
+    with pytest.raises(TypeError, match=r"solution\.point"):
+        solver.solve(warm_start=first)  # ty: ignore[invalid-argument-type]
+    result = solver.solve(warm_start=point)
+    assert result.info.warm_start_used
+    np.testing.assert_allclose(result.x, [0.6, 1.4], atol=1e-6)
     cold = solver.solve()
     assert cold.info.warm_start_used is None
     assert cold.info.symbolic_factorizations == 0
@@ -145,7 +149,7 @@ def test_symbolic_reuse_across_status_changes() -> None:
     assert infeasible.info.symbolic_factorizations == 0
     solver.update(c=[2.0], b=[-3.0])
     with pytest.raises(ValueError, match="certificate"):
-        solver.solve(warm_start=infeasible)
+        _ = infeasible.point
     solution = solver.solve()
     assert solution.status == cpo3.SolverStatus.SOLVED
     assert solution.info.symbolic_factorizations == 0
@@ -208,7 +212,7 @@ def test_presolve_reuses_analysis_across_vector_updates() -> None:
     assert first.info.presolve_time == 0
     assert first.info.presolve_rows_removed == 2
     assert first.info.presolve_columns_removed == 1
-    warm = solver.solve(warm_start=first)
+    warm = solver.solve(warm_start=first.point)
     assert warm.info.warm_start_used
     assert warm.info.presolve_time == 0
     check_point(warm, first)
@@ -360,4 +364,4 @@ def test_failed_vector_update_preserves_presolve_result() -> None:
     assert result.status is cpo3.SolverStatus.PRIMAL_INFEASIBLE
     np.testing.assert_array_equal(result.y, [-1, 1, 0, 0])
     with pytest.raises(ValueError, match="certificate"):
-        cpo3.solve(p, warm_start=result)
+        _ = result.point

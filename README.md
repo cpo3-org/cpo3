@@ -87,7 +87,7 @@ solver = cpo3.Solver(problem)
 first = solver.solve()
 
 solver.update(b=[2.0])
-second = solver.solve(warm_start=first)
+second = solver.solve(warm_start=first.point)
 print(second.x)  # [0.5, 1.5]
 ```
 

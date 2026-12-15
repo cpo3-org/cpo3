@@ -310,7 +310,7 @@ def test_warm_start_screening_and_forcing(linear_solver: cpo3.LinearSolver) -> N
     cold = cpo3.solve(p, settings=settings)
     assert cold.info.warm_start_used is None
     assert cold.info.cvxopt_init_used is False
-    again = cpo3.solve(p, settings=settings, warm_start=(cold.x, cold.y, cold.s))
+    again = cpo3.solve(p, settings=settings, warm_start=cold.point)
     assert again.status is cpo3.SolverStatus.SOLVED
     assert again.info.warm_start_used is True
     assert again.info.cvxopt_init_used is None
