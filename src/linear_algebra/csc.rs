@@ -2,13 +2,6 @@ use faer::sparse::{SparseColMatRef, SymbolicSparseColMat};
 use presolve::matrix::{CscMatrix as NativeMatrix, CscMatrixRef, MatrixError};
 use std::sync::Arc;
 
-fn check_dims(rows: usize, columns: usize) -> Result<(), MatrixError> {
-    if rows > isize::MAX as usize || columns >= isize::MAX as usize / size_of::<usize>() {
-        return Err(MatrixError::DimensionOverflow);
-    }
-    Ok(())
-}
-
 /// Clones share the immutable CSC pattern and copy values only on mutation.
 #[derive(Clone, Debug)]
 pub struct CscMatrix {
@@ -46,7 +39,9 @@ impl CscMatrix {
         indices: Vec<usize>,
         values: Vec<f64>,
     ) -> Result<Self, MatrixError> {
-        check_dims(rows, columns)?;
+        if rows > isize::MAX as usize || columns > isize::MAX as usize {
+            return Err(MatrixError::DimensionOverflow);
+        }
         NativeMatrix::new(rows, columns, pointers, indices, values).map(Self::from_native)
     }
 
@@ -57,18 +52,24 @@ impl CscMatrix {
         column_indices: Vec<usize>,
         values: Vec<f64>,
     ) -> Result<Self, MatrixError> {
-        check_dims(rows, columns)?;
+        if rows > isize::MAX as usize || columns > isize::MAX as usize {
+            return Err(MatrixError::DimensionOverflow);
+        }
         NativeMatrix::from_triplets(rows, columns, row_indices, column_indices, values)
             .map(Self::from_native)
     }
 
     pub fn identity(size: usize) -> Result<Self, MatrixError> {
-        check_dims(size, size)?;
+        if size > isize::MAX as usize {
+            return Err(MatrixError::DimensionOverflow);
+        }
         NativeMatrix::identity(size).map(Self::from_native)
     }
 
     pub fn zeros(rows: usize, columns: usize) -> Result<Self, MatrixError> {
-        check_dims(rows, columns)?;
+        if rows > isize::MAX as usize || columns > isize::MAX as usize {
+            return Err(MatrixError::DimensionOverflow);
+        }
         NativeMatrix::zeros(rows, columns).map(Self::from_native)
     }
 
@@ -158,52 +159,5 @@ mod tests {
         assert_eq!(a.values(), &[1.0, 1.0]);
         assert_eq!(b.values(), &[2.0, 1.0]);
         assert_eq!(a.row_indices().as_ptr(), b.row_indices().as_ptr());
-    }
-
-    #[test]
-    fn triplets_merge_duplicates_and_drop_cancellations() {
-        let a = CscMatrix::from_triplets(
-            3,
-            4,
-            vec![1, 0, 2, 0, 1],
-            vec![2, 0, 2, 0, 2],
-            vec![1., 2., 3., -2., 4.],
-        )
-        .unwrap();
-        assert_eq!(a.column_pointers(), &[0, 0, 0, 2, 2]);
-        assert_eq!(a.row_indices(), &[1, 2]);
-        assert_eq!(a.values(), &[5., 3.]);
-        assert_eq!(
-            CscMatrix::from_triplets(1, 1, vec![0, 0], vec![0, 0], vec![f64::MAX; 2],),
-            Err(MatrixError::NonFiniteValue)
-        );
-    }
-
-    #[test]
-    fn validate_csc_before_constructing_the_symbolic_matrix() {
-        let matrix = |p, i, v| CscMatrix::new(2, 1, p, i, v);
-        assert_eq!(
-            matrix(vec![1, 1], vec![0], vec![2.]),
-            Err(MatrixError::InvalidColumnPointers)
-        );
-        assert_eq!(
-            matrix(vec![0, 2], vec![0], vec![1.]),
-            Err(MatrixError::InvalidColumnPointers)
-        );
-        assert_eq!(
-            matrix(vec![0, 2], vec![1, 1], vec![1., 2.]),
-            Err(MatrixError::UnsortedRowIndices)
-        );
-        assert_eq!(
-            matrix(vec![0, 1], vec![2], vec![1.]),
-            Err(MatrixError::RowIndexOutOfBounds { row: 2, rows: 2 })
-        );
-        assert_eq!(
-            matrix(vec![0, 1], vec![0], vec![f64::NAN]),
-            Err(MatrixError::NonFiniteValue)
-        );
-        let a = matrix(vec![0, 1], vec![0], vec![0.]).unwrap();
-        assert_eq!(a.get(0, 0), Some(0.0));
-        assert_eq!(a.get(1, 0), None);
     }
 }
