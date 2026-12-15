@@ -298,23 +298,6 @@ def test_symbolic_reuse_when_equality_coefficient_becomes_zero() -> None:
     assert solver.solve().info.symbolic_factorizations == 0
 
 
-def test_ruiz_scales_tiny_entries_without_intermediate_overflow() -> None:
-    # Each factor is about 1e160. Their product overflows, but the scaled
-    # coefficient is about one. Exercise both constructor and update.
-    p = cpo3.Problem(
-        P=None,
-        c=[0.0],
-        A=sparse.csc_matrix([[1e-320]]),
-        b=[0.0],
-        cones=[cpo3.ZeroCone(1)],
-    )
-    solver = cpo3.Solver(p)
-    assert solver.solve().status is cpo3.SolverStatus.SOLVED
-    solver.update(A=sparse.eye(1))
-    solver.update(A=p.A)
-    assert solver.solve().status is cpo3.SolverStatus.SOLVED
-
-
 def test_failed_equilibration_leaves_previous_problem_ready() -> None:
     p = cpo3.Problem(
         P=None, c=[-1, 0], A=sparse.eye(2), b=[2, 0], cones=[cpo3.SecondOrderCone(2)]

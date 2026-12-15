@@ -141,42 +141,6 @@ impl Equilibration {
         if settings.ruiz_iters == 0 {
             return Ok(Self::default());
         }
-        let scaled = Scales::compute(problem, cone, settings)?
-            .map(|s| s.apply(problem).map(|p| (p, s)))
-            .transpose()?;
-        Ok(Self(scaled))
-    }
-
-    /// Only dx and dy affect the matrices. The homogeneous scale dt
-    /// changes the right hand side and objective vectors alone.
-    pub(crate) fn same_matrix_scaling(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (Some((_, a)), Some((_, b))) => a.dx == b.dx && a.dy == b.dy,
-            (None, None) => true,
-            (Some((_, s)), None) | (None, Some((_, s))) => is_identity(&s.dx, &s.dy, 1.0),
-        }
-    }
-
-    pub(crate) fn view<'a>(&'a self, original: &'a Problem) -> EquilibratedProblem<'a> {
-        match &self.0 {
-            Some((problem, scales)) => EquilibratedProblem {
-                problem,
-                scales: Some(scales),
-            },
-            None => EquilibratedProblem {
-                problem: original,
-                scales: None,
-            },
-        }
-    }
-}
-
-impl Scales {
-    fn compute(
-        problem: &Problem,
-        cone: &CompositeCone,
-        settings: &Settings,
-    ) -> Result<Option<Self>, SolveError> {
         let (m, n) = problem.dims();
         let mut dx = vec![1.0_f64; n];
         let mut dy = vec![1.0_f64; m];
@@ -208,22 +172,38 @@ impl Scales {
                 "data equilibration produced invalid numerical values".into(),
             ));
         }
-        Ok((!is_identity(&dx, &dy, dt)).then_some(Self { dx, dy, dt }))
+        if is_identity(&dx, &dy, dt) {
+            return Ok(Self::default());
+        }
+        let p = problem.p().map(|p| scale_matrix(p, &dx, &dx)).transpose()?;
+        let a = scale_matrix(problem.a(), &dy, &dx)?;
+        let c = scale_vector(problem.c(), &dx, dt)?;
+        let b = scale_vector(problem.b(), &dy, dt)?;
+        let scaled = Problem::from_validated(p, c, a, b, problem.cones().to_vec());
+        Ok(Self(Some((scaled, Scales { dx, dy, dt }))))
     }
 
-    fn apply(&self, problem: &Problem) -> Result<Problem, SolveError> {
-        let Self { dx, dy, dt } = self;
-        let p = problem.p().map(|p| scale_matrix(p, dx, dx)).transpose()?;
-        let a = scale_matrix(problem.a(), dy, dx)?;
-        let c = scale_vector(problem.c(), dx, *dt)?;
-        let b = scale_vector(problem.b(), dy, *dt)?;
-        Ok(Problem::from_validated(
-            p,
-            c,
-            a,
-            b,
-            problem.cones().to_vec(),
-        ))
+    /// Only dx and dy affect the matrices. The homogeneous scale dt
+    /// changes the right hand side and objective vectors alone.
+    pub(crate) fn same_matrix_scaling(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some((_, a)), Some((_, b))) => a.dx == b.dx && a.dy == b.dy,
+            (None, None) => true,
+            (Some((_, s)), None) | (None, Some((_, s))) => is_identity(&s.dx, &s.dy, 1.0),
+        }
+    }
+
+    pub(crate) fn view<'a>(&'a self, original: &'a Problem) -> EquilibratedProblem<'a> {
+        match &self.0 {
+            Some((problem, scales)) => EquilibratedProblem {
+                problem,
+                scales: Some(scales),
+            },
+            None => EquilibratedProblem {
+                problem: original,
+                scales: None,
+            },
+        }
     }
 }
 
@@ -301,25 +281,13 @@ fn valid(dx: &[f64], dy: &[f64], dt: f64) -> bool {
         })
 }
 
-// On extreme data the product of the factors alone can overflow or
-// underflow even when the scaled coefficient is representable.
-#[inline]
-fn scale_value(value: f64, left: f64, right: f64) -> f64 {
-    let factor = left * right;
-    if factor.is_normal() {
-        value * factor
-    } else {
-        (value * left) * right
-    }
-}
-
 fn scale_vector(values: &[f64], scales: &[f64], dt: f64) -> Result<Vec<f64>, SolveError> {
     let mut finite = true;
     let scaled = values
         .iter()
         .zip(scales)
         .map(|(&value, &scale)| {
-            let scaled = scale_value(value, dt, scale);
+            let scaled = dt * scale * value;
             finite &= scaled.is_finite();
             scaled
         })
@@ -346,7 +314,7 @@ fn scale_matrix(matrix: &CscMatrix, rows: &[f64], cols: &[f64]) -> Result<CscMat
                 .iter()
                 .zip(orig.val_of_col(j))
                 .map(|(&i, &value)| {
-                    let scaled = scale_value(value, rows[i], col_scale);
+                    let scaled = value * (rows[i] * col_scale);
                     finite &= scaled.is_finite();
                     scaled
                 }),

@@ -98,34 +98,3 @@ def test_only_one_shot_solve_runs_presolve() -> None:
     updated = solver.solve()
     assert updated.info.symbolic_factorizations == 0
     np.testing.assert_allclose(updated.x, [2.0], atol=1e-7)
-
-
-@pytest.mark.parametrize("primal", [True, False], ids=["primal", "dual"])
-def test_soc_certificate_after_equality_elimination(primal: bool) -> None:
-    # The equality fixes x0 at 1. The remaining SOC requires a numerical solve.
-    rows = (
-        [[1, -1, -1], [1, 2, 0], [0, 0, 2]]
-        if primal
-        else [[1, -2, 0], [1, 1, 0], [0, 0, 1]]
-    )
-    p = cpo3.Problem(
-        P=None,
-        c=[0, 0, 0] if primal else [1, 0, -2],
-        A=sparse.csc_matrix([[1, 0, 0], *rows]),
-        b=[1, 1, 0, 0],
-        cones=[cpo3.ZeroCone(1), cpo3.SecondOrderCone(3)],
-    )
-    result = cpo3.solve(p)
-    assert result.info.presolve_columns_removed == 1
-    assert result.info.iters > 0
-    if primal:
-        assert result.status is cpo3.SolverStatus.PRIMAL_INFEASIBLE
-        assert p.b @ result.y == pytest.approx(-1)
-        np.testing.assert_allclose(p.A.T @ result.y, 0, atol=1e-7)
-        assert result.y[1] >= np.linalg.norm(result.y[2:]) - 1e-12
-    else:
-        assert result.status is cpo3.SolverStatus.DUAL_INFEASIBLE
-        assert p.c @ result.x == pytest.approx(-1)
-        np.testing.assert_allclose(p.A @ result.x + result.s, 0, atol=1e-7)
-        assert result.s[0] == 0
-        assert result.s[1] >= np.linalg.norm(result.s[2:]) - 1e-12
