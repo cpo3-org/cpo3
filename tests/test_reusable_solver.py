@@ -46,7 +46,7 @@ def test_matrix_updates(
         q = cpo3.Problem(P=P, c=[-6, -5], A=A, b=[0.8, 2.5], cones=p.cones)
         solver.update(A=q.A, P=q.P)
         solver.update(b=q.b, c=q.c)
-        expected = cpo3.solve(q, settings=settings, presolve=False)
+        expected = cpo3.Solver(q, settings=settings).solve()
         result = solver.solve()
         check_point(result, expected)
         assert result.info.symbolic_factorizations == 0
@@ -97,13 +97,11 @@ def test_soc_rhs_updates() -> None:
         b=[1.0, 122.0, 0.0, 120.0],
         cones=[cpo3.NonnegativeCone(1), cpo3.SecondOrderCone(3)],
     )
-    fresh = cpo3.solve(p, presolve=False)
-    np.testing.assert_allclose(fresh.x, [-22.0], atol=1e-5)
-    assert fresh.s[0] == pytest.approx(1.0)
-
     solver = cpo3.Solver(p)
     first = solver.solve()
-    check_point(first, fresh)
+    assert first.status is cpo3.SolverStatus.SOLVED
+    np.testing.assert_allclose(first.x, [-22.0], atol=1e-5)
+    assert first.s[0] == pytest.approx(1.0)
     assert first.info.symbolic_factorizations == 1
 
     solver.update(b=[2.0, 125.0, 0.0, 120.0])
@@ -115,7 +113,7 @@ def test_soc_rhs_updates() -> None:
     solver.update(b=p.b)
     restored = solver.solve()
     assert restored.info.symbolic_factorizations == 0
-    np.testing.assert_allclose(restored.x, [-22.0], atol=1e-5)
+    check_point(restored, first)
 
 
 def test_cost_updates_change_the_active_bound() -> None:
@@ -266,7 +264,7 @@ def test_symbolic_reuse_across_vector_updates() -> None:
     solver.update(b=q.b)
     solver.update(c=q.c)
     result = solver.solve()
-    check_point(result, cpo3.solve(q, presolve=False))
+    check_point(result, cpo3.Solver(q).solve())
     assert result.info.symbolic_factorizations == 0
 
 
@@ -296,7 +294,7 @@ def test_symbolic_reuse_when_equality_coefficient_becomes_zero() -> None:
     updated = solver.solve()
     assert updated.info.symbolic_factorizations == 0
     q = cpo3.Problem(P=2 * p.P, c=p.c, A=p.A, b=p.b, cones=p.cones)
-    check_point(updated, cpo3.solve(q, presolve=False))
+    check_point(updated, cpo3.Solver(q).solve())
     assert solver.solve().info.symbolic_factorizations == 0
 
 

@@ -19,7 +19,7 @@
 //!     vec![3.0, 4.0],
 //!     vec![Cone::Nonnegative(2)],
 //! )?;
-//! let solution = solve(&problem, &Settings::default(), true)?;
+//! let solution = solve(&problem, &Settings::default())?;
 //! assert_eq!(solution.status(), SolverStatus::Solved);
 //! for (actual, expected) in solution.x().iter().zip([1.0, 2.0]) {
 //!     assert!((actual - expected).abs() < 1e-5);
@@ -29,9 +29,9 @@
 //! ```
 //!
 //! Check [`Solution::status`] before interpreting the returned vectors.
-//! The final argument to [`solve`] and [`solve_from`] enables external presolve.
-//! Use [`Solver`] and [`Update`] for repeated solves with a fixed sparsity
-//! pattern. Pass a warm start in original coordinates to [`Solver::solve_from`].
+//! [`solve`] and [`solve_from`] always run presolve. [`Solver`] skips presolve
+//! and reuses symbolic analysis across fixed-pattern [updates](Update).
+//! Pass a warm start in original coordinates to [`Solver::solve_from`].
 //!
 //! # Features
 //!

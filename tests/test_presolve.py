@@ -29,12 +29,13 @@ def test_metadata_and_original_coordinates(fixed_variable: bool) -> None:
     assert s.info.solve_time >= s.info.presolve_time
 
     if fixed_variable:
-        warm = cpo3.solve(p, presolve=True, warm_start=s.point)
+        warm = cpo3.solve(p, warm_start=s.point)
+        assert warm.info.presolve_columns_removed == 1
         assert warm.info.warm_start_used
         np.testing.assert_allclose(warm.x, s.x, atol=1e-6)
 
 
-def test_one_shot_presolve_is_optional_and_reusable_solver_skips_it() -> None:
+def test_only_one_shot_solve_runs_presolve() -> None:
     p = cpo3.Problem(
         P=None,
         c=[1.0],
@@ -49,21 +50,14 @@ def test_one_shot_presolve_is_optional_and_reusable_solver_skips_it() -> None:
         solved.info.presolve_columns_removed == solved.info.presolve_rows_removed == 1
     )
 
-    direct = cpo3.solve(p, presolve=False)
     solver = cpo3.Solver(p)
-    reused = solver.solve()
-    for result in (direct, reused):
-        assert result.info.presolve_time == 0
-        assert (
-            result.info.presolve_rows_removed
-            == result.info.presolve_columns_removed
-            == 0
-        )
-        assert result.info.symbolic_factorizations == 1
-        assert result.status is cpo3.SolverStatus.SOLVED
-        np.testing.assert_allclose(result.x, solved.x, atol=1e-7)
-    for x, y in zip(direct.point, reused.point, strict=True):
-        np.testing.assert_array_equal(x, y)
+    first = solver.solve()
+    assert first.info.presolve_time == 0
+    assert first.info.presolve_rows_removed == first.info.presolve_columns_removed == 0
+    assert first.info.symbolic_factorizations == 1
+    assert first.status is cpo3.SolverStatus.SOLVED
+    np.testing.assert_allclose(first.x, solved.x, atol=1e-7)
+
     solver.update(b=[-2.0])
     updated = solver.solve()
     assert updated.info.symbolic_factorizations == 0

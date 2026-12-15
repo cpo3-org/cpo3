@@ -95,25 +95,20 @@ impl Solver {
     }
 }
 
-/// Solve a validated problem, optionally running external presolve first.
-pub fn solve(
-    problem: &Problem,
-    settings: &Settings,
-    presolve: bool,
-) -> Result<Solution, SolveError> {
+/// Solve a problem with presolve. Use [`Solver`] to skip presolve.
+pub fn solve(problem: &Problem, settings: &Settings) -> Result<Solution, SolveError> {
     settings.validate()?;
-    Context::new(problem, settings, None)?.run_once(presolve)
+    Context::new(problem, settings, None)?.run_once()
 }
 
-/// Solve from a warm start in original coordinates, even when presolving.
+/// Solve with presolve from a warm start in the original problem coordinates.
 pub fn solve_from(
     problem: &Problem,
     settings: &Settings,
     warm_start: &WarmStart,
-    presolve: bool,
 ) -> Result<Solution, SolveError> {
     settings.validate()?;
-    Context::new(problem, settings, Some(warm_start))?.run_once(presolve)
+    Context::new(problem, settings, Some(warm_start))?.run_once()
 }
 
 #[cfg(test)]
@@ -155,7 +150,10 @@ mod tests {
                     cvxopt_init,
                     ..Settings::default()
                 };
-                let solution = solve(&problem, &settings, false).unwrap();
+                let solution = Solver::new(problem.clone(), settings)
+                    .unwrap()
+                    .solve()
+                    .unwrap();
                 assert_eq!(solution.status(), SolverStatus::Solved, "{dim}");
                 let root = (dim as f64).sqrt();
                 for x in solution.x() {
@@ -207,7 +205,10 @@ mod tests {
                     })
                     .unwrap();
                 problem = Problem::new(None, c, a, b, problem.cones().to_vec()).unwrap();
-                let fresh = solve(&problem, &settings, false).unwrap();
+                let fresh = Solver::new(problem.clone(), settings.clone())
+                    .unwrap()
+                    .solve()
+                    .unwrap();
                 let reused = solver.solve().unwrap();
                 assert_eq!(reused.status(), SolverStatus::Solved);
                 assert_eq!(reused.info().iters, fresh.info().iters);
