@@ -5,7 +5,7 @@ use tabled::{
     tables::CompactTable,
 };
 
-use crate::{Problem, Settings, Solution, SolverStatus, presolve::PresolveSummary};
+use crate::{Problem, Settings, Solution, SolverStatus};
 
 const TABLE_LABELS: [&str; 12] = [
     "iter",
@@ -62,7 +62,7 @@ impl ProgressReporter {
         &self,
         problem: &Problem,
         settings: &Settings,
-        presolve: Option<PresolveSummary>,
+        presolve: Option<(usize, usize)>,
     ) {
         if !self.enabled {
             return;
@@ -99,16 +99,13 @@ impl ProgressReporter {
             fill(a_nnz, m as f64 * n as f64),
         );
         eprintln!(
-            "Solver    {} {separator} presolve {} {separator} Ruiz pass limit {}",
+            "Solver    {} {separator} presolve {} {separator} {} Ruiz passes",
             settings.linear_solver,
             if presolve.is_some() { "on" } else { "off" },
             settings.ruiz_iters,
         );
-        if let Some(summary) = presolve {
-            eprintln!(
-                "Presolve  removed {} constraints {separator} {} variables",
-                summary.rows_removed, summary.columns_removed
-            );
+        if let Some((rows, columns)) = presolve {
+            eprintln!("Presolve  removed {rows} constraints {separator} {columns} variables");
         }
         eprintln!(
             "Accuracy  feasibility {:e} {separator} absolute gap {:e} {separator} relative gap {:e}",
@@ -122,6 +119,21 @@ impl ProgressReporter {
             ),
             None => eprintln!("Limits    {} iterations", settings.max_iters),
         }
+    }
+
+    pub(crate) fn report_presolve_result(
+        mut self,
+        problem: &Problem,
+        settings: &Settings,
+        solution: &Solution,
+    ) {
+        let info = solution.info();
+        self.header(
+            problem,
+            settings,
+            Some((info.presolve_rows_removed, info.presolve_columns_removed)),
+        );
+        self.finish(solution);
     }
 
     pub(crate) fn iteration(&mut self, record: IterationRecord) {

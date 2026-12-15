@@ -119,8 +119,11 @@ pub(super) trait ConeKernel: std::fmt::Debug + Sync {
     /// cone without an interior projects onto itself instead.
     fn unit_shift(&self, v: &mut [f64], alpha: f64, side: ConeSide);
 
-    /// Project onto the closed primal or dual cone in place.
-    fn project(&self, v: &mut [f64], side: ConeSide);
+    /// Write the slack for a given `Ax`: `b - Ax` projected onto the primal cone.
+    fn reconstruct_slack(&self, b: &[f64], ax: &[f64], out: &mut [f64]);
+
+    /// Project `y` onto the dual cone.
+    fn project_dual(&self, y: &mut [f64]);
 
     /// Move `s` and `y` at least `floor` inside the primal and dual cones.
     fn floor_interior(&self, s: &mut [f64], y: &mut [f64], floor: f64);
