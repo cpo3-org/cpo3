@@ -153,6 +153,7 @@ def _solve(
     problem: _Problem,
     settings: Settings,
     *,
+    presolve: bool = ...,
     warm_start: Point | None = ...,
 ) -> Solution: ...
 

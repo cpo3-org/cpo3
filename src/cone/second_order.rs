@@ -124,6 +124,23 @@ fn is_interior(v: &[f64]) -> bool {
     v.iter().all(|x| x.is_finite()) && v[0] > norm(&v[1..])
 }
 
+/// Project `v` onto the second-order cone in place.
+fn project(v: &mut [f64]) {
+    let n = norm(&v[1..]);
+    if n <= v[0] {
+        return;
+    }
+    if n <= -v[0] {
+        v.fill(0.0);
+        return;
+    }
+    let scale = 0.5 * (v[0] + n);
+    v[0] = scale;
+    for value in &mut v[1..] {
+        *value *= scale / n;
+    }
+}
+
 /// Raise `v_0` so that `v_0 - ||v_1|| >= floor`, and strictly interior even
 /// when the floor is below the rounding of `||v_1||`.
 fn floor_margin(v: &mut [f64], floor: f64) {
@@ -232,6 +249,10 @@ impl ConeKernel for SecondOrderCone {
 
     fn unit_shift(&self, v: &mut [f64], alpha: f64, _side: ConeSide) {
         v[0] += alpha;
+    }
+
+    fn project(&self, v: &mut [f64], _side: ConeSide) {
+        project(v);
     }
 
     fn floor_interior(&self, s: &mut [f64], y: &mut [f64], floor: f64) {
@@ -737,7 +758,16 @@ mod tests {
     }
 
     #[test]
-    fn flooring_reaches_the_cone_interior() {
+    fn projection_and_flooring_reach_the_cone() {
+        let mut inside = vec![2.0, 1.0, 1.0];
+        project(&mut inside);
+        assert_eq!(inside, [2.0, 1.0, 1.0]);
+        let mut polar = vec![-2.0, 1.0, 1.0];
+        project(&mut polar);
+        assert_eq!(polar, [0.0, 0.0, 0.0]);
+        let mut outside = vec![0.0, 3.0, 4.0];
+        project(&mut outside);
+        assert_relative_eq!(outside[..], [2.5, 1.5, 2.0], max_relative = 1e-15);
         for floor in [1e-32, 1e-3] {
             let mut v = vec![5.0, 3.0, 4.0];
             floor_margin(&mut v, floor);

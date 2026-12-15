@@ -170,6 +170,20 @@ impl CompositeCone {
             .all(|(range, kernel)| kernel.is_dual_interior(&y[range])))
     }
 
+    /// Reconstruct slack from a precomputed `Ax`: project `b - Ax` onto the
+    /// primal cone of each block, which zeros equality rows.
+    pub(crate) fn reconstruct_slack(&self, b: &[f64], ax: &[f64], out: &mut Vec<f64>) {
+        out.clear();
+        out.extend(b.iter().zip(ax).map(|(b, ax)| b - ax));
+        self.project(out, ConeSide::Primal);
+    }
+
+    pub(crate) fn project(&self, v: &mut [f64], side: ConeSide) {
+        for (range, kernel) in self.kernels() {
+            kernel.project(&mut v[range], side);
+        }
+    }
+
     /// Keep an accepted iterate strictly interior despite rounding: move cone
     /// components of `s` and `y` at least [`INTERIOR_FLOOR`] inside.
     pub(crate) fn floor_interior(&self, s: &mut [f64], y: &mut [f64]) {
@@ -331,13 +345,17 @@ mod tests {
     }
 
     #[test]
-    fn floor_and_identity_scaling_respect_equality_rows() {
+    fn floor_and_projection_respect_equality_rows() {
         let cone = crate::cone::test_cone(vec![Cone::Zero(1), Cone::Nonnegative(2)]);
         let mut s = [3.0, -1.0, 5.0];
         let mut y = [-4.0, 0.0, 2.0];
         cone.floor_interior_with_margin(&mut s, &mut y, 0.5);
         assert_eq!(s, [0.0, 0.5, 5.0]);
         assert_eq!(y, [-4.0, 0.5, 2.0]);
+
+        let mut y = [-4.0, -1.0, 2.0];
+        cone.project(&mut y, ConeSide::Dual);
+        assert_eq!(y, [-4.0, 0.0, 2.0]);
 
         let identity = cone.identity_scaling();
         assert_eq!(identity.kkt_diagonal(), [0.0, 1.0, 1.0]);
@@ -354,6 +372,16 @@ mod tests {
         // r_1 = 1 - mu / 2 with weight mu + mu / 4.
         assert_eq!(residual, [1.0, 0.75]);
         assert_eq!(sum, 1.0 / mu + 0.75 * 0.75 / (mu + mu / 4.0));
+    }
+
+    #[test]
+    fn slack_reconstruction_overwrites_mixed_cone_rows() {
+        let cone = crate::cone::test_cone(vec![Cone::Zero(1), Cone::Nonnegative(2), Cone::Zero(1)]);
+        let mut slack = vec![f64::NAN; 4];
+        cone.reconstruct_slack(&[5.0, 3.0, 1.0, -2.0], &[0.0, 1.0, 4.0, 0.0], &mut slack);
+        assert_eq!(slack, [0.0, 2.0, 0.0, 0.0]);
+        cone.reconstruct_slack(&[0.0; 4], &[1.0, 2.0, -3.0, 4.0], &mut slack);
+        assert_eq!(slack, [0.0, 0.0, 3.0, 0.0]);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     LinearSolver, Settings, central_path::init, linear_solvers::LinearAlgebraStats,
-    recovery::Measures,
+    presolve::PresolveSummary, recovery::Measures,
 };
 
 /// An ordinary solver termination status.
@@ -66,7 +66,12 @@ pub struct SolutionInfo {
 }
 
 impl SolutionInfo {
-    pub(crate) fn new(settings: &Settings, init_report: Option<init::InitReport>) -> Self {
+    pub(crate) fn new(
+        settings: &Settings,
+        init_report: Option<init::InitReport>,
+        presolve: Option<PresolveSummary>,
+    ) -> Self {
+        let presolve = presolve.unwrap_or_default();
         let (warm_start_used, cvxopt_init_used) = match init_report {
             Some(init) => (
                 init.warm_start_supplied
@@ -90,9 +95,9 @@ impl SolutionInfo {
             linear_solver: settings.linear_solver,
             warm_start_used,
             cvxopt_init_used,
-            presolve_rows_removed: 0,
-            presolve_columns_removed: 0,
-            presolve_time: Duration::ZERO,
+            presolve_rows_removed: presolve.rows_removed,
+            presolve_columns_removed: presolve.columns_removed,
+            presolve_time: presolve.elapsed,
             linear_algebra: LinearAlgebraStats::default(),
         }
     }

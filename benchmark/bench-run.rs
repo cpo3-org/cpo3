@@ -51,7 +51,7 @@ fn fixture_case(fixture: &'static str) -> Case {
 #[bench::nql30(fixture_case("nql30.cbf.gz"))]
 #[bench::chainsing_1000_3(fixture_case("chainsing-1000-3.cbf.gz"))]
 fn solve(case: Case) -> (Case, Result<Solution, SolveError>) {
-    let solution = cpo3::solve(&case.problem, &case.settings);
+    let solution = cpo3::solve(&case.problem, &case.settings, false);
     (case, solution)
 }
 

@@ -48,6 +48,7 @@ impl From<MehrotraError> for SolveError {
 
 /// A reusable solver for a fixed sparsity pattern and cone layout.
 /// Updates preserve the symbolic analysis and recompute Ruiz scaling.
+/// Only the one-shot functions [`solve`] and [`solve_from`] run presolve.
 ///
 /// ```
 /// # use cpo3::{Solver, Problem, Update, Settings, Cone, CscMatrix};
@@ -108,21 +109,24 @@ impl Solver {
     }
 }
 
-/// Solve a validated conic quadratic problem.
-pub fn solve(problem: &Problem, settings: &Settings) -> Result<Solution, SolveError> {
-    solve_from(problem, settings, None)
+/// Solve a validated problem, optionally running external presolve first.
+pub fn solve(
+    problem: &Problem,
+    settings: &Settings,
+    presolve: bool,
+) -> Result<Solution, SolveError> {
+    solve_from(problem, settings, None, presolve)
 }
 
-/// Solve from an optional warm start in original units.
+/// Solve with an optional warm start in original coordinates, even when presolving.
 pub fn solve_from(
     problem: &Problem,
     settings: &Settings,
     warm_start: Option<&WarmStart>,
+    presolve: bool,
 ) -> Result<Solution, SolveError> {
     settings.validate()?;
-    let ctx = Context::new(problem, settings, warm_start)?;
-    let mut workspace = Workspace::new(problem, settings)?;
-    ctx.run(&mut workspace)
+    Context::new(problem, settings, warm_start)?.run_once(presolve)
 }
 
 #[cfg(test)]
@@ -164,7 +168,7 @@ mod tests {
                     cvxopt_init,
                     ..Settings::default()
                 };
-                let solution = solve(&problem, &settings).unwrap();
+                let solution = solve(&problem, &settings, false).unwrap();
                 assert_eq!(solution.status(), SolverStatus::Solved, "{dim}");
                 let root = (dim as f64).sqrt();
                 for x in solution.x() {
@@ -216,7 +220,7 @@ mod tests {
                     })
                     .unwrap();
                 problem = Problem::new(None, c, a, b, problem.cones().to_vec()).unwrap();
-                let fresh = solve(&problem, &settings).unwrap();
+                let fresh = solve(&problem, &settings, false).unwrap();
                 let reused = solver.solve().unwrap();
                 assert_eq!(reused.status(), SolverStatus::Solved);
                 assert_eq!(reused.info().iters, fresh.info().iters);

@@ -10,7 +10,7 @@ use crate::{
         lsmr::{LsmrStop, lsmr_scratch, lsmr_with_control},
     },
     linear_solvers::LinearAlgebraStats,
-    recovery::{CertificateWorkspace, Recovery, Termination},
+    recovery::{Recovery, Termination},
     ruiz::EquilibratedProblem,
 };
 use faer::{
@@ -53,6 +53,7 @@ impl EqualityCache {
             .chain(scaled.b().iter().copied())
             .collect::<Vec<_>>();
 
+        let mut certs = recovery.certificates();
         let mut check_optimal_or_timeout = |point: &[f64]| {
             let (x, y) = point.split_at(n);
             let metrics = recovery.update_coordinates(x, y, &zero_slack, 1.0, 0.0);
@@ -91,7 +92,6 @@ impl EqualityCache {
         }
         // Reuse the factors, but restart from zero to discard a growing nullspace
         // component left by refinement on an inconsistent system.
-        let mut certs = CertificateWorkspace::default();
         solve_lsmr(
             &operator,
             &rhs,

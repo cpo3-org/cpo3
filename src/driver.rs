@@ -6,7 +6,8 @@ use crate::{
     cone::CompositeCone,
     equality::EqualityCache,
     io::progress::ProgressReporter,
-    recovery::{Recovery, Termination},
+    presolve::{self, PresolveOutcome, PresolveSummary, Presolved},
+    recovery::{PresolveRecovery, Recovery, Termination},
     ruiz::{EquilibratedProblem, Equilibration},
 };
 use std::time::{Duration, Instant};
@@ -54,6 +55,7 @@ pub(crate) struct Context<'a> {
     pub(crate) settings: &'a Settings,
     pub(crate) warm_start: Option<&'a WarmStart>,
     pub(crate) started: Instant,
+    pub(crate) presolve_summary: Option<PresolveSummary>,
 }
 
 impl<'a> Context<'a> {
@@ -70,14 +72,68 @@ impl<'a> Context<'a> {
             settings,
             warm_start,
             started: Instant::now(),
+            presolve_summary: None,
         })
     }
 
+    pub(crate) fn run_once(mut self, presolve: bool) -> Result<Solution, SolveError> {
+        let problem = self.problem;
+        let outcome = if presolve {
+            let outcome = presolve::presolve(problem, self.settings)?;
+            self.presolve_summary = Some(outcome.summary(problem, self.started.elapsed()));
+            outcome
+        } else {
+            PresolveOutcome::Unchanged
+        };
+        match outcome {
+            PresolveOutcome::Unchanged => {
+                let mut workspace = Workspace::new(problem, self.settings)?;
+                self.run(&mut workspace)
+            }
+            PresolveOutcome::Reduced(reduced) => self.run_reduced(&reduced),
+            PresolveOutcome::Finished(status, point, measures) => {
+                let mut info = SolutionInfo::new(self.settings, None, self.presolve_summary);
+                info.warm_start_used = self.warm_start.map(|_| false);
+                let solution = Solution::new(status, point, measures, info, self.started);
+                let mut log = ProgressReporter::new(self.settings.verbose);
+                log.header(problem, self.settings, self.presolve_summary);
+                log.finish(&solution);
+                Ok(solution)
+            }
+        }
+    }
+
+    fn run_reduced(self, reduced: &Presolved) -> Result<Solution, SolveError> {
+        let original_cone = CompositeCone::new(self.problem)?;
+        let mut workspace = Workspace::new(reduced.problem(), self.settings)?;
+        let recovery = PresolveRecovery::new(self.problem, reduced, &original_cone);
+        let mut ctx = Context {
+            problem: reduced.problem(),
+            ..self
+        };
+        let reduced_warm;
+        if workspace.cone.barrier_parameter() != 0
+            && let Some(warm) = ctx.warm_start
+        {
+            reduced_warm = reduced.reduce_warm_start(&workspace.cone, warm);
+            ctx.warm_start = Some(&reduced_warm);
+        }
+        ctx.run_inner(&mut workspace, Some(recovery))
+    }
+
     pub(crate) fn run(self, workspace: &mut Workspace) -> Result<Solution, SolveError> {
+        self.run_inner(workspace, None)
+    }
+
+    fn run_inner(
+        self,
+        workspace: &mut Workspace,
+        presolve: Option<PresolveRecovery<'_>>,
+    ) -> Result<Solution, SolveError> {
         let mut log = ProgressReporter::new(self.settings.verbose);
         let cone = &workspace.cone;
         let equilibrated = workspace.scaling.view(self.problem);
-        let mut recovery = Recovery::new(self.problem, &equilibrated, cone);
+        let mut recovery = Recovery::new(self.problem, &equilibrated, cone, presolve);
 
         let (termination, info) = if cone.barrier_parameter() == 0 {
             self.solve_equality_only(
@@ -114,8 +170,8 @@ impl<'a> Context<'a> {
             linear_solver: crate::LinearSolver::Faer,
             ..self.settings.clone()
         };
-        log.header(self.problem, &settings);
-        let mut info = SolutionInfo::new(&settings, None);
+        log.header(self.problem, &settings, self.presolve_summary);
+        let mut info = SolutionInfo::new(&settings, None, self.presolve_summary);
         info.warm_start_used = self.warm_start.map(|_| false);
         let termination = equality
             .solve(

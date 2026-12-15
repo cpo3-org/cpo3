@@ -288,6 +288,7 @@ dependencies = [
  "mps",
  "numpy",
  "pkg-config",
+ "presolve",
  "pulp",
  "pyo3",
  "tabled",
@@ -1327,6 +1328,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "presolve"
+version = "0.1.0"
+source = "git+https://github.com/matteosantama/presolve.git?rev=0d3e0bc99b4704a2771768023a13678e766223e7#0d3e0bc99b4704a2771768023a13678e766223e7"
+dependencies = [
+ "rayon",
+ "thiserror 2.0.21",
+ "wide",
+]
+
+[[package]]
 name = "private-gemm-x86"
 version = "0.1.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1586,6 +1597,15 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "safe_arch"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42c6efa15875e6ecb39ca61fb0b0c1a40b84fac5a5ffe71eef7d1000c8eb3f5f"
+dependencies = [
+ "bytemuck",
+]
 
 [[package]]
 name = "same-file"
@@ -1957,6 +1977,16 @@ checksum = "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b"
 dependencies = [
  "same-file",
  "winapi-util",
+]
+
+[[package]]
+name = "wide"
+version = "1.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d920ac99c3c8edce110cb8d07dbb324d6d026011dce85b1e9355b70f0adacc4f"
+dependencies = [
+ "bytemuck",
+ "safe_arch",
 ]
 
 [[package]]

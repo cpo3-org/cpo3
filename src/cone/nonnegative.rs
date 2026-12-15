@@ -54,6 +54,12 @@ impl ConeKernel for NonnegativeCone {
         }
     }
 
+    fn project(&self, v: &mut [f64], _side: ConeSide) {
+        for value in v {
+            *value = value.max(0.0);
+        }
+    }
+
     fn floor_interior(&self, s: &mut [f64], y: &mut [f64], floor: f64) {
         s.iter_mut()
             .chain(y)

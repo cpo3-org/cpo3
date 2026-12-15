@@ -49,7 +49,7 @@ def _warm_start(point: Point | None) -> Point | None:
 class Solver:
     """Reusable solver owning a copy of the original problem.
 
-    Updates preserve the sparsity pattern and reuse symbolic analysis.
+    The reusable solver skips presolve so updates can reuse symbolic analysis.
     Ruiz equilibration runs at construction and on every data update.
     Use Settings(ruiz_iters=0) to disable it.
     """
@@ -96,9 +96,13 @@ def solve(
     problem: Problem,
     *,
     settings: Settings = Settings(),
+    presolve: bool = True,
     warm_start: Point | None = None,
 ) -> Solution:
-    """Solve a previously constructed problem.
+    """Solve a problem, running external presolve by default.
+
+    Pass ``presolve=False`` to use the same numerical path as ``Solver``.
+    Solutions and certificates always use the original problem coordinates.
 
     ``warm_start`` is an ``(x, y, s)`` tuple in original coordinates, such as
     ``solution.point`` from a previous solve. The solver screens three
@@ -114,5 +118,6 @@ def solve(
     return bindings._solve(
         problem._native,
         settings,
+        presolve=presolve,
         warm_start=_warm_start(warm_start),
     )

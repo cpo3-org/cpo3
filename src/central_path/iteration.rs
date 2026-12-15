@@ -71,7 +71,7 @@ fn solve_with(
     let mut last_score = metrics.stopping_score(settings);
     let mut best = BestIterate::new(&state, diagnostics.sy, last_score);
 
-    log.header(problem, settings);
+    log.header(problem, settings, ctx.presolve_summary);
     log.iteration(metrics.iteration_record(iteration, started.elapsed(), diagnostics));
 
     let termination = if metrics.is_solved(settings) {
@@ -135,7 +135,7 @@ fn solve_with(
     let info = SolutionInfo {
         iters: iteration,
         linear_algebra: kkt_cache.stats(),
-        ..SolutionInfo::new(settings, Some(init_report))
+        ..SolutionInfo::new(settings, Some(init_report), ctx.presolve_summary)
     };
     Ok((termination, info))
 }
@@ -337,7 +337,7 @@ mod tests {
                 cones,
             )
             .unwrap();
-            let solution = solve(&problem, &Settings::default()).unwrap();
+            let solution = solve(&problem, &Settings::default(), false).unwrap();
             assert_eq!(solution.status(), SolverStatus::Solved, "seed {seed}");
             assert_relative_eq!(solution.info().pobj, objective, max_relative = 1e-6);
         }
@@ -378,7 +378,7 @@ mod tests {
         let cone = CompositeCone::new(problem).unwrap();
         let scaling = Equilibration::new(problem, &cone, settings).unwrap();
         let equilibrated = scaling.view(problem);
-        let mut recovery = Recovery::new(problem, &equilibrated, &cone);
+        let mut recovery = Recovery::new(problem, &equilibrated, &cone, None);
         let mut first = None;
         let mut calls = 0;
         let (termination, info) = solve_with(
@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn limits_return_the_best_iterate_rather_than_the_last() {
         let problem = random_lp(7);
-        let reference = solve(&problem, &settings_with(3)).unwrap();
+        let reference = solve(&problem, &settings_with(3), false).unwrap();
         assert_eq!(reference.status(), SolverStatus::MaxIterations);
         assert_eq!(reference.info().iters, 3);
 
@@ -445,7 +445,7 @@ mod tests {
     #[test]
     fn the_time_limit_also_returns_the_best_iterate() {
         let problem = random_lp(7);
-        let reference = solve(&problem, &settings_with(2)).unwrap();
+        let reference = solve(&problem, &settings_with(2), false).unwrap();
         let limit = Duration::from_millis(200);
         let settings = Settings {
             time_limit: Some(limit),
@@ -466,7 +466,7 @@ mod tests {
     #[test]
     fn numerical_breakdowns_stop_with_the_best_iterate() {
         let problem = random_lp(7);
-        let reference = solve(&problem, &settings_with(2)).unwrap();
+        let reference = solve(&problem, &settings_with(2), false).unwrap();
         let breakdown = || {
             MehrotraError::from(crate::central_path::resolvent::ResolventError::Kkt(
                 crate::central_path::kkt_solver::KktError::LinearSystem(
@@ -496,6 +496,7 @@ mod tests {
                 time_limit: Some(Duration::ZERO),
                 ..settings_with(100)
             },
+            false,
         )
         .unwrap();
         assert_eq!(start.info().iters, 0);

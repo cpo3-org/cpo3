@@ -119,6 +119,9 @@ pub(super) trait ConeKernel: std::fmt::Debug {
     /// cone without an interior projects onto itself instead.
     fn unit_shift(&self, v: &mut [f64], alpha: f64, side: ConeSide);
 
+    /// Project onto the closed primal or dual cone in place.
+    fn project(&self, v: &mut [f64], side: ConeSide);
+
     /// Move `s` and `y` at least `floor` inside the primal and dual cones.
     fn floor_interior(&self, s: &mut [f64], y: &mut [f64], floor: f64);
 

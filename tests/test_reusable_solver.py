@@ -46,7 +46,7 @@ def test_matrix_updates(
         q = cpo3.Problem(P=P, c=[-6, -5], A=A, b=[0.8, 2.5], cones=p.cones)
         solver.update(A=q.A, P=q.P)
         solver.update(b=q.b, c=q.c)
-        expected = cpo3.solve(q, settings=settings)
+        expected = cpo3.solve(q, settings=settings, presolve=False)
         result = solver.solve()
         check_point(result, expected)
         assert result.info.symbolic_factorizations == 0
@@ -97,7 +97,7 @@ def test_soc_rhs_updates() -> None:
         b=[1.0, 122.0, 0.0, 120.0],
         cones=[cpo3.NonnegativeCone(1), cpo3.SecondOrderCone(3)],
     )
-    fresh = cpo3.solve(p)
+    fresh = cpo3.solve(p, presolve=False)
     np.testing.assert_allclose(fresh.x, [-22.0], atol=1e-5)
     assert fresh.s[0] == pytest.approx(1.0)
 
@@ -266,7 +266,7 @@ def test_symbolic_reuse_across_vector_updates() -> None:
     solver.update(b=q.b)
     solver.update(c=q.c)
     result = solver.solve()
-    check_point(result, cpo3.solve(q))
+    check_point(result, cpo3.solve(q, presolve=False))
     assert result.info.symbolic_factorizations == 0
 
 
@@ -296,7 +296,7 @@ def test_symbolic_reuse_when_equality_coefficient_becomes_zero() -> None:
     updated = solver.solve()
     assert updated.info.symbolic_factorizations == 0
     q = cpo3.Problem(P=2 * p.P, c=p.c, A=p.A, b=p.b, cones=p.cones)
-    check_point(updated, cpo3.solve(q))
+    check_point(updated, cpo3.solve(q, presolve=False))
     assert solver.solve().info.symbolic_factorizations == 0
 
 
