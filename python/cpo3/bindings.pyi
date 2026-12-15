@@ -119,14 +119,7 @@ class Solution:
 
 
 class _Solver:
-    def __init__(
-        self,
-        problem: _Problem,
-        settings: Settings,
-        *,
-        presolve: bool = ...,
-        equilibrate: bool = ...,
-    ) -> None: ...
+    def __init__(self, problem: _Problem, settings: Settings) -> None: ...
 
     def update(
         self,
@@ -157,7 +150,6 @@ def _solve(
     problem: _Problem,
     settings: Settings,
     *,
-    presolve: bool = ...,
     warm_start: Solution | _Point | None = ...,
 ) -> Solution: ...
 

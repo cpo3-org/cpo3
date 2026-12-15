@@ -85,11 +85,12 @@ if solution.status == cpo3.SolverStatus.SOLVED:
 ### Repeated solves
 
 Use `Solver` to reuse symbolic factorization and workspaces across problems
-with the same dimensions, cones, and sparse matrix patterns. By default,
-`cpo3.Solver` skips presolve and `cpo3.solve` runs it.
+with the same dimensions, cones, and sparse matrix patterns. Both
+`cpo3.Solver` and `cpo3.solve` use structural presolve and Ruiz equilibration
+by default.
 
 ```python
-solver = cpo3.Solver(problem, presolve=True, equilibrate=True)
+solver = cpo3.Solver(problem)
 first = solver.solve()
 print(first.info.symbolic_factorizations)  # 1
 
@@ -104,17 +105,17 @@ Supply the full symmetric `P`. Preserve stored zeros in both matrices to allow
 coefficients to cross zero. Create a new solver for a different sparsity pattern.
 
 Structural presolve removes constant constraints, fixes variables from singleton
-equalities, and solves independent variables with simple bounds. Enable it with
-`cpo3.Solver(problem, presolve=True)` or `Solver::with_presolve` in Rust.
+equalities, and solves independent variables with simple bounds.
 Updates to `b` or `c` reuse the structural reduction and its symbolic analysis.
 If rounding makes a reduction unreliable, the solver can fall back to the full
-problem, which may need its own symbolic analysis. With presolve enabled,
-updating `A` or `P` rebuilds the reduction and discards symbolic analysis.
+problem, which may need its own symbolic analysis. Updating `A` or `P` rebuilds
+the reduction and discards symbolic analysis. To reuse symbolic analysis
+across matrix updates, pass `settings=cpo3.Settings(presolve=False)`.
 
 Ruiz equilibration runs at construction and after every data update, including
-changes to `b` or `c`. Set `equilibrate=False` on the constructor or set
-`ruiz_iters=0` in the settings to disable it. Each solve starts cold unless
-given a previous solution or an `(x, y, s)` tuple in original coordinates.
+changes to `b` or `c`. Set `ruiz_iters=0` in the settings to disable it.
+Each solve starts cold unless given a previous solution or an `(x, y, s)`
+tuple in original coordinates.
 Infeasibility certificates cannot serve as warm starts.
 
 The time limit and reported solve time cover each call to `solve()`. For a

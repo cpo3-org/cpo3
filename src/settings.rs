@@ -14,6 +14,9 @@ pub struct Settings {
     /// excludes construction and updates for reusable solvers.
     pub time_limit: Option<Duration>,
     pub verbose: bool,
+    /// Apply structural presolve before equilibration. Disable to retain
+    /// symbolic analysis across matrix updates on a reusable solver.
+    pub presolve: bool,
 
     // Termination and certificates.
     /// Absolute and relative feasibility tolerance: ||r||_inf < tol_feas *
@@ -97,6 +100,7 @@ impl Default for Settings {
             max_iters: 200,
             time_limit: None,
             verbose: false,
+            presolve: true,
 
             tol_feas: 1e-8,
             tol_gap_abs: 1e-8,

@@ -47,16 +47,18 @@ impl From<MehrotraError> for SolveError {
 }
 
 /// A reusable solver for a fixed sparsity pattern and cone layout.
-/// By default, all updates preserve symbolic analysis. With [`Solver::with_presolve`],
-/// vector updates reuse the reduction and matrix updates rebuild it immediately.
-/// A numerical fallback to the full problem may require its own symbolic analysis.
+/// With presolve enabled (the default), vector updates reuse the reduction and
+/// matrix updates rebuild it. A fallback to the full problem may require its own
+/// symbolic analysis. Set [`Settings::presolve`] to `false` to reuse symbolic
+/// analysis across matrix updates.
 ///
 /// ```
 /// # use cpo3::{Solver, Problem, Update, Settings, Cone, CscMatrix};
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// # let problem = Problem::new(None, vec![-1.0], CscMatrix::identity(1)?,
 /// #     vec![1.0], vec![Cone::Nonnegative(1)])?;
-/// let mut solver = Solver::new(problem, Settings::default())?;
+/// let settings = Settings { presolve: false, ..Settings::default() };
+/// let mut solver = Solver::new(problem, settings)?;
 /// let first = solver.solve()?;
 /// assert_eq!(first.info().linear_algebra.symbolic_factorizations, 1);
 /// solver.update(Update { b: Some(vec![1.01]), ..Default::default() })?;
@@ -73,19 +75,10 @@ pub struct Solver {
 }
 
 impl Solver {
-    /// Prepare the problem without presolve. Set `settings.ruiz_iters = 0` to disable equilibration.
+    /// Prepare the problem using the same settings for construction and updates.
     pub fn new(problem: Problem, settings: Settings) -> Result<Self, SolveError> {
-        Self::prepare(problem, settings, false)
-    }
-
-    /// Apply structural presolve before equilibration and repeat it after changes to A or P.
-    pub fn with_presolve(problem: Problem, settings: Settings) -> Result<Self, SolveError> {
-        Self::prepare(problem, settings, true)
-    }
-
-    fn prepare(problem: Problem, settings: Settings, presolve: bool) -> Result<Self, SolveError> {
         settings.validate()?;
-        let (prepared, _) = Prepared::new(&problem, &settings, presolve)?;
+        let (prepared, _) = Prepared::new(&problem, &settings)?;
         Ok(Self {
             problem,
             settings,
@@ -119,25 +112,20 @@ impl Solver {
     }
 }
 
-/// Solve a validated conic quadratic problem. Pass `true` to run presolve.
-pub fn solve(
-    problem: &Problem,
-    settings: &Settings,
-    presolve: bool,
-) -> Result<Solution, SolveError> {
-    solve_from(problem, settings, None, presolve)
+/// Solve a validated conic quadratic problem.
+pub fn solve(problem: &Problem, settings: &Settings) -> Result<Solution, SolveError> {
+    solve_from(problem, settings, None)
 }
 
-/// Solve from an optional warm start in original units. Pass `true` to run presolve.
+/// Solve from an optional warm start in original units.
 pub fn solve_from(
     problem: &Problem,
     settings: &Settings,
     warm_start: Option<&WarmStart>,
-    presolve: bool,
 ) -> Result<Solution, SolveError> {
     settings.validate()?;
     let ctx = Context::new(problem, settings, warm_start)?;
-    let (mut prepared, presolve_time) = Prepared::new(problem, settings, presolve)?;
+    let (mut prepared, presolve_time) = Prepared::new(problem, settings)?;
     ctx.run(&mut prepared, presolve_time)
 }
 
@@ -178,10 +166,11 @@ mod tests {
             for presolve in [false, true] {
                 for cvxopt_init in [false, true] {
                     let settings = Settings {
+                        presolve,
                         cvxopt_init,
                         ..Settings::default()
                     };
-                    let solution = solve(&problem, &settings, presolve).unwrap();
+                    let solution = solve(&problem, &settings).unwrap();
                     assert_eq!(solution.status(), SolverStatus::Solved, "{dim}");
                     let root = (dim as f64).sqrt();
                     for x in solution.x() {
@@ -211,6 +200,7 @@ mod tests {
     fn reuse_matches_cold_solves_after_soc_updates() {
         for dim in [2, 12] {
             let settings = Settings {
+                presolve: false,
                 cvxopt_init: true,
                 ..Settings::default()
             };
@@ -234,7 +224,7 @@ mod tests {
                     })
                     .unwrap();
                 problem = Problem::new(None, c, a, b, problem.cones().to_vec()).unwrap();
-                let fresh = solve(&problem, &settings, false).unwrap();
+                let fresh = solve(&problem, &settings).unwrap();
                 let reused = solver.solve().unwrap();
                 assert_eq!(reused.status(), SolverStatus::Solved);
                 assert_eq!(reused.info().iters, fresh.info().iters);

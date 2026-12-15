@@ -39,7 +39,7 @@ def test_infeasibility_certificates(presolve: bool, primal: bool) -> None:
         b=[-1, 0] if primal else [0],
         cones=[cpo3.NonnegativeCone(2 if primal else 1)],
     )
-    s = cpo3.solve(p, presolve=presolve, settings=cpo3.Settings(threads=1))
+    s = cpo3.solve(p, settings=cpo3.Settings(presolve=presolve, threads=1))
     assert (s.info.iters == 0) == presolve
     assert (s.info.factorizations == 0) == presolve
     assert s.info.presolve_rows_removed == (p.constraint_count if presolve else 0)
@@ -69,7 +69,7 @@ def test_cascading_equalities_and_independent_bounds() -> None:
         b=[1, 5, 3, 0],
         cones=[cpo3.ZeroCone(2), cpo3.NonnegativeCone(2)],
     )
-    solver = cpo3.Solver(p, presolve=True)
+    solver = cpo3.Solver(p)
     for cost, x2 in [(-10, 1), (-3, 0.5), (1, 0)]:
         c = np.array([1, 2, cost])
         solver.update(c=c)
@@ -95,7 +95,7 @@ def test_constant_soc_after_elimination() -> None:
         b=[5, 0, 3, 4],
         cones=[cpo3.ZeroCone(1), cpo3.SecondOrderCone(3)],
     )
-    solver = cpo3.Solver(p, presolve=True)
+    solver = cpo3.Solver(p)
     result = solver.solve()
     assert result.status is cpo3.SolverStatus.SOLVED
     assert result.info.factorizations == 0
@@ -118,7 +118,7 @@ def test_independent_lp_updates_change_status() -> None:
         b=[-4],
         cones=[cpo3.NonnegativeCone(1)],
     )
-    solver = cpo3.Solver(p, presolve=True)
+    solver = cpo3.Solver(p)
     np.testing.assert_allclose(solver.solve().x, [2])
     solver.update(c=[-3])
     ray = solver.solve()

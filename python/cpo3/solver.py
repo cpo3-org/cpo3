@@ -58,33 +58,22 @@ def _settings(settings: Settings | None) -> Settings:
 class Solver:
     """Reusable solver owning a copy of the original problem.
 
-    Structural presolve is off by default. With presolve=True, updates to b
-    and c reuse the reduction and its symbolic analysis. A numerical fallback
-    to the full problem may need a separate symbolic analysis. Updating A or
-    P with presolve enabled rebuilds the reduction and discards the analysis.
+    Structural presolve runs by default. Updates to b and c reuse the
+    reduction. A numerical fallback to the full problem may need a separate
+    symbolic analysis. Updating A or P rebuilds the reduction and discards
+    the analysis. Use Settings(presolve=False) to reuse symbolic analysis
+    across matrix updates.
 
     Ruiz equilibration runs at construction and on every data update.
-    Set equilibrate=False or settings.ruiz_iters=0 to disable it.
+    Use Settings(ruiz_iters=0) to disable it.
     """
 
     __slots__ = ("_native",)
 
-    def __init__(
-        self,
-        problem: Problem,
-        *,
-        settings: Settings | None = None,
-        presolve: bool = False,
-        equilibrate: bool = True,
-    ):
+    def __init__(self, problem: Problem, *, settings: Settings | None = None):
         if not isinstance(problem, Problem):
             raise TypeError("Solver requires a cpo3.Problem")
-        self._native = bindings._Solver(
-            problem._native,
-            _settings(settings),
-            presolve=presolve,
-            equilibrate=equilibrate,
-        )
+        self._native = bindings._Solver(problem._native, _settings(settings))
 
     def update(
         self,
@@ -121,12 +110,11 @@ def solve(
     problem: Problem,
     *,
     settings: Settings | None = None,
-    presolve: bool = True,
     warm_start: Solution | _Point | None = None,
 ) -> Solution:
     """Solve a previously constructed problem.
 
-    Presolve runs by default. Pass ``presolve=False`` to skip it.
+    Presolve runs by default. Use ``Settings(presolve=False)`` to skip it.
 
     ``warm_start`` is a previous Solution or an ``(x, y, s)`` tuple in original
     units. Infeasibility certificates are rejected. The solver screens three
@@ -142,6 +130,5 @@ def solve(
     return bindings._solve(
         problem._native,
         _settings(settings),
-        presolve=presolve,
         warm_start=_warm_start(warm_start),
     )

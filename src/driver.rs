@@ -58,7 +58,6 @@ impl Workspace {
 /// Structural analysis is tied to the matrices. A vector update can change
 /// the outcome, including a temporary fallback to the original problem.
 pub(crate) struct Prepared {
-    presolve: bool,
     reduction: Option<Reduction>,
     outcome: Outcome,
     original: Option<Box<Workspace>>,
@@ -69,10 +68,9 @@ impl Prepared {
     pub(crate) fn new(
         original: &Problem,
         settings: &Settings,
-        presolve: bool,
     ) -> Result<(Self, Duration), SolveError> {
         let started = Instant::now();
-        let reduction = if presolve {
+        let reduction = if settings.presolve {
             Reduction::new(original)
         } else {
             None
@@ -80,7 +78,6 @@ impl Prepared {
         let outcome = Outcome::apply(reduction.as_ref(), original, settings);
         let elapsed = started.elapsed();
         let mut prepared = Self {
-            presolve,
             reduction,
             outcome: Outcome::Original,
             original: None,
@@ -96,8 +93,8 @@ impl Prepared {
         settings: &Settings,
         matrices_changed: bool,
     ) -> Result<(), SolveError> {
-        if self.presolve && matrices_changed {
-            *self = Self::new(original, settings, true)?.0;
+        if settings.presolve && matrices_changed {
+            *self = Self::new(original, settings)?.0;
             return Ok(());
         }
         let next = Outcome::apply(self.reduction.as_ref(), original, settings);
@@ -126,20 +123,17 @@ impl Prepared {
         Ok(())
     }
 
-    fn summary(&self, original: &Problem, elapsed: Duration) -> Option<PresolveSummary> {
-        if !self.presolve {
-            return None;
-        }
+    fn summary(&self, original: &Problem, elapsed: Duration) -> PresolveSummary {
         let (m, n) = match &self.outcome {
             Outcome::Original => original.dims(),
             Outcome::Reduced { problem, .. } => problem.dims(),
             Outcome::Finished(..) => (0, 0),
         };
-        Some(PresolveSummary {
+        PresolveSummary {
             elapsed,
             rows_removed: original.constraint_count() - m,
             columns_removed: original.variable_count() - n,
-        })
+        }
     }
 }
 
@@ -176,7 +170,10 @@ impl<'a> Context<'a> {
         presolve_time: Duration,
     ) -> Result<Solution, SolveError> {
         let original = self.problem;
-        self.presolve_summary = prepared.summary(original, presolve_time);
+        self.presolve_summary = self
+            .settings
+            .presolve
+            .then(|| prepared.summary(original, presolve_time));
         let (problem, fixed) = match &prepared.outcome {
             Outcome::Finished(status, point, measures) => {
                 return Ok(self.finish_presolve(*status, point.clone(), measures.clone()));
