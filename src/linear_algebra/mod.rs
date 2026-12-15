@@ -2,7 +2,8 @@ mod csc;
 mod kkt;
 pub(crate) mod lsmr;
 
-pub use csc::{CscMatrix, MatrixError};
+pub use ::presolve::matrix::MatrixError;
+pub use csc::CscMatrix;
 pub(crate) use kkt::{
     DualCoupling, KktAnalysis, KktLayout, KktOperator, KktPreconditioner, assemble_kkt_pattern,
 };

@@ -221,7 +221,8 @@ fn validate_a(a: &CscMatrix, m: usize, n: usize) -> Result<(), ProblemError> {
 }
 
 fn validate_symmetry(matrix: &CscMatrix) -> Result<(), ProblemError> {
-    if matrix.is_symmetric() {
+    let view = matrix.as_ref();
+    if view.is_symmetric() {
         Ok(())
     } else {
         Err(ProblemError::NonsymmetricQuadraticMatrix)
@@ -241,6 +242,21 @@ impl Problem {
     pub(crate) fn p_mul(&self, vector: &[f64]) -> Vec<f64> {
         self.p_mul_opt(vector)
             .unwrap_or_else(|| vec![0.0; self.variable_count()])
+    }
+}
+
+impl From<Problem> for ::presolve::Problem {
+    fn from(p: Problem) -> Self {
+        let (rows, cones) = crate::presolve::domains(&p.b, &p.cones);
+        ::presolve::Problem {
+            p: p.p.map(CscMatrix::into_native),
+            c: p.c,
+            c0: 0.,
+            a: p.a.into_native(),
+            rows,
+            variable_bounds: vec![],
+            cones,
+        }
     }
 }
 
@@ -316,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn quadratic_storage_retains_only_the_upper_triangle() {
+    fn owned_conversion_moves_cpo3_matrix_and_vector_buffers() {
         let p =
             CscMatrix::new(2, 2, vec![0, 2, 4], vec![0, 1, 0, 1], vec![2., 1., 1., 3.]).unwrap();
         let problem = Problem::new(
@@ -327,6 +343,13 @@ mod tests {
             vec![Cone::Nonnegative(2)],
         )
         .unwrap();
-        assert_eq!(problem.p().unwrap().values(), [2., 1., 3.]);
+        let a = problem.a().values().as_ptr();
+        let c = problem.c().as_ptr();
+        let p = problem.p().unwrap().values().as_ptr();
+        let native: ::presolve::Problem = problem.into();
+        assert_eq!(native.a.values().as_ptr(), a);
+        assert_eq!(native.c.as_ptr(), c);
+        assert_eq!(native.p.as_ref().unwrap().values().as_ptr(), p);
+        assert_eq!(native.p.unwrap().values(), [2., 1., 3.]);
     }
 }
