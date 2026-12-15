@@ -5,7 +5,6 @@ use thiserror::Error;
 use crate::{
     Problem, ProblemError, Settings, Solution, Update, WarmStart,
     central_path::{mehrotra::MehrotraError, state::StateError},
-    cone::CompositeConeError,
     driver::{Context, Workspace},
 };
 
@@ -17,8 +16,6 @@ pub enum SolveError {
     Problem(#[from] ProblemError),
     #[error("invalid solver setting: {0}")]
     InvalidSetting(&'static str),
-    #[error("not implemented: {0}")]
-    Unimplemented(String),
     #[error("numerical solver failure: {0}")]
     Numerical(String),
 }
@@ -26,17 +23,6 @@ pub enum SolveError {
 impl From<StateError> for SolveError {
     fn from(error: StateError) -> Self {
         Self::Numerical(error.to_string())
-    }
-}
-
-impl From<CompositeConeError> for SolveError {
-    fn from(error: CompositeConeError) -> Self {
-        match error {
-            CompositeConeError::UnsupportedCone { block, name } => {
-                Self::Unimplemented(format!("{name} cone in block {block}"))
-            }
-            error => Self::Numerical(error.to_string()),
-        }
     }
 }
 

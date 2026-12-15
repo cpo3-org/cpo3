@@ -2,13 +2,7 @@
 
 from . import io
 from .bindings import Solution, SolutionInfo
-from .cones import (
-    Cone,
-    NonnegativeCone,
-    PositiveSemidefiniteCone,
-    SecondOrderCone,
-    ZeroCone,
-)
+from .cones import Cone, NonnegativeCone, SecondOrderCone, ZeroCone
 from .problem import Problem
 from .settings import LinearSolver, Settings
 from .solver import Point, Solver, SolverStatus, solve
@@ -18,7 +12,6 @@ __all__ = [
     "LinearSolver",
     "NonnegativeCone",
     "Point",
-    "PositiveSemidefiniteCone",
     "Problem",
     "SecondOrderCone",
     "Settings",

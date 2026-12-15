@@ -96,19 +96,20 @@ impl Problem {
         validate_finite("b", &self.b)?;
         let mut cone_dim = 0usize;
         for (index, cone) in self.cones.iter().enumerate() {
-            if cone.parameter() == 0 {
+            let dim = cone.vector_dim();
+            if dim == 0 {
                 return Err(ProblemError::InvalidCone {
                     index,
                     reason: "cone dimensions must be strictly positive",
                 });
             }
-            if matches!(cone, Cone::SecondOrder(dim) if *dim < 2) {
+            if matches!(cone, Cone::SecondOrder(1)) {
                 return Err(ProblemError::InvalidCone {
                     index,
                     reason: "a second-order cone must have dimension at least two",
                 });
             }
-            cone_dim = cone_dim.strict_add(cone.vector_dim());
+            cone_dim = cone_dim.strict_add(dim);
         }
         validate_dimension("sum of cone dimensions", self.b.len(), cone_dim)
     }

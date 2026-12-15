@@ -529,7 +529,7 @@ mod tests {
             vec![Cone::Zero(1), Cone::Nonnegative(1), Cone::SecondOrder(3)],
         )
         .unwrap();
-        let cone = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem);
         let state = State::new(
             vec![0.5; 5],
             vec![0.0, 2.0, 3.0, -1.0, 0.5],
@@ -577,7 +577,7 @@ mod tests {
             vec![Cone::Nonnegative(1)],
         )
         .unwrap();
-        let cone = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem);
         let state = State::new(vec![1.0], vec![rho], vec![1.0], 1.0).unwrap();
         let scaling = cone.scaling(state.s(), state.y()).unwrap();
         let kkt = KktSettings::new(LinearSolver::Faer);

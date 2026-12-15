@@ -662,7 +662,7 @@ mod tests {
             panic!("expected singleton substitution");
         };
         assert_eq!(presolved.problem().variable_count(), 2);
-        let cone = CompositeCone::new(presolved.problem()).unwrap();
+        let cone = CompositeCone::new(presolved.problem());
         let WarmStart { x, y, s } = presolved.reduce_warm_start(
             &cone,
             &WarmStart {
@@ -683,7 +683,7 @@ mod tests {
         let mut reduced = Recovery::new(presolved.problem(), &equilibrated, &cone, None);
         assert!(reduced.update(&state, sy).is_solved(&settings));
 
-        let original_cone = CompositeCone::new(&problem).unwrap();
+        let original_cone = CompositeCone::new(&problem);
         let mut recovery = Recovery::new(
             presolved.problem(),
             &equilibrated,
@@ -762,7 +762,7 @@ mod tests {
             };
             let scaling = crate::ruiz::Equilibration::new(
                 &problem,
-                &crate::cone::CompositeCone::new(&problem).unwrap(),
+                &crate::cone::CompositeCone::new(&problem),
                 &settings,
             )
             .unwrap();
@@ -825,7 +825,7 @@ mod tests {
     #[test]
     fn homogeneous_ray_requires_strict_ratio_gate() {
         let problem = lp(vec![-1.0], 1, vec![0.0], vec![-1.0]);
-        let cone = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem);
         let scaling = crate::ruiz::Equilibration::default();
         let equilibrated = scaling.view(&problem);
         let mut recovery = Recovery::new(&problem, &equilibrated, &cone, None);
@@ -872,7 +872,7 @@ mod tests {
         let equilibrated = scaling.view(&problem);
         let state = State::new(vec![0.25], vec![0.5], vec![1.0], 1.0).unwrap();
 
-        let cone = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem);
         let mut recovery = Recovery::new(&problem, &equilibrated, &cone, None);
         let metrics = recovery.update(&state, dot(state.s(), state.y()));
         // The equality-derived slack would be b - A x = 0.75.

@@ -1,7 +1,7 @@
 //! cpo3's Ax+s=b convention at the standalone presolve boundary.
 use crate::{
     Cone, CscMatrix, Problem, Settings, SolveError, SolverStatus, WarmStart,
-    cone::{CompositeCone, ConeSide, PresolveForm},
+    cone::{CompositeCone, ConeSide},
     linear_algebra::matmul,
     recovery::{Certificate, Measures},
     solution::Point,
@@ -24,13 +24,8 @@ pub(crate) struct PresolveSummary {
 }
 
 impl PresolveOutcome {
-    fn solved(
-        original: &Problem,
-        settings: &Settings,
-        x: Vec<f64>,
-        mut y: Vec<f64>,
-    ) -> Result<Self, SolveError> {
-        let cone = CompositeCone::new(original)?;
+    fn solved(original: &Problem, settings: &Settings, x: Vec<f64>, mut y: Vec<f64>) -> Self {
+        let cone = CompositeCone::new(original);
         let ax = matmul(original.a(), &x);
         let mut s = Vec::new();
         cone.reconstruct_slack(original.b(), &ax, &mut s);
@@ -38,13 +33,9 @@ impl PresolveOutcome {
         let measures = Measures::new(original, &x, &y, &s, ax);
         // Presolve may have used a looser tolerance than the requested solve.
         if measures.is_solved(settings) {
-            Ok(Self::Finished(
-                SolverStatus::Solved,
-                Point { x, y, s },
-                measures,
-            ))
+            Self::Finished(SolverStatus::Solved, Point { x, y, s }, measures)
         } else {
-            Ok(Self::Unchanged)
+            Self::Unchanged
         }
     }
 
@@ -129,21 +120,21 @@ fn domains(
     let mut offset = 0;
     for cone in input_cones {
         let n = cone.vector_dim();
-        match cone.presolve_form() {
-            PresolveForm::Equality => {
+        match cone {
+            Cone::Zero(_) => {
                 rows.extend(b[offset..offset + n].iter().map(|&b| {
                     native::problem::Constraint::Linear(native::problem::Bounds::fixed(b))
                 }))
             }
-            PresolveForm::UpperBound => rows.extend(b[offset..offset + n].iter().map(|&b| {
+            Cone::Nonnegative(_) => rows.extend(b[offset..offset + n].iter().map(|&b| {
                 native::problem::Constraint::Linear(native::problem::Bounds {
                     lower: f64::NEG_INFINITY,
                     upper: b,
                 })
             })),
-            PresolveForm::Conic(native_cone) => {
+            Cone::SecondOrder(_) => {
                 let block = cones.len();
-                cones.push(native_cone);
+                cones.push(native::problem::Cone::SecondOrder(n));
                 rows.extend(
                     b[offset..offset + n]
                         .iter()
@@ -191,11 +182,11 @@ fn original_dual(original: &Problem, y: &[f64], w: &[f64]) -> Vec<f64> {
     let mut out = Vec::with_capacity(original.constraint_count());
     for cone in original.cones() {
         let n = cone.vector_dim();
-        match cone.presolve_form() {
-            PresolveForm::Equality | PresolveForm::UpperBound => {
+        match cone {
+            Cone::Zero(_) | Cone::Nonnegative(_) => {
                 out.extend(y.by_ref().take(n).map(|v| -v));
             }
-            PresolveForm::Conic(_) => out.extend(w.by_ref().take(n).copied()),
+            Cone::SecondOrder(_) => out.extend(w.by_ref().take(n).copied()),
         }
     }
     out
@@ -240,60 +231,61 @@ pub(crate) fn presolve(
         .map_err(|error| SolveError::Numerical(error.to_string()))?
         .presolve(original.into());
 
-    match result.outcome {
-        native::Outcome::Unchanged(_) => Ok(PresolveOutcome::Unchanged),
+    Ok(match result.outcome {
+        native::Outcome::Unchanged(_) => PresolveOutcome::Unchanged,
         native::Outcome::Solved(p) => {
             let y = original_dual(original, &p.y, &p.conic_dual);
             PresolveOutcome::solved(original, settings, p.x, y)
         }
         native::Outcome::Infeasible(p) => {
             let y = original_dual(original, &p.y, &p.conic_dual);
-            let cone = CompositeCone::new(original)?;
-            Ok(PresolveOutcome::certificate(
+            let cone = CompositeCone::new(original);
+            PresolveOutcome::certificate(
                 original,
                 Certificate::primal(original, &cone, settings, y),
-            ))
+            )
         }
         native::Outcome::Unbounded(c) => {
-            let cone = CompositeCone::new(original)?;
-            Ok(PresolveOutcome::certificate(
+            let cone = CompositeCone::new(original);
+            PresolveOutcome::certificate(
                 original,
                 Certificate::dual(original, &cone, settings, c.ray),
-            ))
+            )
         }
         native::Outcome::Reduced(r) => {
-            let reduced = Presolved::from_native(*r)?;
+            let reduced = Presolved::from_native(*r);
             if reduced.problem().variable_count() == 0 {
                 let y = vec![0.0; reduced.problem.constraint_count()];
                 let (x, y) = reduced.expand_point(&[], &y, reduced.problem.b());
                 PresolveOutcome::solved(original, settings, x, y)
             } else {
-                Ok(PresolveOutcome::Reduced(Box::new(reduced)))
+                PresolveOutcome::Reduced(Box::new(reduced))
             }
         }
-    }
+    })
 }
 
 impl Presolved {
-    fn from_native(r: native::result::ReducedProblem) -> Result<Self, SolveError> {
+    fn from_native(r: native::result::ReducedProblem) -> Self {
         let export = r.problem.into_conic();
         let p = export.problem;
         let cones = p
             .cones
-            .iter()
-            .map(|&c| {
-                Cone::from_presolve(c).ok_or_else(|| {
-                    SolveError::Unimplemented(format!("presolve emitted unsupported cone {c:?}"))
-                })
+            .into_iter()
+            .map(|cone| match cone {
+                native::problem::Cone::Zero(n) => Cone::Zero(n),
+                native::problem::Cone::Nonnegative(n) => Cone::Nonnegative(n),
+                native::problem::Cone::SecondOrder(n) => Cone::SecondOrder(n),
+                _ => unreachable!("presolve introduced an unexpected cone type {cone:?}"),
             })
-            .collect::<Result<_, _>>()?;
+            .collect();
         let problem =
             Problem::from_validated(p.p.map(import_matrix), p.c, import_matrix(p.a), p.b, cones);
-        Ok(Self {
+        Self {
             problem,
             map: export.map,
             postsolve: r.postsolve,
-        })
+        }
     }
 
     pub(crate) fn problem(&self) -> &Problem {
@@ -430,40 +422,22 @@ mod tests {
     use crate::{Cone, CscMatrix, Problem};
 
     #[test]
-    fn native_presolve_converts_cpo3_cones_and_recovers_original_coordinates() {
-        let cases = [
-            (
-                Cone::SecondOrder(3),
-                vec![0],
-                vec![-1.0],
-                vec![0., 1., 0.],
-                1.0,
-            ),
-            (
-                Cone::PositiveSemidefinite(2),
-                vec![0],
-                vec![-1.0],
-                vec![0., 0., 1.],
-                0.0,
-            ),
-            (
-                Cone::PositiveSemidefinite(2),
-                vec![1],
-                vec![-1.0],
-                vec![0., 0., 0.],
-                0.0,
-            ),
-        ];
-        for (cone, rows, values, b, expected) in cases {
-            let a = CscMatrix::new(3, 1, vec![0, values.len()], rows, values).unwrap();
-            let p = Problem::new(None, vec![1.0], a, b, vec![cone]).unwrap();
-            let result = ::presolve::Presolver::default().presolve((&p).into());
-            let ::presolve::Outcome::Solved(s) = result.outcome else {
-                panic!("expected presolve solution")
-            };
-            assert!((s.x[0] - expected).abs() < 1e-7);
-            assert_eq!(s.conic_dual.len(), 3);
-            assert_eq!(s.conic_slack.len(), 3);
-        }
+    fn native_presolve_recovers_second_order_cone_coordinates() {
+        let a = CscMatrix::new(3, 1, vec![0, 1], vec![0], vec![-1.0]).unwrap();
+        let p = Problem::new(
+            None,
+            vec![1.0],
+            a,
+            vec![0., 1., 0.],
+            vec![Cone::SecondOrder(3)],
+        )
+        .unwrap();
+        let result = ::presolve::Presolver::default().presolve((&p).into());
+        let ::presolve::Outcome::Solved(s) = result.outcome else {
+            panic!("expected presolve solution")
+        };
+        assert!((s.x[0] - 1.0).abs() < 1e-7);
+        assert_eq!(s.conic_dual.len(), 3);
+        assert_eq!(s.conic_slack.len(), 3);
     }
 }

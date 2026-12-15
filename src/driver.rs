@@ -22,7 +22,7 @@ pub(crate) struct Workspace {
 
 impl Workspace {
     pub(crate) fn new(problem: &Problem, settings: &Settings) -> Result<Self, SolveError> {
-        let cone = CompositeCone::new(problem)?;
+        let cone = CompositeCone::new(problem);
         let scaling = Equilibration::new(problem, &cone, settings)?;
         Ok(Self {
             cone,
@@ -104,7 +104,7 @@ impl<'a> Context<'a> {
     }
 
     fn run_reduced(self, reduced: &Presolved) -> Result<Solution, SolveError> {
-        let original_cone = CompositeCone::new(self.problem)?;
+        let original_cone = CompositeCone::new(self.problem);
         let mut workspace = Workspace::new(reduced.problem(), self.settings)?;
         let recovery = PresolveRecovery::new(self.problem, reduced, &original_cone);
         let mut ctx = Context {
