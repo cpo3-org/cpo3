@@ -18,14 +18,19 @@ def test_sparse_formats_are_canonicalized() -> None:
     assert problem.constraint_count == 2
 
 
-def test_psd_cone_uses_packed_dimension() -> None:
-    assert cpo3.PositiveSemidefiniteCone(3).vector_dim == 6
+def test_mixed_cones_round_trip() -> None:
+    cones = [cpo3.ZeroCone(1), cpo3.NonnegativeCone(2), cpo3.SecondOrderCone(3)]
+    problem = cpo3.Problem(
+        P=None, c=[1], A=scipy.sparse.csc_matrix((6, 1)), b=[0] * 6, cones=cones
+    )
+    assert problem.cones == cones
+    assert [cone.vector_dim for cone in problem.cones] == [1, 2, 3]
 
 
 @pytest.mark.parametrize(
     "p,cones,message",
     [
-        ([[1, 0], [0, 1]], [cpo3.PositiveSemidefiniteCone(2)], "cone dimensions"),
+        ([[1, 0], [0, 1]], [cpo3.SecondOrderCone(3)], "cone dimensions"),
         ([[1, 1], [0, 1]], [cpo3.NonnegativeCone(2)], "P must be symmetric"),
     ],
 )

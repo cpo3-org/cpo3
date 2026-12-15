@@ -156,7 +156,7 @@ mod tests {
             vec![Cone::Nonnegative(1)],
         )
         .unwrap();
-        let cone = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem);
         let state = State::new(vec![6.0], vec![1.0], vec![1.0], 3.0).unwrap();
         let settings = Settings {
             step_fraction: 0.5,
@@ -240,9 +240,10 @@ mod tests {
                 expected: 1,
                 actual: 2,
             }),
-            MehrotraError::CompositeCone(CompositeConeError::UnsupportedCone {
-                block: 0,
-                name: "psd",
+            MehrotraError::CompositeCone(CompositeConeError::LengthMismatch {
+                argument: "s",
+                expected: 1,
+                actual: 2,
             }),
         ] {
             assert!(!error.is_breakdown(), "{error:?}");

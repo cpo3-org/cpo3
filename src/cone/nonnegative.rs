@@ -4,24 +4,16 @@
 use super::{BlockScaling, CompositeConeError, ConeKernel, ConeSide, ScalingShape};
 
 /// Inequality rows `(Ax)_i <= b_i`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct NonnegativeCone {
-    dim: usize,
-}
-
-impl NonnegativeCone {
-    pub(super) fn new(dim: usize) -> Self {
-        Self { dim }
-    }
-}
+#[derive(Debug)]
+pub(super) struct NonnegativeCone;
 
 fn is_interior(v: &[f64]) -> bool {
     v.iter().all(|entry| entry.is_finite() && *entry > 0.0)
 }
 
 impl ConeKernel for NonnegativeCone {
-    fn barrier_parameter(&self) -> usize {
-        self.dim
+    fn barrier_parameter(&self, dim: usize) -> usize {
+        dim
     }
 
     fn scaling_shape(&self) -> ScalingShape {

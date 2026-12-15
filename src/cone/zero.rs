@@ -3,11 +3,11 @@
 use super::{BlockScaling, CompositeConeError, ConeKernel, ConeSide, ScalingShape};
 
 /// Equality rows: the slack is exactly zero and the multiplier is free.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) struct ZeroCone;
 
 impl ConeKernel for ZeroCone {
-    fn barrier_parameter(&self) -> usize {
+    fn barrier_parameter(&self, _dim: usize) -> usize {
         0
     }
 

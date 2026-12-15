@@ -3,7 +3,7 @@
 //!
 //! Solve `min ½ xᵀPx + cᵀx` subject to `Ax + s = b`, with positive
 //! semidefinite `P` and slack `s` in a product of zero, nonnegative and
-//! second-order cones. Positive-semidefinite cones are not yet supported.
+//! second-order cones.
 //! The API is experimental.
 //!
 //! # Example

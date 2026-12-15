@@ -104,13 +104,14 @@ impl Problem {
         }
         let mut cone_dim = 0usize;
         for cone in &self.cones {
-            if cone.parameter() == 0 {
+            let dim = cone.vector_dim();
+            if dim == 0 {
                 return Err(ProblemError::EmptyCone);
             }
-            if matches!(cone, Cone::SecondOrder(dim) if *dim < 2) {
+            if matches!(cone, Cone::SecondOrder(1)) {
                 return Err(ProblemError::InvalidSecondOrderCone);
             }
-            cone_dim = cone_dim.strict_add(cone.vector_dim());
+            cone_dim = cone_dim.strict_add(dim);
         }
         if cone_dim != self.b.len() {
             return Err(ProblemError::ConeDimensionMismatch {
