@@ -31,7 +31,6 @@
 //! Check [`Solution::status`] before interpreting the returned vectors.
 //! Use [`Solver`] and [`Update`] for repeated solves with a fixed sparsity
 //! pattern. Pass a warm start in original coordinates to [`Solver::solve_from`].
-//! Set [`Settings::presolve`] to `false` to reuse symbolic analysis across matrix updates.
 //!
 //! # Features
 //!
@@ -54,7 +53,6 @@ mod equality;
 mod io;
 mod linear_algebra;
 mod linear_solvers;
-mod presolve;
 mod problem;
 mod recovery;
 mod ruiz;

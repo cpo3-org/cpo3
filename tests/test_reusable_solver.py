@@ -29,7 +29,6 @@ def test_matrix_updates(
     settings = cpo3.Settings(
         linear_solver=backend,
         eliminate_bounds=eliminate,
-        presolve=False,
         ruiz_iters=ruiz_iters,
     )
     p = qp()
@@ -74,9 +73,8 @@ def test_warm_starts_are_explicit() -> None:
     assert cold.info.symbolic_factorizations == 0
 
 
-@pytest.mark.parametrize("presolve", [False, True])
-def test_invalid_update_is_atomic(presolve: bool) -> None:
-    solver = cpo3.Solver(qp(), settings=cpo3.Settings(presolve=presolve))
+def test_invalid_update_is_atomic() -> None:
+    solver = cpo3.Solver(qp())
     expected = solver.solve()
     with pytest.raises(ValueError, match="pattern"):
         solver.update(c=[1.0, 3.0], A=sparse.eye(2))
@@ -91,10 +89,7 @@ def test_invalid_update_is_atomic(presolve: bool) -> None:
     check_point(solver.solve(), expected)
 
 
-@pytest.mark.parametrize(
-    "settings,removed", [(cpo3.Settings(), 1), (cpo3.Settings(presolve=False), 0)]
-)
-def test_presolve_settings(settings: cpo3.Settings, removed: int) -> None:
+def test_soc_rhs_updates() -> None:
     p = cpo3.Problem(
         P=None,
         c=[20.0],
@@ -102,30 +97,74 @@ def test_presolve_settings(settings: cpo3.Settings, removed: int) -> None:
         b=[1.0, 122.0, 0.0, 120.0],
         cones=[cpo3.NonnegativeCone(1), cpo3.SecondOrderCone(3)],
     )
-    fresh = cpo3.solve(p, settings=settings)
-    assert fresh.info.presolve_rows_removed == removed
+    fresh = cpo3.solve(p)
     np.testing.assert_allclose(fresh.x, [-22.0], atol=1e-5)
     assert fresh.s[0] == pytest.approx(1.0)
 
-    solver = cpo3.Solver(p, settings=settings)
+    solver = cpo3.Solver(p)
     first = solver.solve()
     check_point(first, fresh)
-    assert first.info.presolve_rows_removed == removed
-    assert first.info.presolve_time == 0.0
     assert first.info.symbolic_factorizations == 1
 
     solver.update(b=[2.0, 125.0, 0.0, 120.0])
     updated = solver.solve()
-    assert updated.info.presolve_rows_removed == removed
     assert updated.info.symbolic_factorizations == 0
     np.testing.assert_allclose(updated.x, [-35.0], atol=1e-5)
     assert updated.s[0] == pytest.approx(2.0)
 
     solver.update(b=p.b)
     restored = solver.solve()
-    assert restored.info.presolve_rows_removed == removed
     assert restored.info.symbolic_factorizations == 0
     np.testing.assert_allclose(restored.x, [-22.0], atol=1e-5)
+
+
+def test_cost_updates_change_the_active_bound() -> None:
+    # x0 fixes x1, leaving a scalar QP in x2 with a shifted cost and bound.
+    p = cpo3.Problem(
+        P=sparse.csc_matrix([[1, 0, 0], [0, 2, 1], [0, 1, 2]]),
+        c=[1, 2, -10],
+        A=sparse.csc_matrix([[1, 0, 0], [1, 2, 0], [0, 1, 1], [0, 0, -1]]),
+        b=[1, 5, 3, 0],
+        cones=[cpo3.ZeroCone(2), cpo3.NonnegativeCone(2)],
+    )
+    solver = cpo3.Solver(p)
+    for cost, x2 in [(-10, 1), (-3, 0.5), (1, 0)]:
+        c = np.array([1, 2, cost])
+        solver.update(c=c)
+        result = solver.solve()
+        assert result.status is cpo3.SolverStatus.SOLVED
+        np.testing.assert_allclose(result.x, [1, 2, x2], atol=1e-7)
+        np.testing.assert_allclose(p.A @ result.x + result.s, p.b, atol=1e-7)
+        assert p.P is not None
+        px = p.P @ result.x
+        np.testing.assert_allclose(px + c + p.A.T @ result.y, 0, atol=1e-7)
+        assert np.all(result.y[2:] >= 0)
+        assert abs(result.s @ result.y) < 1e-7
+        assert result.info.pobj == pytest.approx(result.x @ (0.5 * px + c))
+        assert result.info.dobj == pytest.approx(result.info.pobj)
+
+
+def test_soc_update_from_boundary_to_infeasible() -> None:
+    p = cpo3.Problem(
+        P=None,
+        c=[1],
+        A=sparse.csc_matrix([[1], [-1], [0], [0]]),
+        b=[5, 0, 3, 4],
+        cones=[cpo3.ZeroCone(1), cpo3.SecondOrderCone(3)],
+    )
+    solver = cpo3.Solver(p)
+    result = solver.solve()
+    assert result.status is cpo3.SolverStatus.SOLVED
+    np.testing.assert_allclose(result.s, [0, 5, 3, 4], atol=1e-7)
+
+    b = np.array([4, 0, 3, 4])
+    solver.update(b=b)
+    cert = solver.solve()
+    assert cert.status is cpo3.SolverStatus.PRIMAL_INFEASIBLE
+    assert cert.info.symbolic_factorizations == 0
+    assert cert.y[1] >= np.linalg.norm(cert.y[2:]) - 1e-12
+    assert b @ cert.y == pytest.approx(-1)
+    np.testing.assert_allclose(p.A.T @ cert.y, 0, atol=1e-7)
 
 
 def test_symbolic_reuse_across_status_changes() -> None:
@@ -136,8 +175,7 @@ def test_symbolic_reuse_across_status_changes() -> None:
         b=[-1.0],
         cones=[cpo3.NonnegativeCone(1)],
     )
-    assert cpo3.solve(p).info.factorizations == 0
-    solver = cpo3.Solver(p, settings=cpo3.Settings(presolve=False))
+    solver = cpo3.Solver(p)
     first = solver.solve()
     assert first.info.symbolic_factorizations == 1
     with pytest.raises(ValueError):
@@ -165,9 +203,7 @@ def test_equality_factor_reuse_and_scaling(ruiz_iters: int) -> None:
         b=[10.0],
         cones=[cpo3.ZeroCone(1)],
     )
-    solver = cpo3.Solver(
-        p, settings=cpo3.Settings(presolve=False, ruiz_iters=ruiz_iters)
-    )
+    solver = cpo3.Solver(p, settings=cpo3.Settings(ruiz_iters=ruiz_iters))
     assert solver.solve().info.factorizations == 1
     solver.update()
     assert solver.solve().info.factorizations == 0
@@ -194,7 +230,7 @@ def test_equality_factor_reuse_and_scaling(ruiz_iters: int) -> None:
 
 
 def fixed_qp() -> cpo3.Problem:
-    # Fixing x0 shifts both the cost and the upper bound of x1.
+    # An equality fixes x0, which also appears in two inequalities.
     return cpo3.Problem(
         P=sparse.csc_matrix([[2, 1, 0], [1, 2, 1], [0, 1, 2]]),
         c=[-1, -5, -5],
@@ -204,17 +240,14 @@ def fixed_qp() -> cpo3.Problem:
     )
 
 
-def test_presolve_reuses_analysis_across_vector_updates() -> None:
+def test_symbolic_reuse_across_vector_updates() -> None:
     p = fixed_qp()
-    solver = cpo3.Solver(p)
+    settings = cpo3.Settings()
+    solver = cpo3.Solver(p, settings=settings)
     first = solver.solve()
     assert first.info.symbolic_factorizations == 1
-    assert first.info.presolve_time == 0
-    assert first.info.presolve_rows_removed == 2
-    assert first.info.presolve_columns_removed == 1
     warm = solver.solve(warm_start=first.point)
     assert warm.info.warm_start_used
-    assert warm.info.presolve_time == 0
     check_point(warm, first)
 
     # A new RHS contradicts the fixed variable's upper bound.
@@ -222,54 +255,52 @@ def test_presolve_reuses_analysis_across_vector_updates() -> None:
     solver.update(b=b)
     cert = solver.solve()
     assert cert.status is cpo3.SolverStatus.PRIMAL_INFEASIBLE
-    np.testing.assert_allclose(p.A.T @ cert.y, 0, atol=1e-10)
+    assert np.linalg.norm(p.A.T @ cert.y) < settings.tol_infeas_rel * np.linalg.norm(
+        cert.y
+    )
+    assert np.all(cert.y[1:] >= 0)
     assert b @ cert.y == pytest.approx(-1)
-    assert cert.info.factorizations == 0
+    assert cert.info.symbolic_factorizations == 0
 
     q = cpo3.Problem(P=p.P, c=[-1, -6, -5], A=p.A, b=[0.2, 1, 0.5, 2], cones=p.cones)
     solver.update(b=q.b)
     solver.update(c=q.c)
     result = solver.solve()
-    check_point(result, cpo3.solve(q, settings=cpo3.Settings(presolve=False)))
+    check_point(result, cpo3.solve(q))
     assert result.info.symbolic_factorizations == 0
-    assert result.info.presolve_columns_removed == 1
-    assert result.info.presolve_time == 0
 
 
-def test_presolve_rebuilds_after_matrix_updates() -> None:
+def test_symbolic_reuse_when_equality_coefficient_becomes_zero() -> None:
     p = fixed_qp()
     solver = cpo3.Solver(p)
     first = solver.solve()
-    assert first.info.presolve_columns_removed == 1
     with pytest.raises(ValueError, match="pattern"):
         solver.update(A=sparse.csc_matrix(p.A.shape))
     assert solver.solve().info.symbolic_factorizations == 0
 
-    # The same stored slot can cease to be a safe pivot and later recover.
-    for pivot in [1e-12, 0.0, 1.0]:
+    # A stored zero preserves the sparsity pattern of the equality row.
+    for coefficient in [1e-12, 0.0, 1.0]:
         A = p.A
-        A.data[0] = pivot
+        A.data[0] = coefficient
         solver.update(A=A)
         result = solver.solve()
         assert result.status is cpo3.SolverStatus.SOLVED
-        assert result.info.presolve_columns_removed == int(pivot == 1.0)
-        assert result.info.symbolic_factorizations == 1
-        if pivot == 0:
+        assert result.info.symbolic_factorizations == 0
+        if coefficient == 0:
             np.testing.assert_allclose(result.x, [-0.25, 0.75, 1.25], atol=1e-6)
-        elif pivot == 1:
+        elif coefficient == 1:
             check_point(result, first)
 
     assert p.P is not None
     solver.update(P=2 * p.P)
     updated = solver.solve()
-    assert updated.info.symbolic_factorizations == 1
+    assert updated.info.symbolic_factorizations == 0
     q = cpo3.Problem(P=2 * p.P, c=p.c, A=p.A, b=p.b, cones=p.cones)
-    check_point(updated, cpo3.solve(q, settings=cpo3.Settings(presolve=False)))
+    check_point(updated, cpo3.solve(q))
     assert solver.solve().info.symbolic_factorizations == 0
 
 
-@pytest.mark.parametrize("presolve", [False, True])
-def test_ruiz_scales_tiny_entries_without_intermediate_overflow(presolve: bool) -> None:
+def test_ruiz_scales_tiny_entries_without_intermediate_overflow() -> None:
     # Each factor is about 1e160. Their product overflows, but the scaled
     # coefficient is about one. Exercise both constructor and update.
     p = cpo3.Problem(
@@ -279,19 +310,18 @@ def test_ruiz_scales_tiny_entries_without_intermediate_overflow(presolve: bool) 
         b=[0.0],
         cones=[cpo3.ZeroCone(1)],
     )
-    solver = cpo3.Solver(p, settings=cpo3.Settings(presolve=presolve))
+    solver = cpo3.Solver(p)
     assert solver.solve().status is cpo3.SolverStatus.SOLVED
     solver.update(A=sparse.eye(1))
     solver.update(A=p.A)
     assert solver.solve().status is cpo3.SolverStatus.SOLVED
 
 
-@pytest.mark.parametrize("presolve", [False, True])
-def test_failed_equilibration_leaves_previous_problem_ready(presolve: bool) -> None:
+def test_failed_equilibration_leaves_previous_problem_ready() -> None:
     p = cpo3.Problem(
         P=None, c=[-1, 0], A=sparse.eye(2), b=[2, 0], cones=[cpo3.SecondOrderCone(2)]
     )
-    settings = cpo3.Settings(presolve=presolve, ruiz_iters=1)
+    settings = cpo3.Settings(ruiz_iters=1)
     solver = cpo3.Solver(p, settings=settings)
     first = solver.solve()
     # The shared SOC row scale makes the second scaled entry exceed f64::MAX.
@@ -314,54 +344,10 @@ def test_reuse_numeric_factors_when_only_homogeneous_scale_changes() -> None:
         b=[1],
         cones=[cpo3.ZeroCone(1)],
     )
-    solver = cpo3.Solver(p, settings=cpo3.Settings(presolve=False))
+    solver = cpo3.Solver(p)
     assert solver.solve().info.factorizations == 1
     for rhs in [2, -2]:
         solver.update(b=[rhs])
         result = solver.solve()
         np.testing.assert_allclose(result.x, [rhs / 100], atol=1e-9)
         assert result.info.factorizations == 0
-
-
-def test_reduced_analysis_survives_temporary_fallback() -> None:
-    p = cpo3.Problem(
-        P=None,
-        c=[0, 1],
-        A=sparse.csc_matrix([[1, 0], [1, 0], [0, 0], [0, 1], [0, 0]]),
-        b=[1, 1, 2, 0, 1],
-        cones=[cpo3.ZeroCone(2), cpo3.SecondOrderCone(3)],
-    )
-    solver = cpo3.Solver(p)
-    first = solver.solve()
-    assert first.info.presolve_columns_removed == 1
-    assert first.info.symbolic_factorizations == 1
-    # A nearly redundant equality needs the full solver to decide feasibility.
-    solver.update(b=[1, 1 + 1e-12, 2, 0, 1])
-    fallback = solver.solve()
-    assert fallback.status is cpo3.SolverStatus.SOLVED
-    assert fallback.info.presolve_columns_removed == 0
-    assert fallback.info.symbolic_factorizations == 1
-    solver.update(b=p.b)
-    restored = solver.solve()
-    check_point(restored, first)
-    assert restored.info.symbolic_factorizations == 0
-
-
-def test_failed_vector_update_preserves_presolve_result() -> None:
-    # The original RHS gives a certificate. Relaxing the bound requires
-    # scaling a previously unused SOC with an unrepresentable coefficient.
-    p = cpo3.Problem(
-        P=None,
-        c=[1, 0, 0],
-        A=sparse.csc_matrix([[1, 0, 0], [1, 0, 0], [0, 1e-320, 0], [0, 0, 1e308]]),
-        b=[1, 0, 0, 0],
-        cones=[cpo3.ZeroCone(1), cpo3.NonnegativeCone(1), cpo3.SecondOrderCone(2)],
-    )
-    solver = cpo3.Solver(p, settings=cpo3.Settings(ruiz_iters=1))
-    with pytest.raises(RuntimeError, match="non-finite scaled matrix"):
-        solver.update(b=[0, 1, 0, 0])
-    result = solver.solve()
-    assert result.status is cpo3.SolverStatus.PRIMAL_INFEASIBLE
-    np.testing.assert_array_equal(result.y, [-1, 1, 0, 0])
-    with pytest.raises(ValueError, match="certificate"):
-        _ = result.point

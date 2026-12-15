@@ -6,7 +6,7 @@ use crate::{
     Problem, ProblemError, Settings, Solution, Update, WarmStart,
     central_path::{mehrotra::MehrotraError, state::StateError},
     cone::CompositeConeError,
-    driver::{Context, Prepared},
+    driver::{Context, Workspace},
 };
 
 /// Exceptional failures that prevent a solution object from being returned.
@@ -47,18 +47,14 @@ impl From<MehrotraError> for SolveError {
 }
 
 /// A reusable solver for a fixed sparsity pattern and cone layout.
-/// With presolve enabled (the default), vector updates reuse the reduction and
-/// matrix updates rebuild it. A fallback to the full problem may require its own
-/// symbolic analysis. Set [`Settings::presolve`] to `false` to reuse symbolic
-/// analysis across matrix updates.
+/// Updates preserve the symbolic analysis and recompute Ruiz scaling.
 ///
 /// ```
 /// # use cpo3::{Solver, Problem, Update, Settings, Cone, CscMatrix};
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// # let problem = Problem::new(None, vec![-1.0], CscMatrix::identity(1)?,
 /// #     vec![1.0], vec![Cone::Nonnegative(1)])?;
-/// let settings = Settings { presolve: false, ..Settings::default() };
-/// let mut solver = Solver::new(problem, settings)?;
+/// let mut solver = Solver::new(problem, Settings::default())?;
 /// let first = solver.solve()?;
 /// assert_eq!(first.info().linear_algebra.symbolic_factorizations, 1);
 /// solver.update(Update { b: Some(vec![1.01]), ..Default::default() })?;
@@ -71,18 +67,18 @@ impl From<MehrotraError> for SolveError {
 pub struct Solver {
     problem: Problem,
     settings: Settings,
-    prepared: Prepared,
+    workspace: Workspace,
 }
 
 impl Solver {
     /// Prepare the problem using the same settings for construction and updates.
     pub fn new(problem: Problem, settings: Settings) -> Result<Self, SolveError> {
         settings.validate()?;
-        let (prepared, _) = Prepared::new(&problem, &settings)?;
+        let workspace = Workspace::new(&problem, &settings)?;
         Ok(Self {
             problem,
             settings,
-            prepared,
+            workspace,
         })
     }
 
@@ -94,7 +90,7 @@ impl Solver {
             return Ok(());
         }
         let next = self.problem.updated(update)?;
-        self.prepared
+        self.workspace
             .update(&next, &self.settings, matrices_changed)?;
         self.problem = next;
         Ok(())
@@ -108,7 +104,7 @@ impl Solver {
     /// Solve from an optional warm start in original coordinates.
     pub fn solve_from(&mut self, warm_start: Option<&WarmStart>) -> Result<Solution, SolveError> {
         let ctx = Context::new(&self.problem, &self.settings, warm_start)?;
-        ctx.run(&mut self.prepared, std::time::Duration::ZERO)
+        ctx.run(&mut self.workspace)
     }
 }
 
@@ -125,8 +121,8 @@ pub fn solve_from(
 ) -> Result<Solution, SolveError> {
     settings.validate()?;
     let ctx = Context::new(problem, settings, warm_start)?;
-    let (mut prepared, presolve_time) = Prepared::new(problem, settings)?;
-    ctx.run(&mut prepared, presolve_time)
+    let mut workspace = Workspace::new(problem, settings)?;
+    ctx.run(&mut workspace)
 }
 
 #[cfg(test)]
@@ -163,22 +159,19 @@ mod tests {
         .unwrap();
         for problem in [1, 2, 3, 5, 12].into_iter().map(ball).chain([rotated]) {
             let dim = problem.variable_count();
-            for presolve in [false, true] {
-                for cvxopt_init in [false, true] {
-                    let settings = Settings {
-                        presolve,
-                        cvxopt_init,
-                        ..Settings::default()
-                    };
-                    let solution = solve(&problem, &settings).unwrap();
-                    assert_eq!(solution.status(), SolverStatus::Solved, "{dim}");
-                    let root = (dim as f64).sqrt();
-                    for x in solution.x() {
-                        assert!((x - 1.0 / root).abs() < 1e-6, "{dim}: {:?}", solution.x());
-                    }
-                    assert!((solution.info().pobj + root).abs() < 1e-6);
-                    assert!((solution.y()[0] - root).abs() < 1e-5);
+            for cvxopt_init in [false, true] {
+                let settings = Settings {
+                    cvxopt_init,
+                    ..Settings::default()
+                };
+                let solution = solve(&problem, &settings).unwrap();
+                assert_eq!(solution.status(), SolverStatus::Solved, "{dim}");
+                let root = (dim as f64).sqrt();
+                for x in solution.x() {
+                    assert!((x - 1.0 / root).abs() < 1e-6, "{dim}: {:?}", solution.x());
                 }
+                assert!((solution.info().pobj + root).abs() < 1e-6);
+                assert!((solution.y()[0] - root).abs() < 1e-5);
             }
         }
     }
@@ -200,7 +193,6 @@ mod tests {
     fn reuse_matches_cold_solves_after_soc_updates() {
         for dim in [2, 12] {
             let settings = Settings {
-                presolve: false,
                 cvxopt_init: true,
                 ..Settings::default()
             };

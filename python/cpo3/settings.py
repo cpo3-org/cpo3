@@ -35,9 +35,6 @@ class Settings:
         exclude construction and updates. None disables the limit.
     verbose : bool, default=False
         Print solver settings, iteration progress, and the final summary.
-    presolve : bool, default=True
-        Apply structural presolve before equilibration. Set to False to
-        reuse symbolic analysis across matrix updates on a reusable solver.
     tol_feas : float, default=1e-8
         Positive primal and dual feasibility tolerance. Each residual infinity
         norm must be less than this value times one plus the largest infinity
@@ -104,7 +101,7 @@ class Settings:
         are unlikely to improve the solution or meet the target within budget.
     eq_lsmr_iters : int or None, default=None
         Maximum LSMR iterations for equality-only problems. None uses
-        max(4 * (m + n), 32), with dimensions measured after presolve.
+        max(4 * (m + n), 32).
         Zero disables LSMR iterations, but still checks the initial point.
     eq_refine_iters : int, default=10
         Maximum refinement corrections before LSMR for equality-only problems.
@@ -127,7 +124,6 @@ class Settings:
     max_iters: int = 200
     time_limit: float | None = None
     verbose: bool = False
-    presolve: bool = True
 
     tol_feas: float = 1e-8
     tol_gap_abs: float = 1e-8

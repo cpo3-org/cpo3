@@ -71,7 +71,7 @@ fn solve_with(
     let mut last_score = metrics.stopping_score(settings);
     let mut best = BestIterate::new(&state, diagnostics.sy, last_score);
 
-    log.header(problem, settings, ctx.presolve_summary);
+    log.header(problem, settings);
     log.iteration(metrics.iteration_record(iteration, started.elapsed(), diagnostics));
 
     let termination = if metrics.is_solved(settings) {
@@ -135,7 +135,7 @@ fn solve_with(
     let info = SolutionInfo {
         iters: iteration,
         linear_algebra: kkt_cache.stats(),
-        ..SolutionInfo::new(settings, Some(init_report), ctx.presolve_summary)
+        ..SolutionInfo::new(settings, Some(init_report))
     };
     Ok((termination, info))
 }
@@ -337,15 +337,9 @@ mod tests {
                 cones,
             )
             .unwrap();
-            for presolve in [false, true] {
-                let settings = Settings {
-                    presolve,
-                    ..Settings::default()
-                };
-                let solution = solve(&problem, &settings).unwrap();
-                assert_eq!(solution.status(), SolverStatus::Solved, "seed {seed}");
-                assert_relative_eq!(solution.info().pobj, objective, max_relative = 1e-6);
-            }
+            let solution = solve(&problem, &Settings::default()).unwrap();
+            assert_eq!(solution.status(), SolverStatus::Solved, "seed {seed}");
+            assert_relative_eq!(solution.info().pobj, objective, max_relative = 1e-6);
         }
     }
 
@@ -384,7 +378,7 @@ mod tests {
         let cone = CompositeCone::new(problem).unwrap();
         let scaling = Equilibration::new(problem, &cone, settings).unwrap();
         let equilibrated = scaling.view(problem);
-        let mut recovery = Recovery::new(problem, &equilibrated, &cone, None);
+        let mut recovery = Recovery::new(problem, &equilibrated, &cone);
         let mut first = None;
         let mut calls = 0;
         let (termination, info) = solve_with(
@@ -418,7 +412,6 @@ mod tests {
     fn settings_with(max_iters: usize) -> Settings {
         Settings {
             max_iters,
-            presolve: false,
             threads: 1,
             ..Settings::default()
         }

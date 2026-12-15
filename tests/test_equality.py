@@ -17,7 +17,7 @@ def problem(p, c, a, b) -> cpo3.Problem:
 
 
 def settings(**kwargs) -> cpo3.Settings:
-    return replace(cpo3.Settings(presolve=False, threads=1), **kwargs)
+    return replace(cpo3.Settings(threads=1), **kwargs)
 
 
 def norm(x):
@@ -146,8 +146,7 @@ def test_refinement_ignores_refine_tol(feasible: bool) -> None:
         reference = result
 
 
-@pytest.mark.parametrize("presolve", [False, True])
-def test_presolve_recovers_points_and_bypasses_initialization(presolve: bool) -> None:
+def test_warm_start_and_cvxopt_initialization_are_bypassed() -> None:
     n = 32
     p = problem(
         1.999 * np.eye(n) + np.full((n, n), 0.001),
@@ -158,7 +157,6 @@ def test_presolve_recovers_points_and_bypasses_initialization(presolve: bool) ->
     s = cpo3.solve(
         p,
         settings=settings(
-            presolve=presolve,
             cvxopt_init=True,
             force_warm_start=True,
             linear_solver=cpo3.LinearSolver.PARDISO,
@@ -169,5 +167,3 @@ def test_presolve_recovers_points_and_bypasses_initialization(presolve: bool) ->
     np.testing.assert_allclose(s.x, 1, rtol=0, atol=1e-7)
     assert s.info.warm_start_used is False
     assert s.info.cvxopt_init_used is None
-    if presolve:
-        assert s.info.presolve_columns_removed > 0

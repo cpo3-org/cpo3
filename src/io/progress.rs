@@ -5,7 +5,7 @@ use tabled::{
     tables::CompactTable,
 };
 
-use crate::{Problem, Settings, Solution, SolverStatus, presolve::PresolveSummary};
+use crate::{Problem, Settings, Solution, SolverStatus};
 
 const TABLE_LABELS: [&str; 12] = [
     "iter",
@@ -58,12 +58,7 @@ impl ProgressReporter {
         }
     }
 
-    pub(crate) fn header(
-        &self,
-        problem: &Problem,
-        settings: &Settings,
-        presolve: Option<PresolveSummary>,
-    ) {
+    pub(crate) fn header(&self, problem: &Problem, settings: &Settings) {
         if !self.enabled {
             return;
         }
@@ -99,17 +94,9 @@ impl ProgressReporter {
             fill(a_nnz, m as f64 * n as f64),
         );
         eprintln!(
-            "Solver    {} {separator} presolve {} {separator} Ruiz pass limit {}",
-            settings.linear_solver,
-            if presolve.is_some() { "on" } else { "off" },
-            settings.ruiz_iters,
+            "Solver    {} {separator} Ruiz pass limit {}",
+            settings.linear_solver, settings.ruiz_iters,
         );
-        if let Some(summary) = presolve {
-            eprintln!(
-                "Presolve  removed {} constraints {separator} {} variables",
-                summary.rows_removed, summary.columns_removed
-            );
-        }
         eprintln!(
             "Accuracy  feasibility {:e} {separator} absolute gap {:e} {separator} relative gap {:e}",
             settings.tol_feas, settings.tol_gap_abs, settings.tol_gap_rel,

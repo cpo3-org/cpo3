@@ -41,12 +41,6 @@ impl ConeKernel for ZeroCone {
         }
     }
 
-    fn reconstruct_slack(&self, _b: &[f64], _ax: &[f64], out: &mut [f64]) {
-        out.fill(0.0);
-    }
-
-    fn project_dual(&self, _y: &mut [f64]) {}
-
     fn floor_interior(&self, s: &mut [f64], _y: &mut [f64], _floor: f64) {
         s.fill(0.0);
     }

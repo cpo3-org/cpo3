@@ -49,12 +49,7 @@ def _warm_start(point: Point | None) -> Point | None:
 class Solver:
     """Reusable solver owning a copy of the original problem.
 
-    Structural presolve runs by default. Updates to b and c reuse the
-    reduction. A numerical fallback to the full problem may need a separate
-    symbolic analysis. Updating A or P rebuilds the reduction and discards
-    the analysis. Use Settings(presolve=False) to reuse symbolic analysis
-    across matrix updates.
-
+    Updates preserve the sparsity pattern and reuse symbolic analysis.
     Ruiz equilibration runs at construction and on every data update.
     Use Settings(ruiz_iters=0) to disable it.
     """
@@ -104,8 +99,6 @@ def solve(
     warm_start: Point | None = None,
 ) -> Solution:
     """Solve a previously constructed problem.
-
-    Presolve runs by default. Use ``Settings(presolve=False)`` to skip it.
 
     ``warm_start`` is an ``(x, y, s)`` tuple in original coordinates, such as
     ``solution.point`` from a previous solve. The solver screens three

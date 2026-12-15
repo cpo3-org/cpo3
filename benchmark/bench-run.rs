@@ -18,7 +18,6 @@ fn settings() -> Settings {
     Settings {
         linear_solver: LinearSolver::Faer,
         threads: 1,
-        presolve: false,
         ..Settings::default()
     }
 }

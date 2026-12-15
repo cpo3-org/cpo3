@@ -54,18 +54,6 @@ impl ConeKernel for NonnegativeCone {
         }
     }
 
-    fn reconstruct_slack(&self, b: &[f64], ax: &[f64], out: &mut [f64]) {
-        for ((out, b), ax) in out.iter_mut().zip(b).zip(ax) {
-            *out = (b - ax).max(0.0);
-        }
-    }
-
-    fn project_dual(&self, y: &mut [f64]) {
-        for value in y {
-            *value = value.max(0.0);
-        }
-    }
-
     fn floor_interior(&self, s: &mut [f64], y: &mut [f64], floor: f64) {
         s.iter_mut()
             .chain(y)
