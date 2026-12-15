@@ -1,29 +1,6 @@
 use faer::sparse::{SparseColMatRef, SymbolicSparseColMat};
+use presolve::matrix::{CscMatrix as NativeMatrix, CscMatrixRef, MatrixError};
 use std::sync::Arc;
-
-/// Errors validating sparse matrix dimensions, indices and coefficients.
-#[derive(Clone, Debug, PartialEq, thiserror::Error)]
-#[non_exhaustive]
-pub enum MatrixError {
-    #[error("matrix dimensions overflow addressable memory")]
-    DimensionOverflow,
-    #[error("matrix values must all be finite")]
-    NonFiniteValue,
-    #[error("CSC column pointers must have length ncols + 1")]
-    InvalidColumnPointerCount,
-    #[error("CSC column pointers must begin at zero and be nondecreasing")]
-    InvalidColumnPointers,
-    #[error("CSC index and value arrays must have equal lengths")]
-    MismatchedSparseArrays,
-    #[error("CSC row index {row} is out of bounds for a matrix with {rows} rows")]
-    RowIndexOutOfBounds { row: usize, rows: usize },
-    #[error("CSC row indices must be strictly increasing within each column")]
-    UnsortedRowIndices,
-    #[error("triplet row, column, and value arrays must have equal lengths")]
-    MismatchedTripletArrays,
-    #[error("triplet column index {column} is out of bounds for {columns} columns")]
-    ColumnIndexOutOfBounds { column: usize, columns: usize },
-}
 
 fn check_dims(rows: usize, columns: usize) -> Result<(), MatrixError> {
     if rows > isize::MAX as usize || columns >= isize::MAX as usize / size_of::<usize>() {
@@ -46,8 +23,8 @@ impl PartialEq for CscMatrix {
 }
 
 impl CscMatrix {
-    /// Adopt internally constructed or already validated CSC buffers.
-    pub(crate) fn from_parts(
+    /// Adopt CSC buffers, checking the pattern once before faer uses it.
+    pub fn from_parts(
         rows: usize,
         columns: usize,
         pointers: Vec<usize>,
@@ -62,7 +39,6 @@ impl CscMatrix {
         }
     }
 
-    /// Validate and adopt zero-based CSC buffers with sorted, unique rows per column.
     pub fn new(
         rows: usize,
         columns: usize,
@@ -71,31 +47,9 @@ impl CscMatrix {
         values: Vec<f64>,
     ) -> Result<Self, MatrixError> {
         check_dims(rows, columns)?;
-        if pointers.len() != columns + 1 {
-            return Err(MatrixError::InvalidColumnPointerCount);
-        }
-        if indices.len() != values.len() {
-            return Err(MatrixError::MismatchedSparseArrays);
-        }
-        if pointers[0] != 0 || pointers[columns] != values.len() || !pointers.is_sorted() {
-            return Err(MatrixError::InvalidColumnPointers);
-        }
-        if !values.iter().all(|v| v.is_finite()) {
-            return Err(MatrixError::NonFiniteValue);
-        }
-        for range in pointers.windows(2) {
-            let column = &indices[range[0]..range[1]];
-            if let Some(&row) = column.iter().find(|&&i| i >= rows) {
-                return Err(MatrixError::RowIndexOutOfBounds { row, rows });
-            }
-            if !column.is_sorted_by(|i, j| i < j) {
-                return Err(MatrixError::UnsortedRowIndices);
-            }
-        }
-        Ok(Self::from_parts(rows, columns, pointers, indices, values))
+        NativeMatrix::new(rows, columns, pointers, indices, values).map(Self::from_native)
     }
 
-    /// Sum duplicate entries and discard exact zeros. Use new to preserve stored zeros.
     pub fn from_triplets(
         rows: usize,
         columns: usize,
@@ -104,62 +58,18 @@ impl CscMatrix {
         values: Vec<f64>,
     ) -> Result<Self, MatrixError> {
         check_dims(rows, columns)?;
-        if row_indices.len() != values.len() || column_indices.len() != values.len() {
-            return Err(MatrixError::MismatchedTripletArrays);
-        }
-        let mut entries: Vec<_> = column_indices
-            .into_iter()
-            .zip(row_indices)
-            .zip(values)
-            .collect();
-        entries.sort_unstable_by_key(|&(pos, _)| pos);
-        let mut pointers = vec![0; columns + 1];
-        let mut indices = Vec::with_capacity(entries.len());
-        let mut values = Vec::with_capacity(entries.len());
-        for group in entries.chunk_by(|a, b| a.0 == b.0) {
-            let (column, row) = group[0].0;
-            if row >= rows {
-                return Err(MatrixError::RowIndexOutOfBounds { row, rows });
-            }
-            if column >= columns {
-                return Err(MatrixError::ColumnIndexOutOfBounds { column, columns });
-            }
-            let value: f64 = group.iter().map(|e| e.1).sum();
-            if !value.is_finite() {
-                return Err(MatrixError::NonFiniteValue);
-            }
-            if value != 0. {
-                pointers[column + 1] += 1;
-                indices.push(row);
-                values.push(value);
-            }
-        }
-        for j in 0..columns {
-            pointers[j + 1] += pointers[j];
-        }
-        Ok(Self::from_parts(rows, columns, pointers, indices, values))
+        NativeMatrix::from_triplets(rows, columns, row_indices, column_indices, values)
+            .map(Self::from_native)
     }
 
     pub fn identity(size: usize) -> Result<Self, MatrixError> {
         check_dims(size, size)?;
-        Ok(Self::from_parts(
-            size,
-            size,
-            (0..=size).collect(),
-            (0..size).collect(),
-            vec![1.; size],
-        ))
+        NativeMatrix::identity(size).map(Self::from_native)
     }
 
     pub fn zeros(rows: usize, columns: usize) -> Result<Self, MatrixError> {
         check_dims(rows, columns)?;
-        Ok(Self::from_parts(
-            rows,
-            columns,
-            vec![0; columns + 1],
-            vec![],
-            vec![],
-        ))
+        NativeMatrix::zeros(rows, columns).map(Self::from_native)
     }
 
     pub(crate) fn matches_pattern(&self, other: &Self) -> bool {
@@ -189,47 +99,17 @@ impl CscMatrix {
         Arc::make_mut(&mut self.values).as_mut_slice()
     }
     pub fn get(&self, row: usize, column: usize) -> Option<f64> {
-        if column >= self.columns() {
-            return None;
-        }
-        let start = self.column_pointers()[column];
-        let end = self.column_pointers()[column + 1];
-        let at = self.row_indices()[start..end].binary_search(&row).ok()?;
-        Some(self.values[start + at])
+        self.as_ref().get(row, column)
     }
 
-    pub(crate) fn column(&self, j: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
-        let range = self.column_pointers()[j]..self.column_pointers()[j + 1];
-        self.row_indices()[range.clone()]
-            .iter()
-            .copied()
-            .zip(self.values[range].iter().copied())
-    }
-
-    /// Compare each column to the matching row in a single scan of sorted indices.
-    pub fn is_symmetric(&self) -> bool {
-        if self.rows() != self.columns() {
-            return false;
-        }
-        let mut cursor = self.column_pointers()[..self.columns()].to_vec();
-        for j in 0..self.columns() {
-            for (i, v) in self.column(j) {
-                let k = &mut cursor[i];
-                let end = self.column_pointers()[i + 1];
-                while *k < end && self.row_indices()[*k] < j {
-                    *k += 1;
-                }
-                let w = if *k < end && self.row_indices()[*k] == j {
-                    self.values[*k]
-                } else {
-                    0.
-                };
-                if (v - w).abs() > 1e-12 * (1. + v.abs().max(w.abs())) {
-                    return false;
-                }
-            }
-        }
-        true
+    pub fn as_ref(&self) -> CscMatrixRef<'_> {
+        CscMatrixRef::from_parts(
+            self.rows(),
+            self.columns(),
+            self.column_pointers(),
+            self.row_indices(),
+            self.values(),
+        )
     }
 
     pub fn into_parts(self) -> (Vec<usize>, Vec<usize>, Vec<f64>) {
@@ -250,6 +130,18 @@ impl CscMatrix {
             pattern: Arc::clone(&self.pattern),
             values: Arc::new(values),
         }
+    }
+
+    pub(crate) fn from_native(matrix: NativeMatrix) -> Self {
+        let (rows, columns) = (matrix.rows(), matrix.columns());
+        let (pointers, indices, values) = matrix.into_parts();
+        Self::from_parts(rows, columns, pointers, indices, values)
+    }
+
+    pub(crate) fn into_native(self) -> NativeMatrix {
+        let (rows, columns) = (self.rows(), self.columns());
+        let (pointers, indices, values) = self.into_parts();
+        NativeMatrix::from_parts(rows, columns, pointers, indices, values)
     }
 }
 

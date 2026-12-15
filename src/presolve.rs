@@ -1,6 +1,6 @@
 //! cpo3's Ax+s=b convention at the standalone presolve boundary.
 use crate::{
-    Cone, CscMatrix, Problem, Settings, SolveError, SolverStatus, WarmStart,
+    Cone, Problem, Settings, SolveError, SolverStatus, WarmStart,
     cone::{CompositeCone, ConeSide},
     linear_algebra::matmul,
     recovery::{Certificate, Measures},
@@ -80,38 +80,21 @@ impl RecoveryWorkspace {
     }
 }
 
-fn export_matrix(matrix: &CscMatrix) -> native::matrix::CscMatrix {
-    native::matrix::CscMatrix::from_parts(
-        matrix.rows(),
-        matrix.columns(),
-        matrix.column_pointers().to_vec(),
-        matrix.row_indices().to_vec(),
-        matrix.values().to_vec(),
-    )
-}
-
-fn import_matrix(matrix: native::matrix::CscMatrix) -> CscMatrix {
-    let (rows, columns) = (matrix.rows(), matrix.columns());
-    let (pointers, indices, values) = matrix.into_parts();
-    CscMatrix::from_parts(rows, columns, pointers, indices, values)
-}
-
 impl From<&Problem> for native::Problem {
     fn from(p: &Problem) -> Self {
         let (rows, cones) = domains(p.b(), p.cones());
         native::Problem {
-            p: p.p().map(export_matrix),
+            p: p.p().cloned().map(crate::CscMatrix::into_native),
             c: p.c().to_vec(),
             c0: 0.0,
-            a: export_matrix(p.a()),
+            a: p.a().clone().into_native(),
             rows,
             variable_bounds: vec![],
             cones,
         }
     }
 }
-
-fn domains(
+pub(crate) fn domains(
     b: &[f64],
     input_cones: &[Cone],
 ) -> (Vec<native::problem::Constraint>, Vec<native::problem::Cone>) {
@@ -279,8 +262,13 @@ impl Presolved {
                 _ => unreachable!("presolve introduced an unexpected cone type {cone:?}"),
             })
             .collect();
-        let problem =
-            Problem::from_validated(p.p.map(import_matrix), p.c, import_matrix(p.a), p.b, cones);
+        let problem = Problem::from_validated(
+            p.p.map(crate::CscMatrix::from_native),
+            p.c,
+            crate::CscMatrix::from_native(p.a),
+            p.b,
+            cones,
+        );
         Self {
             problem,
             map: export.map,
