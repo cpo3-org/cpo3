@@ -88,9 +88,9 @@ def test_invalid_update_is_atomic(presolve: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    "settings,removed", [(None, 1), (cpo3.Settings(presolve=False), 0)]
+    "settings,removed", [(cpo3.Settings(), 1), (cpo3.Settings(presolve=False), 0)]
 )
-def test_presolve_settings(settings: cpo3.Settings | None, removed: int) -> None:
+def test_presolve_settings(settings: cpo3.Settings, removed: int) -> None:
     p = cpo3.Problem(
         P=None,
         c=[20.0],

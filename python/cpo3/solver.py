@@ -47,14 +47,6 @@ def _warm_start(
     )
 
 
-def _settings(settings: Settings | None) -> Settings:
-    if settings is None:
-        return Settings()
-    if not isinstance(settings, Settings):
-        raise TypeError("settings must be a cpo3.Settings")
-    return settings
-
-
 class Solver:
     """Reusable solver owning a copy of the original problem.
 
@@ -70,10 +62,10 @@ class Solver:
 
     __slots__ = ("_native",)
 
-    def __init__(self, problem: Problem, *, settings: Settings | None = None):
+    def __init__(self, problem: Problem, *, settings: Settings = Settings()):
         if not isinstance(problem, Problem):
             raise TypeError("Solver requires a cpo3.Problem")
-        self._native = bindings._Solver(problem._native, _settings(settings))
+        self._native = bindings._Solver(problem._native, settings)
 
     def update(
         self,
@@ -113,7 +105,7 @@ class Solver:
 def solve(
     problem: Problem,
     *,
-    settings: Settings | None = None,
+    settings: Settings = Settings(),
     warm_start: Solution | tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> Solution:
     """Solve a previously constructed problem.
@@ -133,6 +125,6 @@ def solve(
         raise TypeError("solve() requires a cpo3.Problem")
     return bindings._solve(
         problem._native,
-        _settings(settings),
+        settings,
         warm_start=_warm_start(warm_start),
     )
