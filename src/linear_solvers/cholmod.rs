@@ -176,14 +176,19 @@ pub(super) struct CholmodFactorization {
     // The C handle borrows these fixed buffers until Drop.
     _columns: Vec<i64>,
     _rows: Vec<i64>,
-    values: Vec<f64>,
-    source: TriangleSource,
+    pub(super) values: Vec<f64>,
+    pub(super) source: TriangleSource,
     dim: usize,
     // Once enabled, keep using dbound but recompute its size at each KKT update.
     regularization: Regularization,
     bound: f64,
     min_pivot: f64,
 }
+
+// SAFETY: Each handle owns a private cholmod_common and all of its factors.
+// Its borrowed CSC buffers move with it without changing their addresses.
+// Access to the handle remains exclusive across thread transfers.
+unsafe impl Send for CholmodFactorization {}
 
 impl LinearSolverBackend for CholmodFactorization {
     fn analyze(
@@ -200,7 +205,7 @@ impl LinearSolverBackend for CholmodFactorization {
             .map_err(|_| LinearSystemError::Unavailable("CHOLMOD threads must fit i32".into()))?;
         let dim = matrix.rows();
         // CHOLMOD reads the CSC values in place.
-        let source = TriangleSource::new(variable_positions, |position| position);
+        let source = TriangleSource::new(variable_positions, None);
         let (columns, rows, mut values) = matrix.into_parts();
         let mut columns = columns.into_iter().map(|v| v as i64).collect::<Vec<_>>();
         let mut rows = rows.into_iter().map(|v| v as i64).collect::<Vec<_>>();
@@ -233,10 +238,16 @@ impl LinearSolverBackend for CholmodFactorization {
         })
     }
 
+    fn reset_regularization(&mut self) {
+        self.regularization = Regularization::None;
+        self.bound = 0.0;
+        self.min_pivot = f64::INFINITY;
+    }
+
     fn factorize(&mut self, entries: &[f64]) -> Result<(), LinearSystemError> {
         self.source.gather(entries, &mut self.values);
         if self.regularization == Regularization::PivotsAndPositiveDiagonal {
-            for &(slot, _) in self.source.entries.iter().take(self.dim) {
+            for &slot in self.source.entries.iter().take(self.dim) {
                 let x = &mut self.values[slot];
                 if *x > 0.0 {
                     *x = x.max(f64::EPSILON.sqrt());

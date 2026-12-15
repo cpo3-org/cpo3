@@ -30,13 +30,11 @@ class Settings:
         Unused for equality-only problems. The default matches Clarabel's.
         A problem that stalls runs to the limit.
     time_limit : float or None, default=None
-        Elapsed-time limit in seconds, including presolve. Must be nonnegative;
-        None disables the limit. Checked between solver iterations.
+        Nonnegative elapsed-time limit per solve in seconds, checked between
+        iterations. One-shot solves include preparation. Reusable solves
+        exclude construction and updates. None disables the limit.
     verbose : bool, default=False
         Print solver settings, iteration progress, and the final summary.
-    presolve : bool, default=True
-        Simplify the problem before solving and recover the solution in the
-        original coordinates.
     tol_feas : float, default=1e-8
         Positive primal and dual feasibility tolerance. Each residual infinity
         norm must be less than this value times one plus the largest infinity
@@ -126,7 +124,6 @@ class Settings:
     max_iters: int = 200
     time_limit: float | None = None
     verbose: bool = False
-    presolve: bool = True
 
     tol_feas: float = 1e-8
     tol_gap_abs: float = 1e-8

@@ -11,7 +11,7 @@ from .cones import (
 )
 from .problem import Problem
 from .settings import LinearSolver, Settings
-from .solver import SolverStatus, solve
+from .solver import Solver, SolverStatus, solve
 
 __all__ = [
     "Cone",
@@ -23,6 +23,7 @@ __all__ = [
     "Settings",
     "Solution",
     "SolutionInfo",
+    "Solver",
     "SolverStatus",
     "ZeroCone",
     "io",

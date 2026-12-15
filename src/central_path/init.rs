@@ -7,7 +7,7 @@ use super::{
 };
 
 use crate::{
-    Problem, Settings,
+    Problem, Settings, SolveError,
     cone::{CompositeCone, ConeScaling, ConeSide},
     linear_algebra::{dot, matmul, matrix_transpose_mul, stable_norm},
     linear_solvers::KktSettings,
@@ -20,6 +20,29 @@ pub struct WarmStart {
     pub x: Vec<f64>,
     pub y: Vec<f64>,
     pub s: Vec<f64>,
+}
+
+impl WarmStart {
+    pub(crate) fn validate(&self, problem: &Problem) -> Result<(), SolveError> {
+        if self.x.len() != problem.variable_count()
+            || self.y.len() != problem.constraint_count()
+            || self.s.len() != problem.constraint_count()
+        {
+            return Err(SolveError::InvalidSetting(
+                "warm start dimensions do not match the problem",
+            ));
+        }
+        if !self
+            .x
+            .iter()
+            .chain(&self.y)
+            .chain(&self.s)
+            .all(|v| v.is_finite())
+        {
+            return Err(SolveError::InvalidSetting("warm start must be finite"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,12 +376,13 @@ mod tests {
     /// The CVXOPT start of an unscaled problem and its report.
     fn cvxopt_start(problem: &Problem) -> (State, InitReport) {
         let settings = cvxopt_settings();
-        let equilibrated = EquilibratedProblem::new(
+        let scaling = crate::ruiz::Equilibration::new(
             problem,
             &crate::cone::CompositeCone::new(problem).unwrap(),
             &settings,
         )
         .unwrap();
+        let equilibrated = scaling.view(problem);
         let cone = CompositeCone::new(problem).unwrap();
         initial_state(
             &cone,
@@ -381,12 +405,13 @@ mod tests {
             vec![Cone::Zero(1), Cone::Nonnegative(1)],
         )
         .unwrap();
-        let scaled = EquilibratedProblem::new(
+        let scaling = crate::ruiz::Equilibration::new(
             &problem,
             &crate::cone::CompositeCone::new(&problem).unwrap(),
             &crate::Settings::default(),
         )
         .unwrap();
+        let scaled = scaling.view(&problem);
         let cone = CompositeCone::new(scaled.problem()).unwrap();
         for beta in [0.25, 1.0] {
             let settings = Settings {
@@ -541,15 +566,8 @@ mod tests {
                 vec![Cone::Nonnegative(1)],
             )
             .unwrap();
-            let equilibrated = EquilibratedProblem::new(
-                &problem,
-                &crate::cone::CompositeCone::new(&problem).unwrap(),
-                &crate::Settings {
-                    ruiz_iters: 0,
-                    ..crate::Settings::default()
-                },
-            )
-            .unwrap();
+            let scaling = crate::ruiz::Equilibration::default();
+            let equilibrated = scaling.view(&problem);
             let cone = CompositeCone::new(&problem).unwrap();
             let warm = WarmStart {
                 x: vec![0.0],
@@ -599,12 +617,13 @@ mod tests {
             ruiz_iters: 0,
             ..Settings::default()
         };
-        let equilibrated = EquilibratedProblem::new(
+        let scaling = crate::ruiz::Equilibration::new(
             &problem,
             &crate::cone::CompositeCone::new(&problem).unwrap(),
             &settings,
         )
         .unwrap();
+        let equilibrated = scaling.view(&problem);
         let cone = CompositeCone::new(&problem).unwrap();
         let warm = WarmStart {
             x: vec![0.0],

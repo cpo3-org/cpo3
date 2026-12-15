@@ -1,26 +1,155 @@
 //! Per-solve setup, presolve outcome handling, and algorithm selection.
 
-use std::time::{Duration, Instant};
-
 use crate::{
     Problem, Settings, Solution, SolutionInfo, SolveError, SolverStatus, WarmStart,
     central_path::{iteration, kkt_solver::KktCache},
     cone::CompositeCone,
+    equality::EqualityCache,
     io::progress::ProgressReporter,
-    linear_algebra::matmul,
-    presolve::{self, PresolveOutcome, Presolved},
-    recovery::{Measures, Recovery},
-    ruiz::EquilibratedProblem,
-    solution::{Point, build_solution},
+    presolve::{Outcome, PresolveSummary, Reduction},
+    recovery::{Measures, PresolveRecovery, Recovery, Termination},
+    ruiz::{EquilibratedProblem, Equilibration},
+    solution::Point,
 };
+use std::time::{Duration, Instant};
 
+/// Reusable state for one fixed problem structure.
+struct Workspace {
+    cone: CompositeCone,
+    scaling: Equilibration,
+    kkt: KktCache,
+    equality: EqualityCache,
+}
+
+impl Workspace {
+    fn new(problem: &Problem, settings: &Settings) -> Result<Self, SolveError> {
+        let cone = CompositeCone::new(problem)?;
+        let scaling = Equilibration::new(problem, &cone, settings)?;
+        Ok(Self {
+            cone,
+            scaling,
+            kkt: KktCache::new(),
+            equality: EqualityCache::default(),
+        })
+    }
+
+    /// Compute the scaling before touching the cached factors. On error
+    /// the active workspace is still ready for its previous problem.
+    fn prepare(
+        slot: &mut Option<Box<Self>>,
+        problem: &Problem,
+        settings: &Settings,
+        matrices_changed: bool,
+    ) -> Result<(), SolveError> {
+        let Some(workspace) = slot else {
+            *slot = Some(Box::new(Self::new(problem, settings)?));
+            return Ok(());
+        };
+        let scaling = Equilibration::new(problem, &workspace.cone, settings)?;
+        if matrices_changed || !workspace.scaling.same_matrix_scaling(&scaling) {
+            workspace.kkt.refresh(scaling.view(problem).problem());
+            workspace.equality.invalidate();
+        }
+        workspace.scaling = scaling;
+        Ok(())
+    }
+}
+
+/// Structural analysis is tied to the matrices. A vector update can change
+/// the outcome, including a temporary fallback to the original problem.
+pub(crate) struct Prepared {
+    presolve: bool,
+    reduction: Option<Reduction>,
+    outcome: Outcome,
+    original: Option<Box<Workspace>>,
+    reduced: Option<Box<Workspace>>,
+}
+
+impl Prepared {
+    pub(crate) fn new(
+        original: &Problem,
+        settings: &Settings,
+        presolve: bool,
+    ) -> Result<(Self, Duration), SolveError> {
+        let started = Instant::now();
+        let reduction = if presolve {
+            Reduction::new(original)
+        } else {
+            None
+        };
+        let outcome = Outcome::apply(reduction.as_ref(), original, settings);
+        let elapsed = started.elapsed();
+        let mut prepared = Self {
+            presolve,
+            reduction,
+            outcome: Outcome::Original,
+            original: None,
+            reduced: None,
+        };
+        prepared.install(outcome, original, settings, false)?;
+        Ok((prepared, elapsed))
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        original: &Problem,
+        settings: &Settings,
+        matrices_changed: bool,
+    ) -> Result<(), SolveError> {
+        if self.presolve && matrices_changed {
+            *self = Self::new(original, settings, true)?.0;
+            return Ok(());
+        }
+        let next = Outcome::apply(self.reduction.as_ref(), original, settings);
+        self.install(next, original, settings, matrices_changed)
+    }
+
+    fn install(
+        &mut self,
+        next: Outcome,
+        original: &Problem,
+        settings: &Settings,
+        matrices_changed: bool,
+    ) -> Result<(), SolveError> {
+        match &next {
+            Outcome::Original => {
+                Workspace::prepare(&mut self.original, original, settings, matrices_changed)?
+            }
+            Outcome::Reduced { problem, .. } => {
+                Workspace::prepare(&mut self.reduced, problem, settings, false)?;
+                // Discard the temporary full-size workspace after fallback.
+                self.original = None;
+            }
+            Outcome::Finished(..) => (),
+        }
+        self.outcome = next;
+        Ok(())
+    }
+
+    fn summary(&self, original: &Problem, elapsed: Duration) -> Option<PresolveSummary> {
+        if !self.presolve {
+            return None;
+        }
+        let (m, n) = match &self.outcome {
+            Outcome::Original => original.dims(),
+            Outcome::Reduced { problem, .. } => problem.dims(),
+            Outcome::Finished(..) => (0, 0),
+        };
+        Some(PresolveSummary {
+            elapsed,
+            rows_removed: original.constraint_count() - m,
+            columns_removed: original.variable_count() - n,
+        })
+    }
+}
+
+/// State for one invocation. Only one-shot solves include preparation in the clock.
 pub(crate) struct Context<'a> {
     pub(crate) problem: &'a Problem,
     pub(crate) settings: &'a Settings,
     pub(crate) warm_start: Option<&'a WarmStart>,
     pub(crate) started: Instant,
-    pub(crate) presolve_time: Duration,
-    pub(crate) presolve_summary: Option<(usize, usize)>,
+    pub(crate) presolve_summary: Option<PresolveSummary>,
 }
 
 impl<'a> Context<'a> {
@@ -28,163 +157,128 @@ impl<'a> Context<'a> {
         problem: &'a Problem,
         settings: &'a Settings,
         warm_start: Option<&'a WarmStart>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, SolveError> {
+        if let Some(warm) = warm_start {
+            warm.validate(problem)?;
+        }
+        Ok(Self {
             problem,
             settings,
             warm_start,
             started: Instant::now(),
-            presolve_time: Duration::ZERO,
             presolve_summary: None,
-        }
+        })
     }
 
-    pub(crate) fn run(mut self, log: ProgressReporter) -> Result<Solution, SolveError> {
-        if !self.settings.presolve {
-            return self.solve_core(None, log);
-        }
-        let presolve_outcome = presolve::presolve(self.problem, self.settings.time_limit)
-            .map_err(|error| SolveError::Numerical(error.to_string()))?;
-        self.presolve_time = self.started.elapsed();
-        match presolve_outcome {
-            PresolveOutcome::Solved(x, y) => self.on_solved(x, y, log),
-            PresolveOutcome::PrimalInfeasible(y) => Ok(self.on_primal_infeasible(y, log)),
-            PresolveOutcome::DualInfeasible(x) => Ok(self.on_dual_infeasible(x, log)),
-            PresolveOutcome::Unchanged => {
-                self.presolve_summary = Some((0, 0));
-                self.solve_core(None, log)
+    pub(crate) fn run(
+        mut self,
+        prepared: &mut Prepared,
+        presolve_time: Duration,
+    ) -> Result<Solution, SolveError> {
+        let original = self.problem;
+        self.presolve_summary = prepared.summary(original, presolve_time);
+        let (problem, fixed) = match &prepared.outcome {
+            Outcome::Finished(status, point, measures) => {
+                return Ok(self.finish_presolve(*status, point.clone(), measures.clone()));
             }
-            PresolveOutcome::Reduced(r) => self.on_reduced(&r, log),
-        }
-    }
-
-    fn on_solved(
-        &self,
-        x: Vec<f64>,
-        y: Vec<f64>,
-        log: ProgressReporter,
-    ) -> Result<Solution, SolveError> {
-        let ax = matmul(self.problem.a(), &x);
-        let mut s = Vec::new();
-        let cone = CompositeCone::new(self.problem)?;
-        cone.reconstruct_slack(self.problem.b(), &ax, &mut s);
-        Ok(self.solution_from_presolve(SolverStatus::Solved, Point { x, y, s }, log))
-    }
-
-    fn on_primal_infeasible(&self, y: Vec<f64>, log: ProgressReporter) -> Solution {
-        let cert = Point::primal_infeasibility_certificate(self.problem, y);
-        self.solution_from_presolve(SolverStatus::PrimalInfeasible, cert, log)
-    }
-
-    fn on_dual_infeasible(&self, x: Vec<f64>, log: ProgressReporter) -> Solution {
-        let cert = Point::dual_infeasibility_certificate(self.problem, x);
-        self.solution_from_presolve(SolverStatus::DualInfeasible, cert, log)
-    }
-
-    fn on_reduced(
-        &self,
-        presolved: &Presolved,
-        log: ProgressReporter,
-    ) -> Result<Solution, SolveError> {
-        let cone = CompositeCone::new(self.problem)?;
-        if presolved.problem().variable_count() == 0 {
-            let (x, y) = presolved.expand_point(&[], &[]);
-            let ax = matmul(self.problem.a(), &x);
-            let s = presolved.expand_s_from_ax(self.problem, &cone, &[], &ax);
-            return Ok(self.solution_from_presolve(SolverStatus::Solved, Point { x, y, s }, log));
-        }
-
-        let reduced_ctx = Context {
-            problem: presolved.problem(),
-            presolve_summary: Some((presolved.rows_removed(), presolved.columns_removed())),
-            ..*self
+            Outcome::Original => {
+                return self.run_inner(
+                    prepared
+                        .original
+                        .as_deref_mut()
+                        .expect("prepared original problem"),
+                    None,
+                );
+            }
+            Outcome::Reduced { problem, fixed } => (problem, fixed),
         };
-        reduced_ctx.solve_core(Some((self.problem, presolved, &cone)), log)
+        let workspace = prepared
+            .reduced
+            .as_deref_mut()
+            .expect("prepared reduced problem");
+        let reduction = prepared.reduction.as_ref().expect("reduction map");
+        let recovery = PresolveRecovery::new(original, reduction, fixed);
+        let mut ctx = Context { problem, ..self };
+        let mut reduced_warm;
+        if workspace.cone.barrier_parameter() != 0
+            && let Some(warm) = ctx.warm_start
+        {
+            reduced_warm = reduction.reduce_warm_start(warm);
+            workspace.cone.project_primal(&mut reduced_warm.s);
+            workspace.cone.project_dual(&mut reduced_warm.y);
+            ctx.warm_start = Some(&reduced_warm);
+        }
+        ctx.run_inner(workspace, Some(recovery))
     }
 
-    /// Build the solution and report zero solver iterations when presolve determines the result.
-    fn solution_from_presolve(
-        &self,
-        status: SolverStatus,
-        point: Point,
-        log: ProgressReporter,
-    ) -> Solution {
-        let measures = if status == SolverStatus::Solved {
-            let ax = matmul(self.problem.a(), &point.x);
-            Measures::new(self.problem, &point.x, &point.y, &point.s, ax)
+    fn run_inner(
+        self,
+        workspace: &mut Workspace,
+        presolve: Option<PresolveRecovery<'_>>,
+    ) -> Result<Solution, SolveError> {
+        let mut log = ProgressReporter::new(self.settings.verbose);
+        let cone = &workspace.cone;
+        let equilibrated = workspace.scaling.view(self.problem);
+        let mut recovery = Recovery::new(self.problem, &equilibrated, cone, presolve);
+
+        let (termination, info) = if cone.barrier_parameter() == 0 {
+            self.solve_equality_only(
+                &mut workspace.equality,
+                &equilibrated,
+                &mut recovery,
+                &mut log,
+            )?
         } else {
-            Measures::nan()
+            workspace.kkt.begin_solve();
+            iteration::solve(
+                &self,
+                cone,
+                &equilibrated,
+                &mut workspace.kkt,
+                &mut recovery,
+                &mut log,
+            )?
         };
-        let info = SolutionInfo {
-            solve_time: self.started.elapsed(),
-            presolve_rows_removed: self.problem.constraint_count(),
-            presolve_columns_removed: self.problem.variable_count(),
-            ..SolutionInfo::new(self.settings, None, self.presolve_time)
-        };
-        let solution = Solution::new(status, point, measures, info);
-        log.report_presolve_result(self.problem, self.settings, &solution);
-        solution
-    }
-
-    /// Solve the context's problem as given, without presolve.
-    fn solve_core(
-        &self,
-        original: Option<(&Problem, &Presolved, &CompositeCone)>,
-        mut log: ProgressReporter,
-    ) -> Result<Solution, SolveError> {
-        let cone = &CompositeCone::new(self.problem)?;
-        let equilibrated = EquilibratedProblem::new(self.problem, cone, self.settings)?;
-        let mut recovery = Recovery::new(self.problem, &equilibrated, cone, original);
-        if cone.barrier_parameter() == 0 {
-            return self.solve_equality_only(&equilibrated, recovery, log);
-        }
-        let reduced_warm_start = match (original, self.warm_start) {
-            (Some((_, presolved, _)), Some(warm)) => Some(presolved.reduce_warm_start(cone, warm)),
-            _ => None,
-        };
-        let ctx = Context {
-            warm_start: reduced_warm_start.as_ref().or(self.warm_start),
-            ..*self
-        };
-        let mut kkt_cache = KktCache::new();
-        let (termination, info) = iteration::solve(
-            &ctx,
-            cone,
-            &equilibrated,
-            &mut kkt_cache,
-            &mut recovery,
-            &mut log,
-        )?;
-        let solution = build_solution(termination, recovery, info, self.started);
+        let (status, point, measures) = recovery.finish(termination);
+        let solution = Solution::new(status, point, measures, info, self.started);
         log.finish(&solution);
         Ok(solution)
     }
 
+    fn finish_presolve(&self, status: SolverStatus, point: Point, measures: Measures) -> Solution {
+        let info = SolutionInfo::new(self.settings, None, self.presolve_summary);
+        let solution = Solution::new(status, point, measures, info, self.started);
+        let mut log = ProgressReporter::new(self.settings.verbose);
+        log.header(self.problem, self.settings, self.presolve_summary);
+        log.finish(&solution);
+        solution
+    }
+
     fn solve_equality_only(
         &self,
+        equality: &mut EqualityCache,
         equilibrated: &EquilibratedProblem<'_>,
-        mut recovery: Recovery<'_>,
-        mut log: ProgressReporter,
-    ) -> Result<Solution, SolveError> {
+        recovery: &mut Recovery<'_>,
+        log: &mut ProgressReporter,
+    ) -> Result<(Termination, SolutionInfo), SolveError> {
         let settings = Settings {
             linear_solver: crate::LinearSolver::Faer,
             ..self.settings.clone()
         };
         log.header(self.problem, &settings, self.presolve_summary);
-        let mut info = SolutionInfo::new(&settings, None, self.presolve_time);
+        let mut info = SolutionInfo::new(&settings, None, self.presolve_summary);
         info.warm_start_used = self.warm_start.map(|_| false);
-        let termination = crate::equality::solve(
-            self.problem,
-            equilibrated,
-            &settings,
-            &mut recovery,
-            self.started,
-            &mut info,
-        )
-        .inspect_err(|error| log.failure(info.iters, &error.to_string()))?;
-        let solution = build_solution(termination, recovery, info, self.started);
-        log.finish(&solution);
-        Ok(solution)
+        let termination = equality
+            .solve(
+                self.problem,
+                equilibrated,
+                &settings,
+                recovery,
+                self.started,
+                &mut info,
+            )
+            .inspect_err(|error| log.failure(info.iters, &error.to_string()))?;
+        Ok((termination, info))
     }
 }
 
@@ -212,13 +306,14 @@ mod tests {
             ..Settings::default()
         };
         let presolve_time = Duration::from_secs(2);
-        let mut ctx = Context::new(&problem, &settings, None);
+        let mut ctx = Context::new(&problem, &settings, None).unwrap();
         ctx.started -= presolve_time;
-        ctx.presolve_time = presolve_time;
-        ctx.presolve_summary = Some((0, 0));
-        let result = ctx
-            .solve_core(None, ProgressReporter::new(settings.verbose))
-            .unwrap();
+        let mut workspace = Workspace::new(&problem, &settings).unwrap();
+        ctx.presolve_summary = Some(PresolveSummary {
+            elapsed: presolve_time,
+            ..Default::default()
+        });
+        let result = ctx.run_inner(&mut workspace, None).unwrap();
         assert_eq!(result.status(), SolverStatus::TimeLimit);
         assert_eq!(result.info().iters, 0);
         assert_eq!(result.info().presolve_time, presolve_time);

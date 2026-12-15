@@ -19,7 +19,7 @@
 //!     vec![3.0, 4.0],
 //!     vec![Cone::Nonnegative(2)],
 //! )?;
-//! let solution = solve(&problem, &Settings::default())?;
+//! let solution = solve(&problem, &Settings::default(), true)?;
 //! assert_eq!(solution.status(), SolverStatus::Solved);
 //! for (actual, expected) in solution.x().iter().zip([1.0, 2.0]) {
 //!     assert!((actual - expected).abs() < 1e-5);
@@ -29,8 +29,9 @@
 //! ```
 //!
 //! Check [`Solution::status`] before interpreting the returned vectors.
-//! Use [`solve_from`] and [`WarmStart`] for related problems. Compile numerical
-//! workloads in release mode.
+//! Use [`Solver`] and [`Update`] for repeated solves with a fixed sparsity
+//! pattern. Pass a warm start in original coordinates to [`Solver::solve_from`].
+//! Use [`Solver::with_presolve`] to enable structural presolve for repeated solves.
 //!
 //! # Features
 //!
@@ -70,10 +71,10 @@ pub use cone::Cone;
 pub use io::{cbf, mps};
 pub use linear_algebra::{CscMatrix, MatrixError};
 pub use linear_solvers::{LinearAlgebraStats, LinearSolver};
-pub use problem::{Problem, ProblemError};
+pub use problem::{Problem, ProblemError, Update};
 pub use settings::Settings;
 pub use solution::{Solution, SolutionInfo, SolverStatus};
-pub use solver::{SolveError, solve, solve_from};
+pub use solver::{SolveError, Solver, solve, solve_from};
 
 #[cfg(feature = "python")]
 use pyo3::prelude::*;

@@ -71,8 +71,13 @@ class Problem:
         parts = self._native._p_parts()
         if parts is None:
             return None
-        upper = _matrix_from_parts(parts)
-        return upper + sparse.triu(upper, k=1, format="csc").T
+        # Sparse addition drops explicit zeros, which are updateable slots.
+        upper = _matrix_from_parts(parts).tocoo()
+        off = upper.row != upper.col
+        rows = np.concatenate((upper.row, upper.col[off]))
+        cols = np.concatenate((upper.col, upper.row[off]))
+        data = np.concatenate((upper.data, upper.data[off]))
+        return sparse.csc_matrix((data, (rows, cols)), shape=upper.shape)
 
     @property
     def cones(self) -> list[Cone]:

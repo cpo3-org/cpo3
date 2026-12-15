@@ -6,11 +6,11 @@ use crate::{
     Problem, Settings, SolutionInfo, SolveError, SolverStatus,
     driver::time_limit_reached,
     linear_algebra::{
-        KktOperator, KktPreconditioner, assemble_unshifted_kkt,
+        KktAnalysis, KktOperator, KktPreconditioner,
         lsmr::{LsmrStop, lsmr_scratch, lsmr_with_control},
     },
     linear_solvers::LinearAlgebraStats,
-    recovery::{CertificateWorkspace, Recovery, Termination},
+    recovery::{Recovery, Termination},
     ruiz::EquilibratedProblem,
 };
 use faer::{
@@ -20,96 +20,99 @@ use faer::{
 };
 use std::{ops::ControlFlow, time::Instant};
 
-/// Solve the equality KKT system, accepting only verified points or certificates.
-pub(crate) fn solve(
-    problem: &Problem,
-    equilibrated: &EquilibratedProblem<'_>,
-    settings: &Settings,
-    recovery: &mut Recovery<'_>,
-    started: Instant,
-    info: &mut SolutionInfo,
-) -> Result<Termination, SolveError> {
-    let scaled = equilibrated.problem();
-    let (m, n) = problem.dims();
-    let zero_slack = vec![0.0; m];
-    let rhs = scaled
-        .c()
-        .iter()
-        .map(|c| -c)
-        .chain(scaled.b().iter().copied())
-        .collect::<Vec<_>>();
-
-    let mut check_optimal_or_timeout = |point: &[f64]| {
-        let (x, y) = point.split_at(n);
-        let metrics = recovery.update_coordinates(x, y, &zero_slack, 1.0, 0.0);
-        if metrics.is_solved(settings) {
-            return Some(Termination::Point(SolverStatus::Solved));
-        }
-        time_limit_reached(started, settings.time_limit)
-            .then_some(Termination::Point(SolverStatus::TimeLimit))
-    };
-
-    let mut workspace = EqualityWorkspace {
-        point: vec![0.0; m + n],
-        residual: Vec::new(),
-    };
-    // Check time limit before attempting factorization; use this opportunity
-    // to check if 0 is an optimal point.
-    if let Some(termination) = check_optimal_or_timeout(&workspace.point) {
-        return Ok(termination);
-    }
-
-    let (operator, preconditioner) = prepare_kkt(scaled, settings.threads, info)?;
-    let stats = &mut info.linear_algebra;
-    // Try the direct solve with iterative refinement before falling back to LSMR.
-    if let Some(termination) = solve_and_refine(
-        &operator,
-        &rhs,
-        &preconditioner,
-        stats,
-        &mut workspace,
-        settings.eq_refine_iters,
-        &mut check_optimal_or_timeout,
-    )? {
-        return Ok(termination);
-    }
-    // Reuse the factors, but restart from zero to discard a growing nullspace
-    // component left by refinement on an inconsistent system.
-    let mut certs = CertificateWorkspace::default();
-    solve_lsmr(
-        &operator,
-        &rhs,
-        &preconditioner,
-        stats,
-        &mut workspace,
-        settings.eq_lsmr_iters,
-        |point, residual| {
-            if let Some(cert) =
-                certs.certificate_from_residual(problem, equilibrated, settings, residual)
-            {
-                return Some(Termination::Certificate(cert));
-            }
-            check_optimal_or_timeout(point)
-        },
-    )
+#[derive(Default)]
+pub(crate) struct EqualityCache {
+    analysis: Option<KktAnalysis>,
+    workspace: EqualityWorkspace,
 }
 
-/// Assemble and factor the KKT system, retaining only the operator and factors.
-fn prepare_kkt<'a>(
-    problem: &'a Problem,
-    threads: usize,
-    info: &mut SolutionInfo,
-) -> Result<(KktOperator<'a>, KktPreconditioner), SolveError> {
-    let matrix =
-        assemble_unshifted_kkt(problem).map_err(|e| SolveError::Numerical(e.to_string()))?;
-    info.linear_algebra.factorizations += 1;
-    info.iters = 1;
-    let preconditioner = KktPreconditioner::new(&matrix, problem.variable_count(), threads)
-        .map_err(|e| SolveError::Numerical(e.to_string()))?;
-    Ok((KktOperator::new(problem), preconditioner))
+impl EqualityCache {
+    pub(crate) fn invalidate(&mut self) {
+        if let Some(analysis) = &mut self.analysis {
+            analysis.invalidate();
+        }
+    }
+
+    /// Solve the equality KKT system, accepting only verified points or certificates.
+    pub(crate) fn solve(
+        &mut self,
+        problem: &Problem,
+        equilibrated: &EquilibratedProblem<'_>,
+        settings: &Settings,
+        recovery: &mut Recovery<'_>,
+        started: Instant,
+        info: &mut SolutionInfo,
+    ) -> Result<Termination, SolveError> {
+        let scaled = equilibrated.problem();
+        let (m, n) = problem.dims();
+        let zero_slack = vec![0.0; m];
+        let rhs = scaled
+            .c()
+            .iter()
+            .map(|c| -c)
+            .chain(scaled.b().iter().copied())
+            .collect::<Vec<_>>();
+
+        let mut certs = recovery.certificates();
+        let mut check_optimal_or_timeout = |point: &[f64]| {
+            let (x, y) = point.split_at(n);
+            let metrics = recovery.update_coordinates(x, y, &zero_slack, 1.0, 0.0);
+            if metrics.is_solved(settings) {
+                return Some(Termination::Point(SolverStatus::Solved));
+            }
+            time_limit_reached(started, settings.time_limit)
+                .then_some(Termination::Point(SolverStatus::TimeLimit))
+        };
+
+        self.workspace.point.clear();
+        self.workspace.point.resize(m + n, 0.0);
+        // Check time limit before attempting factorization; use this opportunity
+        // to check if 0 is an optimal point.
+        if let Some(termination) = check_optimal_or_timeout(&self.workspace.point) {
+            return Ok(termination);
+        }
+
+        let operator = KktOperator::new(scaled);
+        info.iters = 1;
+        let stats = &mut info.linear_algebra;
+        let preconditioner =
+            KktAnalysis::prepare(&mut self.analysis, scaled, settings.threads, stats)
+                .map_err(|e| SolveError::Numerical(e.to_string()))?;
+        // Try the direct solve with iterative refinement before falling back to LSMR.
+        if let Some(termination) = solve_and_refine(
+            &operator,
+            &rhs,
+            &preconditioner,
+            stats,
+            &mut self.workspace,
+            settings.eq_refine_iters,
+            &mut check_optimal_or_timeout,
+        )? {
+            return Ok(termination);
+        }
+        // Reuse the factors, but restart from zero to discard a growing nullspace
+        // component left by refinement on an inconsistent system.
+        solve_lsmr(
+            &operator,
+            &rhs,
+            &preconditioner,
+            stats,
+            &mut self.workspace,
+            settings.eq_lsmr_iters,
+            |point, residual| {
+                if let Some(cert) =
+                    certs.certificate_from_residual(problem, equilibrated, settings, residual)
+                {
+                    return Some(Termination::Certificate(cert));
+                }
+                check_optimal_or_timeout(point)
+            },
+        )
+    }
 }
 
 /// Point and residual storage shared by direct refinement and LSMR.
+#[derive(Default)]
 struct EqualityWorkspace {
     point: Vec<f64>,
     residual: Vec<f64>,
@@ -119,7 +122,7 @@ struct EqualityWorkspace {
 fn solve_and_refine(
     operator: &KktOperator<'_>,
     rhs: &[f64],
-    preconditioner: &KktPreconditioner,
+    preconditioner: &KktPreconditioner<'_>,
     stats: &mut LinearAlgebraStats,
     workspace: &mut EqualityWorkspace,
     refine_iters: usize,
@@ -160,7 +163,7 @@ fn solve_and_refine(
 fn solve_lsmr(
     operator: &KktOperator<'_>,
     rhs: &[f64],
-    preconditioner: &KktPreconditioner,
+    preconditioner: &KktPreconditioner<'_>,
     stats: &mut LinearAlgebraStats,
     workspace: &mut EqualityWorkspace,
     max_iters: Option<usize>,

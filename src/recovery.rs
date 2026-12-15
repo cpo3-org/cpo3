@@ -5,10 +5,9 @@ use crate::{
     central_path::state::State,
     cone::CompositeCone,
     linear_algebra::{
-        dot, matmul_into, matrix_products_into, matrix_transpose_mul, matrix_transpose_mul_into,
-        norm, symmetric_mul_into,
+        dot, matmul_into, matrix_products_into, matrix_transpose_mul_into, norm, symmetric_mul_into,
     },
-    presolve::{self, Presolved},
+    presolve::Reduction,
     ruiz::EquilibratedProblem,
     solution::Point,
 };
@@ -25,19 +24,31 @@ struct Products {
 }
 
 impl Products {
-    fn update(&mut self, problem: &Problem, x: &[f64], y: &[f64]) {
-        matrix_products_into(problem.a(), x, y, &mut self.ax, &mut self.aty);
+    /// Restore eliminated multipliers before evaluating the original equations.
+    fn measure(
+        &mut self,
+        problem: &Problem,
+        point: &mut Point,
+        presolved: Option<&Reduction>,
+        norms: DataNorms,
+    ) -> Measures {
+        let Point { x, y, .. } = point;
         if let Some(p) = problem.p() {
-            crate::linear_algebra::symmetric_mul_into(p, x, &mut self.px);
+            symmetric_mul_into(p, x, &mut self.px);
         } else {
             self.px.resize(problem.variable_count(), 0.0);
             self.px.fill(0.0);
         }
+        if let Some(presolved) = presolved {
+            presolved.restore_dual(problem, y, Some(&self.px));
+        }
+        matrix_products_into(problem.a(), x, y, &mut self.ax, &mut self.aty);
+        Measures::from_products(problem, point, self, norms)
     }
 }
 
 /// Objective values and absolute residuals of `(x, y, s)` on `problem`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Measures {
     pub(crate) pobj: f64,
     pub(crate) dobj: f64,
@@ -67,24 +78,17 @@ impl DataNorms {
 }
 
 impl Measures {
-    /// Evaluate a point using its already computed `Ax`.
-    pub(crate) fn new(problem: &Problem, x: &[f64], y: &[f64], s: &[f64], ax: Vec<f64>) -> Self {
-        let products = Products {
-            ax,
-            px: problem.p_mul(x),
-            aty: matrix_transpose_mul(problem.a(), y),
-        };
-        Self::from_products(problem, x, y, s, &products, DataNorms::new(problem))
+    pub(crate) fn new(problem: &Problem, point: &mut Point, presolved: Option<&Reduction>) -> Self {
+        Products::default().measure(problem, point, presolved, DataNorms::new(problem))
     }
 
     fn from_products(
         problem: &Problem,
-        x: &[f64],
-        y: &[f64],
-        s: &[f64],
+        point: &Point,
         products: &Products,
         norms: DataNorms,
     ) -> Self {
+        let Point { x, y, s } = point;
         let Products { ax, px, aty } = products;
         let (mut pres, mut ax_norm, mut s_norm) = (0.0_f64, 0.0_f64, 0.0_f64);
         for ((ax, s), b) in ax.iter().zip(s).zip(problem.b()) {
@@ -142,6 +146,14 @@ impl Measures {
 
     // Equation-relative infinity-norm feasibility, with tol_feas used for both
     // the absolute and relative terms. Keep the absolute-or-relative gap test.
+    pub(crate) fn is_solved(&self, settings: &Settings) -> bool {
+        self.score(
+            settings.tol_feas,
+            settings.tol_gap_abs,
+            settings.tol_gap_rel,
+        ) < 1.0
+    }
+
     fn score(&self, tol_feas: f64, gap_abs: f64, gap_rel: f64) -> f64 {
         let ratios = [
             self.pres / self.primal_scale / tol_feas,
@@ -173,20 +185,7 @@ impl ConvergenceMetrics {
     }
 
     pub(crate) fn is_solved(&self, settings: &Settings) -> bool {
-        self.stopping_score(settings) < 1.0
-    }
-
-    pub(crate) fn termination_after_step(
-        &self,
-        problem: &Problem,
-        equilibrated: &EquilibratedProblem<'_>,
-        state: &State,
-        settings: &Settings,
-    ) -> Option<Termination> {
-        let certificate = (self.ktratio > settings.certificate_ktratio)
-            .then(|| Ray::new(problem, equilibrated, state.x(), state.y(), state.s()))
-            .and_then(|ray| ray.into_certificate(problem, settings, self.ktratio));
-        self.termination(settings, certificate)
+        self.measures.is_solved(settings)
     }
 
     /// Preserve certificate-first precedence if approximate tests overlap.
@@ -209,64 +208,69 @@ pub(crate) enum Termination {
     Certificate(Certificate),
 }
 
-/// A ray that passed the corresponding infeasibility test.
+/// Validated, normalized rays in the original problem coordinates.
 #[derive(Debug)]
 pub(crate) enum Certificate {
-    Primal(Ray),
-    Dual(Ray),
+    Primal(Vec<f64>),
+    Dual { x: Vec<f64>, s: Vec<f64> },
 }
 
-/// Homogeneous ray `(x, y, s)` in original units, with its objective slopes.
-#[derive(Debug, Default)]
-pub(crate) struct Ray {
-    pub(crate) x: Vec<f64>,
-    pub(crate) y: Vec<f64>,
-    pub(crate) s: Vec<f64>,
-    pub(crate) bty: f64,
-    pub(crate) ctx: f64,
-}
-
-impl Ray {
-    pub(crate) fn new(
-        problem: &Problem,
-        equilibrated: &EquilibratedProblem<'_>,
-        x: &[f64],
-        y: &[f64],
-        s: &[f64],
-    ) -> Self {
-        let x = equilibrated.unscale_x(x);
-        let y = equilibrated.unscale_y(y);
-        let s = equilibrated.unscale_s(s);
-        let bty = dot(problem.b(), &y);
-        let ctx = dot(problem.c(), &x);
-        Self { x, y, s, bty, ctx }
+impl Certificate {
+    pub(crate) fn into_point(self, problem: &Problem) -> (SolverStatus, Point) {
+        match self {
+            Self::Primal(y) => (
+                SolverStatus::PrimalInfeasible,
+                Point {
+                    x: vec![f64::NAN; problem.variable_count()],
+                    y,
+                    s: vec![f64::NAN; problem.constraint_count()],
+                },
+            ),
+            Self::Dual { x, s } => (
+                SolverStatus::DualInfeasible,
+                Point {
+                    x,
+                    y: vec![f64::NAN; problem.constraint_count()],
+                    s,
+                },
+            ),
+        }
     }
 
-    /// Lemma "tau_kappa_cond": a certificate once `kappa / tau` exceeds the
-    /// gate and the ray's violations are negligible.
-    pub(crate) fn into_certificate(
-        self,
-        problem: &Problem,
-        settings: &Settings,
-        ktratio: f64,
-    ) -> Option<Certificate> {
+    pub(crate) fn primal(problem: &Problem, settings: &Settings, y: Vec<f64>) -> Option<Self> {
         CertificateWorkspace {
-            ray: self,
+            y,
             ..Default::default()
         }
-        .take_certificate(problem, settings, ktratio)
+        .check_primal(problem, settings)
+    }
+
+    pub(crate) fn dual(problem: &Problem, settings: &Settings, x: Vec<f64>) -> Option<Self> {
+        let s = crate::linear_algebra::matmul(problem.a(), &x)
+            .into_iter()
+            .map(|a| -a)
+            .collect();
+        CertificateWorkspace {
+            x,
+            s,
+            ..Default::default()
+        }
+        .check_dual(problem, settings)
     }
 }
 
-/// Reuse candidate coordinates and matrix products until a certificate is accepted.
+/// Scratch for equality residuals and homogeneous rays. Only the iterative
+/// solver has to lift a candidate from reduced coordinates.
 #[derive(Default)]
-pub(crate) struct CertificateWorkspace {
-    ray: Ray,
+pub(crate) struct CertificateWorkspace<'a> {
+    original: Option<(&'a Problem, &'a Reduction)>,
+    x: Vec<f64>,
+    y: Vec<f64>,
+    s: Vec<f64>,
     products: Products,
 }
 
-impl CertificateWorkspace {
-    /// Form and check the equality certificate candidate (r_x, -r_y, 0).
+impl CertificateWorkspace<'_> {
     pub(crate) fn certificate_from_residual(
         &mut self,
         problem: &Problem,
@@ -275,54 +279,90 @@ impl CertificateWorkspace {
         residual: &[f64],
     ) -> Option<Certificate> {
         let (rx, ry) = residual.split_at(problem.variable_count());
-        equilibrated.unscale_x_into(rx, 1.0, &mut self.ray.x);
-        equilibrated.unscale_y_into(ry, -1.0, &mut self.ray.y);
-        self.ray.s.resize(problem.constraint_count(), 0.0);
-        self.ray.s.fill(0.0);
-        self.ray.bty = dot(problem.b(), &self.ray.y);
-        self.ray.ctx = dot(problem.c(), &self.ray.x);
-        // The residual supplies a candidate directly, without a homogeneous ratio gate.
-        self.take_certificate(problem, settings, f64::INFINITY)
+        equilibrated.unscale_x_into(rx, 1.0, &mut self.x);
+        equilibrated.unscale_y_into(ry, -1.0, &mut self.y);
+        self.s.resize(problem.constraint_count(), 0.0);
+        self.s.fill(0.0);
+        self.check(problem, settings)
     }
 
-    pub(crate) fn take_certificate(
-        &mut self,
-        problem: &Problem,
-        settings: &Settings,
-        ktratio: f64,
-    ) -> Option<Certificate> {
-        let ray = &self.ray;
-        if ktratio <= settings.certificate_ktratio {
+    fn check(&mut self, problem: &Problem, settings: &Settings) -> Option<Certificate> {
+        // Fixing a variable changes the linear cost in a QP. A negative
+        // reduced slope need not be a negative slope in the original QP.
+        let problem = if let Some((original, map)) = self.original {
+            self.x = map.expand_ray(original, &self.x);
+            self.y = map.expand_certificate(original, &self.y);
+            self.s = map.expand_slack_ray(original, &self.s);
+            original
+        } else {
+            problem
+        };
+        self.check_primal(problem, settings)
+            .or_else(|| self.check_dual(problem, settings))
+    }
+
+    fn check_primal(&mut self, problem: &Problem, settings: &Settings) -> Option<Certificate> {
+        let slope = -dot(problem.b(), &self.y);
+        if !slope.is_finite() || slope <= settings.tol_infeas_abs {
             return None;
         }
-        if ray.bty < -settings.tol_infeas_abs {
-            matrix_transpose_mul_into(problem.a(), &ray.y, &mut self.products.aty);
-            let aty = &self.products.aty;
-            let pinfeas = norm(aty) / ray.bty.abs().max(norm(&ray.y)).max(RECOVERY_EPS);
-            if pinfeas < settings.tol_infeas_rel {
-                return Some(Certificate::Primal(std::mem::take(&mut self.ray)));
+        let mut valid = |y: &[f64], slope: f64| {
+            matrix_transpose_mul_into(problem.a(), y, &mut self.products.aty);
+            let scale = slope.max(norm(y)).max(RECOVERY_EPS);
+            scale.is_finite() && norm(&self.products.aty) / scale < settings.tol_infeas_rel
+        };
+        if !valid(&self.y, slope) {
+            return None;
+        }
+        // Normalization can lose cancellation in A'y. Verify the returned ray too.
+        if slope != 1.0 {
+            for v in &mut self.y {
+                *v /= slope;
+            }
+            if !valid(&self.y, 1.0)
+                || (dot(problem.b(), &self.y) + 1.0).abs() > settings.tol_infeas_rel
+            {
+                return None;
             }
         }
-        if ray.ctx < -settings.tol_infeas_abs {
-            matmul_into(problem.a(), &ray.x, &mut self.products.ax);
-            if let Some(p) = problem.p() {
-                symmetric_mul_into(p, &ray.x, &mut self.products.px);
-            } else {
-                self.products.px.resize(problem.variable_count(), 0.0);
-                self.products.px.fill(0.0);
+        Some(Certificate::Primal(std::mem::take(&mut self.y)))
+    }
+
+    fn check_dual(&mut self, problem: &Problem, settings: &Settings) -> Option<Certificate> {
+        let slope = -dot(problem.c(), &self.x);
+        if !slope.is_finite() || slope <= settings.tol_infeas_abs {
+            return None;
+        }
+        let mut valid = |x: &[f64], s: &[f64], slope: f64| {
+            let norm_x = norm(x);
+            let scale = slope.max(norm_x + norm(s)).max(RECOVERY_EPS);
+            matmul_into(problem.a(), x, &mut self.products.ax);
+            crate::linear_algebra::add_assign(&mut self.products.ax, s);
+            let residual = norm(&self.products.ax) / scale;
+            if !scale.is_finite() || !residual.is_finite() || residual >= settings.tol_infeas_rel {
+                return false;
             }
-            let ax = &mut self.products.ax;
-            let px = &self.products.px;
-            let norm_x = norm(&ray.x);
-            crate::linear_algebra::add_assign(ax, &ray.s);
-            let violation = norm(ax);
-            let dinfeas = (violation / ray.ctx.abs().max(norm_x + norm(&ray.s)).max(RECOVERY_EPS))
-                .max(norm(px) / ray.ctx.abs().max(norm_x).max(RECOVERY_EPS));
-            if dinfeas < settings.tol_infeas_rel {
-                return Some(Certificate::Dual(std::mem::take(&mut self.ray)));
+            let Some(p) = problem.p() else { return true };
+            symmetric_mul_into(p, x, &mut self.products.px);
+            norm(&self.products.px) / slope.max(norm_x).max(RECOVERY_EPS) < settings.tol_infeas_rel
+        };
+        if !valid(&self.x, &self.s, slope) {
+            return None;
+        }
+        if slope != 1.0 {
+            for v in self.x.iter_mut().chain(&mut self.s) {
+                *v /= slope;
+            }
+            if !valid(&self.x, &self.s, 1.0)
+                || (dot(problem.c(), &self.x) + 1.0).abs() > settings.tol_infeas_rel
+            {
+                return None;
             }
         }
-        None
+        Some(Certificate::Dual {
+            x: std::mem::take(&mut self.x),
+            s: std::mem::take(&mut self.s),
+        })
     }
 }
 
@@ -339,12 +379,20 @@ pub(crate) struct Recovery<'a> {
 }
 
 /// Original-data mapping and its buffers, present only after presolve reduction.
-struct PresolveRecovery<'a> {
+pub(crate) struct PresolveRecovery<'a> {
     problem: &'a Problem,
-    presolved: &'a Presolved,
-    cone: &'a CompositeCone,
-    workspace: presolve::RecoveryWorkspace,
-    slack: Vec<f64>,
+    presolved: &'a Reduction,
+    point: Point,
+}
+
+impl<'a> PresolveRecovery<'a> {
+    pub(crate) fn new(problem: &'a Problem, presolved: &'a Reduction, fixed: &Point) -> Self {
+        Self {
+            problem,
+            presolved,
+            point: fixed.clone(),
+        }
+    }
 }
 
 impl<'a> Recovery<'a> {
@@ -352,22 +400,20 @@ impl<'a> Recovery<'a> {
         problem: &'a Problem,
         equilibrated: &'a EquilibratedProblem<'a>,
         cone: &CompositeCone,
-        original: Option<(&'a Problem, &'a Presolved, &'a CompositeCone)>,
+        presolve: Option<PresolveRecovery<'a>>,
     ) -> Self {
         Self {
             problem,
             equilibrated,
             nu: cone.barrier_parameter(),
-            presolve: original.map(|(problem, presolved, cone)| PresolveRecovery {
-                problem,
-                presolved,
-                cone,
-                workspace: presolved.recovery_workspace(),
-                slack: Vec::new(),
-            }),
+            norms: DataNorms::new(presolve.as_ref().map_or(problem, |p| p.problem)),
+            presolve,
             products: Products::default(),
-            norms: DataNorms::new(original.map_or(problem, |(problem, _, _)| problem)),
-            point: Point::default(),
+            point: Point {
+                x: Vec::new(),
+                y: Vec::new(),
+                s: Vec::new(),
+            },
             metrics: ConvergenceMetrics {
                 ktratio: 0.0,
                 measures: Measures::nan(),
@@ -403,51 +449,59 @@ impl<'a> Recovery<'a> {
         self.equilibrated
             .unscale_s_into(s, inverse_tau, &mut point.s);
 
-        let (problem, x, y, s) = match &mut self.presolve {
-            Some(presolve) => {
-                let (x, y) = presolve.presolved.expand_point_into(
-                    &point.x,
-                    &point.y,
-                    &mut presolve.workspace,
-                );
-                self.products.update(presolve.problem, x, y);
-                presolve.presolved.expand_s_into(
-                    presolve.problem,
-                    presolve.cone,
-                    &point.s,
-                    &self.products.ax,
-                    &mut presolve.slack,
-                );
-                (presolve.problem, x, y, presolve.slack.as_slice())
+        let (problem, point, presolved) = match &mut self.presolve {
+            Some(p) => {
+                p.presolved.expand_point(point, &mut p.point);
+                (p.problem, &mut p.point, Some(p.presolved))
             }
-            None => {
-                self.products.update(self.problem, &point.x, &point.y);
-                (
-                    self.problem,
-                    point.x.as_slice(),
-                    point.y.as_slice(),
-                    point.s.as_slice(),
-                )
-            }
+            None => (self.problem, point, None),
         };
         self.metrics = ConvergenceMetrics {
-            measures: Measures::from_products(problem, x, y, s, &self.products, self.norms),
+            measures: self.products.measure(problem, point, presolved, self.norms),
             ktratio,
         };
         &self.metrics
     }
 
-    pub(crate) fn presolve_mapping(&self) -> Option<(&Problem, &Presolved)> {
-        self.presolve.as_ref().map(|p| (p.problem, p.presolved))
+    pub(crate) fn certificates(&self) -> CertificateWorkspace<'a> {
+        CertificateWorkspace {
+            original: self.presolve.as_ref().map(|p| (p.problem, p.presolved)),
+            ..Default::default()
+        }
     }
 
-    /// Return the original-coordinate point and the measures computed for it.
-    pub(crate) fn into_point_and_measures(mut self) -> (Point, Measures) {
-        if let Some(presolve) = self.presolve {
-            (self.point.x, self.point.y) = presolve.workspace.into_recovered_xy();
-            self.point.s = presolve.slack;
+    pub(crate) fn termination_after_step(
+        &self,
+        state: &State,
+        settings: &Settings,
+    ) -> Option<Termination> {
+        let certificate = if self.metrics.ktratio > settings.certificate_ktratio {
+            let mut candidate = self.certificates();
+            candidate.x = self.equilibrated.unscale_x(state.x());
+            candidate.y = self.equilibrated.unscale_y(state.y());
+            candidate.s = self.equilibrated.unscale_s(state.s());
+            candidate.check(self.problem, settings)
+        } else {
+            None
+        };
+        self.metrics.termination(settings, certificate)
+    }
+
+    /// Return the point or certificate and its measures in original coordinates.
+    pub(crate) fn finish(mut self, termination: Termination) -> (SolverStatus, Point, Measures) {
+        match termination {
+            Termination::Point(status) => {
+                if let Some(presolve) = self.presolve {
+                    self.point = presolve.point;
+                }
+                (status, self.point, self.metrics.measures)
+            }
+            Termination::Certificate(certificate) => {
+                let (status, point) = certificate
+                    .into_point(self.presolve.as_ref().map_or(self.problem, |p| p.problem));
+                (status, point, Measures::nan())
+            }
         }
-        (self.point, self.metrics.measures)
     }
 }
 
@@ -458,8 +512,7 @@ fn infinity_norm(vector: &[f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::linear_algebra::matmul;
-    use crate::{Cone, CscMatrix, WarmStart, presolve::PresolveOutcome};
+    use crate::{Cone, CscMatrix, WarmStart, presolve::Outcome};
 
     fn lp(a: Vec<f64>, rows: usize, b: Vec<f64>, c: Vec<f64>) -> Problem {
         let columns = c.len();
@@ -483,9 +536,12 @@ mod tests {
             vec![Cone::Nonnegative(2)],
         )
         .unwrap();
-        let x = [1.0, 2.0];
-        let ax = matmul(problem.a(), &x);
-        let measures = Measures::new(&problem, &x, &[3.0, 4.0], &[5.0, 6.0], ax);
+        let mut point = Point {
+            x: vec![1.0, 2.0],
+            y: vec![3.0, 4.0],
+            s: vec![5.0, 6.0],
+        };
+        let measures = Measures::new(&problem, &mut point, None);
         assert_eq!(measures.pres, 9.0);
         assert_eq!(measures.dres, 20.0);
         assert_eq!(measures.primal_scale, 7.0);
@@ -500,103 +556,88 @@ mod tests {
     #[test]
     fn large_nullspace_iterates_do_not_relax_stationarity() {
         let problem = lp(vec![1.0, -1.0], 2, vec![0.0, 0.0], vec![1e-4]);
-        let small = Measures::new(
-            &problem,
-            &[0.0],
-            &[1.0, 1.0],
-            &[0.0, 0.0],
-            matmul(problem.a(), &[0.0]),
-        );
-        let large = Measures::new(
-            &problem,
-            &[0.0],
-            &[1e10, 1e10],
-            &[0.0, 0.0],
-            matmul(problem.a(), &[0.0]),
-        );
+        let measures = |y| {
+            let mut point = Point {
+                x: vec![0.0],
+                y,
+                s: vec![0.0, 0.0],
+            };
+            Measures::new(&problem, &mut point, None)
+        };
+        let small = measures(vec![1.0, 1.0]);
+        let large = measures(vec![1e10, 1e10]);
         assert_eq!(small.dres, large.dres);
         assert_eq!(small.dual_scale, large.dual_scale);
         assert!(large.score(1e-8, 1e-8, 1e-8) > 1.0);
-        let invalid = Measures::new(
-            &problem,
-            &[0.0],
-            &[f64::NAN, 1.0],
-            &[0.0, 0.0],
-            matmul(problem.a(), &[0.0]),
-        );
+        let invalid = measures(vec![f64::NAN, 1.0]);
         assert_eq!(invalid.score(1e-8, 1e-8, 1e-8), f64::INFINITY);
     }
 
     #[test]
     fn presolved_acceptance_uses_original_equation_scales() {
-        // Eliminating x0 from x0 + 1e6*x1 = 0 changes the objective scale
-        // from 1 to 1e6. A stationarity defect of 1e-4 must not be hidden by it.
+        // At x0 = x1 = 1e6, the gradient of (x0-x1)^2 / 2 vanishes.
+        // Fixing x0 splits it into two large terms in the reduced problem.
+        // Their scale must not hide a stationarity defect of 1e-4.
         let problem = Problem::new(
             Some(
                 crate::linear_algebra::test_matrix(
                     3,
                     3,
-                    vec![0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 0.0, 1.0, 2.0],
+                    vec![1.0, -1.0, 0.0, -1.0, 1.0, 0.0, 0.0, 0.0, 1.0],
                 )
                 .unwrap(),
             ),
-            vec![1.0, 0.0, 0.0],
+            vec![0.0, 0.0, 0.0],
             crate::linear_algebra::test_matrix(
                 4,
                 3,
-                vec![1.0, 1e6, 0.0, 0.0, 1.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0],
+                vec![1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0],
             )
             .unwrap(),
-            vec![0.0, 1.0, 0.0, 0.0],
+            vec![1e6, 1e6, 0.0, 0.0],
             vec![Cone::Zero(1), Cone::Nonnegative(3)],
         )
         .unwrap();
-        let PresolveOutcome::Reduced(presolved) = presolve::presolve(&problem, None).unwrap()
+        let presolved = Reduction::new(&problem).unwrap();
+        let Outcome::Reduced {
+            problem: reduced_problem,
+            fixed,
+        } = presolved.apply(&problem, &Settings::default())
         else {
-            panic!("expected singleton substitution");
+            panic!("expected singleton substitution")
         };
-        assert_eq!(presolved.problem().variable_count(), 2);
-        let cone = CompositeCone::new(presolved.problem()).unwrap();
-        let WarmStart { x, y, s } = presolved.reduce_warm_start(
-            &cone,
-            &WarmStart {
-                x: vec![-1e6, 1.0, 0.0],
-                y: vec![-1.0, 1e6 - 2.0 + 1e-4, 0.0, 1e6 - 1.0 + 1e-4],
-                s: vec![0.0, 0.0, 1.0, 0.0],
-            },
-        );
+        assert_eq!(reduced_problem.variable_count(), 2);
+        let cone = CompositeCone::new(&reduced_problem).unwrap();
+        let warm = WarmStart {
+            x: vec![1e6, 1e6, 0.0],
+            y: vec![0.0, 1e-4, 0.0, 1e-4],
+            s: vec![0.0, 0.0, 1e6, 0.0],
+        };
+        let WarmStart { x, y, s } = presolved.reduce_warm_start(&warm);
         let settings = Settings {
             ruiz_iters: 0,
             ..Settings::default()
         };
-        let equilibrated = EquilibratedProblem::new(
-            presolved.problem(),
-            &crate::cone::CompositeCone::new(presolved.problem()).unwrap(),
-            &settings,
-        )
-        .unwrap();
+        let scaling = crate::ruiz::Equilibration::new(&reduced_problem, &cone, &settings).unwrap();
+        let equilibrated = scaling.view(&reduced_problem);
         let state = State::new(x, s, y, 1.0).unwrap();
         let sy = dot(state.s(), state.y());
-        let mut reduced = Recovery::new(presolved.problem(), &equilibrated, &cone, None);
+        let mut reduced = Recovery::new(&reduced_problem, &equilibrated, &cone, None);
         assert!(reduced.update(&state, sy).is_solved(&settings));
 
-        let original_cone = CompositeCone::new(&problem).unwrap();
         let mut recovery = Recovery::new(
-            presolved.problem(),
+            &reduced_problem,
             &equilibrated,
             &cone,
-            Some((&problem, &presolved, &original_cone)),
+            Some(PresolveRecovery::new(&problem, &presolved, &fixed)),
         );
         for _ in 0..2 {
             let metrics = recovery.update(&state, sy);
             assert!(!metrics.is_solved(&settings));
             assert!(metrics.measures.dres / metrics.measures.dual_scale > 1e-6);
         }
-        let (point, _) = recovery.into_point_and_measures();
-        let (x, y) = presolved.expand_point(state.x(), state.y());
-        let ax = matmul(problem.a(), &x);
-        let s = presolved.expand_s_from_ax(&problem, &original_cone, state.s(), &ax);
-        assert_eq!((point.x, point.y, point.s), (x, y, s));
+        let (_, point, _) = recovery.finish(Termination::Point(SolverStatus::Solved));
+        assert_eq!((point.x, point.y, point.s), (warm.x, warm.y, warm.s));
     }
 
     #[test]
@@ -628,15 +669,8 @@ mod tests {
         assert!(metrics.is_solved(&settings));
         metrics.ktratio = f64::INFINITY;
         assert!(metrics.is_solved(&settings)); // No solved-status homogeneous gate.
-        let ray = Ray {
-            x: vec![],
-            y: vec![],
-            s: vec![],
-            bty: -1.0,
-            ctx: 0.0,
-        };
         assert!(matches!(
-            metrics.termination(&settings, Some(Certificate::Primal(ray))),
+            metrics.termination(&settings, Some(Certificate::Primal(vec![]))),
             Some(Termination::Certificate(Certificate::Primal(_)))
         ));
         assert!(matches!(
@@ -663,12 +697,13 @@ mod tests {
                 ruiz_iters,
                 ..Settings::default()
             };
-            let equilibrated = EquilibratedProblem::new(
+            let scaling = crate::ruiz::Equilibration::new(
                 &problem,
                 &crate::cone::CompositeCone::new(&problem).unwrap(),
                 &settings,
             )
             .unwrap();
+            let equilibrated = scaling.view(&problem);
             let mut workspace = CertificateWorkspace::default();
             for residual in [[-1.0, -2.0], [-3.0, -1.0]] {
                 assert!(
@@ -685,7 +720,7 @@ mod tests {
             ) else {
                 panic!("expected a primal certificate");
             };
-            let Some(Certificate::Dual(dual)) = workspace.certificate_from_residual(
+            let Some(Certificate::Dual { x, s }) = workspace.certificate_from_residual(
                 &problem,
                 &equilibrated,
                 &settings,
@@ -698,56 +733,62 @@ mod tests {
                     .certificate_from_residual(&problem, &equilibrated, &settings, &[-2.0, -3.0])
                     .is_none()
             );
-            assert_eq!(primal.y, equilibrated.unscale_y(&[-1.0]));
-            assert_eq!(dual.x, equilibrated.unscale_x(&[1.0]));
-            assert_eq!(primal.s, [0.0]);
-            assert_eq!(dual.s, [0.0]);
-            assert_eq!(primal.bty, 2.0 * primal.y[0]);
-            assert_eq!(dual.ctx, -2.0 * dual.x[0]);
+            assert_eq!(primal, [-0.5]);
+            assert_eq!(x, [0.5]);
+            assert_eq!(s, [0.0]);
         }
     }
 
     #[test]
     fn cpo3_dual_certificate_uses_supplied_slack_and_sum_of_norms() {
         let problem = lp(vec![-1.0], 1, vec![0.0], vec![-1.0]);
-        let equilibrated = EquilibratedProblem::new(
-            &problem,
-            &crate::cone::CompositeCone::new(&problem).unwrap(),
-            &crate::Settings {
-                ruiz_iters: 0,
-                ..crate::Settings::default()
-            },
-        )
-        .unwrap();
-        let settings = Settings::default();
-        let ray = Ray::new(&problem, &equilibrated, &[1.0], &[0.0], &[2.0]);
-        assert!(
-            ray.into_certificate(&problem, &settings, f64::INFINITY)
-                .is_none()
-        );
-        let ray = Ray::new(&problem, &equilibrated, &[1.0], &[0.0], &[2.0]);
-        assert!(matches!(
-            ray.into_certificate(
-                &problem,
-                &Settings {
-                    tol_infeas_rel: 0.34,
-                    ..settings.clone()
-                },
-                f64::INFINITY
-            ),
-            Some(Certificate::Dual(_))
-        ));
-        let ray = Ray::new(&problem, &equilibrated, &[1.0], &[0.0], &[1.0]);
-        assert!(
-            ray.into_certificate(&problem, &settings, settings.certificate_ktratio)
-                .is_none()
-        );
-        let ray = Ray::new(&problem, &equilibrated, &[1.0], &[0.0], &[1.0]);
-        let Some(Certificate::Dual(ray)) = ray.into_certificate(&problem, &settings, f64::INFINITY)
-        else {
+        let mut candidate = CertificateWorkspace {
+            x: vec![1.0],
+            y: vec![0.0],
+            s: vec![2.0],
+            ..Default::default()
+        };
+        assert!(candidate.check(&problem, &Settings::default()).is_none());
+        let loose = Settings {
+            tol_infeas_rel: 0.34,
+            ..Settings::default()
+        };
+        let Some(Certificate::Dual { s, .. }) = candidate.check(&problem, &loose) else {
             panic!("expected a dual infeasibility certificate");
         };
-        assert_eq!(ray.s, vec![1.0]);
+        assert_eq!(s, vec![2.0]);
+    }
+
+    #[test]
+    fn homogeneous_ray_requires_strict_ratio_gate() {
+        let problem = lp(vec![-1.0], 1, vec![0.0], vec![-1.0]);
+        let cone = CompositeCone::new(&problem).unwrap();
+        let scaling = crate::ruiz::Equilibration::default();
+        let equilibrated = scaling.view(&problem);
+        let mut recovery = Recovery::new(&problem, &equilibrated, &cone, None);
+        let settings = Settings::default();
+        let state = State::new(vec![1.0], vec![1.0], vec![1.0], 1.0).unwrap();
+        recovery.update(&state, settings.certificate_ktratio);
+        assert!(recovery.termination_after_step(&state, &settings).is_none());
+        recovery.update(&state, settings.certificate_ktratio + 1.0);
+        assert!(matches!(
+            recovery.termination_after_step(&state, &settings),
+            Some(Termination::Certificate(Certificate::Dual { .. }))
+        ));
+    }
+
+    #[test]
+    fn reject_inaccurate_direct_certificate() {
+        let p = Problem::new(
+            None,
+            vec![0.0],
+            crate::linear_algebra::test_matrix(2, 1, vec![7e9, 17e9]).unwrap(),
+            vec![0.0, -1.0],
+            vec![Cone::Zero(1), Cone::Nonnegative(1)],
+        )
+        .unwrap();
+        let y = vec![-17.0 / 7.0, 1.0];
+        assert!(Certificate::primal(&p, &Settings::default(), y).is_none());
     }
 
     #[test]
@@ -760,15 +801,8 @@ mod tests {
             vec![Cone::Nonnegative(1)],
         )
         .unwrap();
-        let equilibrated = EquilibratedProblem::new(
-            &problem,
-            &crate::cone::CompositeCone::new(&problem).unwrap(),
-            &crate::Settings {
-                ruiz_iters: 0,
-                ..crate::Settings::default()
-            },
-        )
-        .unwrap();
+        let scaling = crate::ruiz::Equilibration::default();
+        let equilibrated = scaling.view(&problem);
         let state = State::new(vec![0.25], vec![0.5], vec![1.0], 1.0).unwrap();
 
         let cone = CompositeCone::new(&problem).unwrap();
@@ -776,7 +810,7 @@ mod tests {
         let metrics = recovery.update(&state, dot(state.s(), state.y()));
         // The equality-derived slack would be b - A x = 0.75.
         assert_eq!(metrics.measures.pres, 0.25);
-        let (point, _) = recovery.into_point_and_measures();
+        let (_, point, _) = recovery.finish(Termination::Point(SolverStatus::Solved));
         assert_eq!(point.s, [0.5]);
     }
 }

@@ -3,8 +3,7 @@
 //! The interior-point method reaches cones only through [`CompositeCone`], which
 //! forwards each operation to the [`ConeKernel`] of every block. To add a cone,
 //! implement [`ConeKernel`] in its own file, then register it in this file: a
-//! [`Cone`] variant with its name and dimensions, a [`SupportedCone`] variant,
-//! and its presolve conversions.
+//! [`Cone`] variant with its name and dimensions and a [`SupportedCone`] variant.
 
 mod composite;
 mod kernel;
@@ -12,8 +11,6 @@ mod nonnegative;
 mod scaling;
 mod second_order;
 mod zero;
-
-use ::presolve as native;
 
 pub(crate) use composite::{CompositeCone, CompositeConeError};
 use kernel::{BlockScaling, ConeKernel};
@@ -79,41 +76,6 @@ impl Cone {
             _ => return None,
         })
     }
-
-    /// How this block is expressed to the native presolver.
-    pub(crate) fn presolve_form(&self) -> PresolveForm {
-        match *self {
-            Self::Zero(_) => PresolveForm::Equality,
-            Self::Nonnegative(_) => PresolveForm::UpperBound,
-            Self::SecondOrder(dim) => PresolveForm::Conic(native::problem::Cone::SecondOrder(dim)),
-            Self::PositiveSemidefinite(order) => {
-                PresolveForm::Conic(native::problem::Cone::PositiveSemidefinite { order })
-            }
-        }
-    }
-
-    /// Convert a cone block emitted by the native presolver.
-    pub(crate) fn from_presolve(cone: native::problem::Cone) -> Option<Self> {
-        Some(match cone {
-            native::problem::Cone::Zero(dim) => Self::Zero(dim),
-            native::problem::Cone::Nonnegative(dim) => Self::Nonnegative(dim),
-            native::problem::Cone::SecondOrder(dim) => Self::SecondOrder(dim),
-            native::problem::Cone::PositiveSemidefinite { order } => {
-                Self::PositiveSemidefinite(order)
-            }
-            _ => return None,
-        })
-    }
-}
-
-/// How a cone block crosses the native presolve boundary.
-pub(crate) enum PresolveForm {
-    /// Each row is the linear equality `(Ax)_i = b_i`.
-    Equality,
-    /// Each row is the linear inequality `(Ax)_i <= b_i`.
-    UpperBound,
-    /// The block passes through as one native cone.
-    Conic(native::problem::Cone),
 }
 
 /// The implemented cones, one variant per implementation file.

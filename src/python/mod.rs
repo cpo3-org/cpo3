@@ -1,7 +1,7 @@
 mod settings;
 mod solution;
 
-use solution::{PySolution, PySolutionInfo};
+use solution::{PySolution, PySolutionInfo, warm_start_from_python};
 
 #[cfg(feature = "io")]
 use std::path::PathBuf;
@@ -15,19 +15,13 @@ use pyo3::{
     types::PyAny,
 };
 
-use crate::{Cone, CscMatrix, LinearSolver, Problem, SolveError, WarmStart, solve_from};
+use crate::{Cone, CscMatrix, LinearSolver, Problem, SolveError, Solver, Update, solve_from};
 
 type PyCscParts<'py> = (
     usize,
     usize,
     PyReadonlyArray1<'py, usize>,
     PyReadonlyArray1<'py, usize>,
-    PyReadonlyArray1<'py, f64>,
-);
-
-type PyWarmStart<'py> = (
-    PyReadonlyArray1<'py, f64>,
-    PyReadonlyArray1<'py, f64>,
     PyReadonlyArray1<'py, f64>,
 );
 
@@ -155,31 +149,114 @@ fn parse_cone(name: &str, parameter: usize) -> PyResult<Cone> {
         .ok_or_else(|| PyValueError::new_err(format!("unknown cone type {name:?}")))
 }
 
+fn solve_error(error: SolveError) -> PyErr {
+    match error {
+        SolveError::Problem(error) => PyValueError::new_err(error.to_string()),
+        SolveError::InvalidSetting(error) => PyValueError::new_err(error),
+        SolveError::Unimplemented(error) => PyNotImplementedError::new_err(error),
+        error => PyRuntimeError::new_err(error.to_string()),
+    }
+}
+
 #[pyfunction(name = "_solve")]
-#[pyo3(signature = (problem, settings, *, warm_start = None))]
+#[pyo3(signature = (problem, settings, *, presolve = true, warm_start = None))]
 fn solve_py(
     py: Python<'_>,
     problem: &PyProblem,
     settings: &Bound<'_, PyAny>,
-    warm_start: Option<PyWarmStart<'_>>,
+    presolve: bool,
+    warm_start: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<PySolution> {
     let settings = settings::from_python(settings)?;
-    // The frozen Python problem stays borrowed for this synchronous detach.
     let problem = &problem.inner;
-    let warm = match warm_start {
-        Some((x, y, s)) => Some(WarmStart {
-            x: array_slice(&x, "warm_start x")?.to_vec(),
-            y: array_slice(&y, "warm_start y")?.to_vec(),
-            s: array_slice(&s, "warm_start s")?.to_vec(),
-        }),
-        None => None,
-    };
+    let warm = warm_start.map(warm_start_from_python).transpose()?;
+    let inner = py
+        .detach(move || solve_from(problem, &settings, warm.as_deref(), presolve))
+        .map_err(solve_error)?;
+    Ok(PySolution { inner })
+}
 
-    match py.detach(move || solve_from(problem, &settings, warm.as_ref())) {
-        Ok(solution) => Ok(PySolution { inner: solution }),
-        Err(SolveError::InvalidSetting(error)) => Err(PyValueError::new_err(error)),
-        Err(SolveError::Unimplemented(error)) => Err(PyNotImplementedError::new_err(error)),
-        Err(error) => Err(PyRuntimeError::new_err(error.to_string())),
+/// Serialize operations on the same instance while allowing independent
+/// solvers to run concurrently without the GIL.
+#[pyclass(name = "_Solver", module = "cpo3.bindings", frozen)]
+struct PySolver {
+    inner: std::sync::Mutex<Solver>,
+}
+
+impl PySolver {
+    fn with_solver<T: Send>(
+        &self,
+        py: Python<'_>,
+        f: impl FnOnce(&mut Solver) -> PyResult<T> + Send,
+    ) -> PyResult<T> {
+        py.detach(|| {
+            let mut solver = self
+                .inner
+                .lock()
+                .map_err(|_| PyRuntimeError::new_err("solver lock poisoned"))?;
+            f(&mut solver)
+        })
+    }
+}
+
+#[pymethods]
+impl PySolver {
+    #[new]
+    #[pyo3(signature = (problem, settings, *, presolve = false, equilibrate = true))]
+    fn new(
+        py: Python<'_>,
+        problem: &PyProblem,
+        settings: &Bound<'_, PyAny>,
+        presolve: bool,
+        equilibrate: bool,
+    ) -> PyResult<Self> {
+        let new = if presolve {
+            Solver::with_presolve
+        } else {
+            Solver::new
+        };
+        let mut settings = settings::from_python(settings)?;
+        if !equilibrate {
+            settings.ruiz_iters = 0;
+        }
+        let problem = &problem.inner;
+        let solver = py
+            .detach(|| new(problem.clone(), settings))
+            .map_err(solve_error)?;
+        Ok(Self {
+            inner: std::sync::Mutex::new(solver),
+        })
+    }
+
+    #[pyo3(signature = (p, c, a, b))]
+    fn update(
+        &self,
+        py: Python<'_>,
+        p: Option<PyCscParts<'_>>,
+        c: Option<PyReadonlyArray1<'_, f64>>,
+        a: Option<PyCscParts<'_>>,
+        b: Option<PyReadonlyArray1<'_, f64>>,
+    ) -> PyResult<()> {
+        let update = Update {
+            p: p.map(matrix_from_parts).transpose()?,
+            c: c.as_ref()
+                .map(|v| array_slice(v, "c").map(<[_]>::to_vec))
+                .transpose()?,
+            a: a.map(matrix_from_parts).transpose()?,
+            b: b.as_ref()
+                .map(|v| array_slice(v, "b").map(<[_]>::to_vec))
+                .transpose()?,
+        };
+        self.with_solver(py, |solver| solver.update(update).map_err(solve_error))
+    }
+
+    #[pyo3(signature = (*, warm_start=None))]
+    fn solve(&self, py: Python<'_>, warm_start: Option<&Bound<'_, PyAny>>) -> PyResult<PySolution> {
+        let warm = warm_start.map(warm_start_from_python).transpose()?;
+        self.with_solver(py, |solver| {
+            let inner = solver.solve_from(warm.as_deref()).map_err(solve_error)?;
+            Ok(PySolution { inner })
+        })
     }
 }
 
@@ -213,6 +290,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     settings::register(module)?;
     module.add_function(wrap_pyfunction!(linear_solver_available, module)?)?;
     module.add_class::<PyProblem>()?;
+    module.add_class::<PySolver>()?;
     module.add_class::<PySolution>()?;
     module.add_class::<PySolutionInfo>()?;
     module.add_function(wrap_pyfunction!(solve_py, module)?)?;
