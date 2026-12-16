@@ -228,15 +228,15 @@ impl<'a> ConeScaling<'a> {
         }
     }
 
-    /// Write the Mehrotra second-order correction for the affine slack and
-    /// dual displacements; equality rows of `out` are left unchanged.
-    pub(crate) fn correction(&self, y: &[f64], ds: &[f64], dy: &[f64], out: &mut [f64]) {
+    /// Write the Mehrotra second-order correction, reusing the affine
+    /// displacements as scratch. Equality rows of `out` are left unchanged.
+    pub(crate) fn correction(&self, y: &[f64], ds: &mut [f64], dy: &mut [f64], out: &mut [f64]) {
         for (rows, block_data, kernel) in self.cone.scaling_blocks() {
             kernel.correction(
                 self.block(rows.clone(), block_data),
                 &y[rows.clone()],
-                &ds[rows.clone()],
-                &dy[rows.clone()],
+                &mut ds[rows.clone()],
+                &mut dy[rows.clone()],
                 &mut out[rows],
             );
         }

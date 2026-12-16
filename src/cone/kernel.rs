@@ -171,14 +171,15 @@ pub(super) trait ConeKernel: std::fmt::Debug + Sync {
     fn centering_target(&self, y: &[f64], mu: f64, out: &mut [f64]);
 
     /// Write the Mehrotra second-order correction, in slack coordinates, for
-    /// the affine displacements `ds` and `dy`. `out` starts at `-0.0`, the
-    /// exact additive identity; blocks without complementarity leave it.
+    /// the affine displacements `ds` and `dy`, which may be overwritten.
+    /// `out` starts at `-0.0`, the exact additive identity. Blocks without
+    /// complementarity leave it unchanged.
     fn correction(
         &self,
         scaling: BlockScaling<'_>,
         y: &[f64],
-        ds: &[f64],
-        dy: &[f64],
+        ds: &mut [f64],
+        dy: &mut [f64],
         out: &mut [f64],
     );
 

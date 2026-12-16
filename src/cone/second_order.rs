@@ -32,15 +32,8 @@ impl SecondOrderCone {
         }
     }
 
-    /// Write the stored diagonal `D` of `H` and the data `(eta, w, lambda)`.
-    fn write_scaling(
-        &self,
-        eta: f64,
-        w: &[f64],
-        lambda: &[f64],
-        diagonal: &mut [f64],
-        data: &mut [f64],
-    ) {
+    /// Write the stored diagonal `D` of `H`.
+    fn write_diagonal(&self, eta: f64, w: &[f64], diagonal: &mut [f64]) {
         let eta2 = eta * eta;
         if self.dense {
             diagonal[0] = eta2 * (2.0 * w[0]).mul_add(w[0], -1.0);
@@ -51,11 +44,6 @@ impl SecondOrderCone {
             // D = eta^2 I in H = eta^2 (I + u u' - v v').
             diagonal.fill(eta2);
         }
-        let (scalar, vectors) = data.split_at_mut(1);
-        scalar[0] = eta;
-        let (w_out, lambda_out) = vectors.split_at_mut(w.len());
-        w_out.copy_from_slice(w);
-        lambda_out.copy_from_slice(lambda);
     }
 }
 
@@ -241,9 +229,11 @@ impl ConeKernel for SecondOrderCone {
     }
 
     fn identity_scaling(&self, diagonal: &mut [f64], data: &mut [f64]) {
-        let mut e = vec![0.0; diagonal.len()];
-        e[0] = 1.0;
-        self.write_scaling(1.0, &e, &e, diagonal, data);
+        diagonal.fill(1.0);
+        data[0] = 1.0;
+        let (w, lambda) = data[1..].split_at_mut(diagonal.len());
+        self.unit_point(w);
+        self.unit_point(lambda);
     }
 
     fn margin(&self, v: &[f64]) -> f64 {
@@ -299,8 +289,8 @@ impl ConeKernel for SecondOrderCone {
         let denominator = s0 + y0 + w_scale;
         let root = (s_scale * y_scale).sqrt();
 
-        let mut w = vec![0.0; s.len()]; // w̄ in ECOS notation, §III-C.2
-        let mut lambda = vec![0.0; s.len()]; // λ = W^{-1} s = W z
+        data[0] = eta;
+        let (w, lambda) = data[1..].split_at_mut(s.len());
 
         // Eq. (14), with y₀ = y[0] and y₁ = y[1..]:
         // λ₀ = η (w̄₀ y₀ + ζ)
@@ -344,7 +334,7 @@ impl ConeKernel for SecondOrderCone {
             lambda[i] = ((cs * s[i] + cy * y[i]) / denominator) * root;
         }
         w[0] = (1.0 + dot(&w[1..], &w[1..])).sqrt(); // Force w̄₀² - w̄₁ᵀw̄₁ = 1
-        self.write_scaling(eta, &w, &lambda, diagonal, data);
+        self.write_diagonal(eta, w, diagonal);
     }
 
     fn mul_scaling(&self, scaling: BlockScaling<'_>, v: &[f64], out: &mut [f64]) {
@@ -410,18 +400,17 @@ impl ConeKernel for SecondOrderCone {
         &self,
         scaling: BlockScaling<'_>,
         y: &[f64],
-        ds: &[f64],
-        dy: &[f64],
+        ds: &mut [f64],
+        dy: &mut [f64],
         out: &mut [f64],
     ) {
         let nt = Nt::new(scaling.data);
-        let dim = y.len();
-        // shift = (W^{-1} ds) o (W dy), the affine complementarity residual.
-        let (mut scaled_ds, mut scaled_dy, mut shift) =
-            (vec![0.0; dim], vec![0.0; dim], vec![0.0; dim]);
-        nt.mul_w_inverse(ds, &mut scaled_ds);
-        nt.mul_w(dy, &mut scaled_dy);
-        circ(&scaled_ds, &scaled_dy, &mut shift);
+        // Form shift = (W^{-1} ds) o (W dy), reusing each displacement
+        // as scratch once its scaled value has been written.
+        nt.mul_w_inverse(ds, out);
+        nt.mul_w(dy, ds);
+        circ(out, ds, dy);
+        let shift = dy;
         // out = -W (lambda \ shift), by Clarabel's more stable rearrangement
         // in terms of y.
         let (lambda, w, eta) = (nt.lambda, nt.w, nt.eta);
@@ -454,10 +443,10 @@ impl ConeKernel for SecondOrderCone {
         // r <- r - mu y^{-1}, then add r' (mu (I + P(y)^{-1}))^{-1} r using
         // the eigenvalues of P(y): lambda_k^2 on (1, +-y_1 / ||y_1||) / sqrt(2)
         // for lambda = y_0 +- ||y_1||, and det(y) on the complement.
-        let mut target = vec![0.0; y.len()];
-        self.centering_target(y, mu, &mut target);
-        for (r, t) in residual_out.iter_mut().zip(&target) {
-            *r -= t;
+        let scale = mu / residual(y);
+        residual_out[0] -= scale * y[0];
+        for (r, yi) in residual_out[1..].iter_mut().zip(&y[1..]) {
+            *r += scale * yi;
         }
         let r = &*residual_out;
         let n = norm(&y[1..]);
@@ -693,12 +682,10 @@ mod tests {
             };
             let nt = Nt::new(&data);
             let n = s.len();
-            let ds = (0..n).map(|i| 0.3 * i as f64 - 0.7).collect::<Vec<_>>();
-            let dy = (0..n)
+            let mut ds = (0..n).map(|i| 0.3 * i as f64 - 0.7).collect::<Vec<_>>();
+            let mut dy = (0..n)
                 .map(|i| 0.5 - 0.2 * (i * i) as f64)
                 .collect::<Vec<_>>();
-            let mut out = vec![0.0; n];
-            cone.correction(block, &y, &ds, &dy, &mut out);
             // -W (lambda \ ((W^{-1} ds) o (W dy))), with lambda \ x the
             // solution z of lambda o z = x, i.e. Arw(lambda)^{-1} x.
             let (mut a, mut b, mut shift) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
@@ -722,6 +709,8 @@ mod tests {
             for value in &mut expected {
                 *value = -*value;
             }
+            let mut out = vec![0.0; n];
+            cone.correction(block, &y, &mut ds, &mut dy, &mut out);
             assert_relative_eq!(out, expected, max_relative = 1e-11);
         }
     }

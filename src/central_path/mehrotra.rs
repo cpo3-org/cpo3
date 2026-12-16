@@ -87,7 +87,7 @@ pub(crate) fn predictor_corrector_step(
     let alpha_affine = step_size(state, cone, &ds_p, &dy_p, StepFractions::UNIT)?;
     let sigma = (1.0 - alpha_affine).powi(3);
 
-    let delta = second_order_correction(&scaling, state, &ds_p, &dy_p);
+    let delta = second_order_correction(&scaling, state, ds_p, dy_p);
     let corrector = resolvent.solve_trial(&predictor, sigma * mu_k, Some(delta))?;
     let ds_c = step_to(state.s(), &corrector.s);
     let dy_c = step_to(state.y(), corrector.embedding.y());
@@ -131,11 +131,11 @@ fn step_size(
 fn second_order_correction(
     scaling: &ConeScaling<'_>,
     state: &State,
-    ds: &[f64],
-    dy: &[f64],
+    mut ds: Vec<f64>,
+    mut dy: Vec<f64>,
 ) -> Vec<f64> {
     let mut delta = vec![-0.0; dy.len()];
-    scaling.correction(state.y(), ds, dy, &mut delta);
+    scaling.correction(state.y(), &mut ds, &mut dy, &mut delta);
     delta
 }
 

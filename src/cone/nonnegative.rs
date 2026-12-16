@@ -80,11 +80,11 @@ impl ConeKernel for NonnegativeCone {
         &self,
         _scaling: BlockScaling<'_>,
         y: &[f64],
-        ds: &[f64],
-        dy: &[f64],
+        ds: &mut [f64],
+        dy: &mut [f64],
         out: &mut [f64],
     ) {
-        for (((out, y), ds), dy) in out.iter_mut().zip(y).zip(ds).zip(dy) {
+        for (((out, y), ds), dy) in out.iter_mut().zip(y).zip(ds.iter()).zip(dy.iter()) {
             *out = -(y.recip() * (ds * dy));
         }
     }

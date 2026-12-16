@@ -63,8 +63,8 @@ impl ConeKernel for ZeroCone {
         &self,
         _scaling: BlockScaling<'_>,
         _y: &[f64],
-        _ds: &[f64],
-        _dy: &[f64],
+        _ds: &mut [f64],
+        _dy: &mut [f64],
         _out: &mut [f64],
     ) {
     }

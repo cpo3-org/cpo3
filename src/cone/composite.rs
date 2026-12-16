@@ -450,8 +450,8 @@ mod tests {
         let mut correction = [-0.0; 4];
         scaling.correction(
             &y,
-            &[5.0, 1.0, -2.0, 4.0],
-            &[7.0, 2.0, 3.0, -1.0],
+            &mut [5.0, 1.0, -2.0, 4.0],
+            &mut [7.0, 2.0, 3.0, -1.0],
             &mut correction,
         );
         assert_eq!(correction, [-0.0, -0.5, 6.0, 16.0]);
