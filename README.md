@@ -61,7 +61,7 @@ Requires Python 3.10 or later.
 python -m pip install cpo3==0.0.1
 ```
 
-Solve a quadratic program with the constraint `x[0] + x[1] <= 4`.
+Solve a two-variable quadratic program with upper-bound constraints:
 
 ```python
 import cpo3
@@ -71,13 +71,15 @@ import scipy as sp
 problem = cpo3.Problem(
     P=sp.sparse.eye(2, format="csc"),
     c=np.array([-1.0, -2.0]),
-    A=sp.sparse.csc_matrix([[1.0, 1.0]]),
-    b=np.array([4.0]),
-    cones=[cpo3.NonnegativeCone(1)],
+    A=sp.sparse.eye(2, format="csc"),
+    b=np.array([3.0, 4.0]),
+    cones=[cpo3.NonnegativeCone(2)],
 )
-
 solution = cpo3.solve(problem)
-print(solution.x)  # [1.0, 2.0]
+print(solution.status)
+
+if solution.status == cpo3.SolverStatus.SOLVED:
+    print(solution.x)  # approximately [1.0, 2.0]
 ```
 
 For repeated solves with the same sparsity pattern, use `cpo3.Solver`.
@@ -86,9 +88,9 @@ For repeated solves with the same sparsity pattern, use `cpo3.Solver`.
 solver = cpo3.Solver(problem)
 first = solver.solve()
 
-solver.update(b=[2.0])
+solver.update(b=[0.5, 1.5])
 second = solver.solve(warm_start=first.point)
-print(second.x)  # [0.5, 1.5]
+print(second.x)  # approximately [0.5, 1.5]
 ```
 
 ### Rust

@@ -86,19 +86,20 @@ impl Solver {
 
     /// Cold solve using the prepared problem.
     pub fn solve(&mut self) -> Result<Solution, SolveError> {
-        Context::new(&self.problem, &self.settings, None)?.run(&mut self.workspace)
+        Context::new(&self.problem, &self.settings, None).run(&mut self.workspace)
     }
 
     /// Solve from a warm start in original coordinates.
     pub fn solve_from(&mut self, warm_start: &Point) -> Result<Solution, SolveError> {
-        Context::new(&self.problem, &self.settings, Some(warm_start))?.run(&mut self.workspace)
+        validate_warm_start(&self.problem, warm_start)?;
+        Context::new(&self.problem, &self.settings, Some(warm_start)).run(&mut self.workspace)
     }
 }
 
 /// Solve a problem with presolve. Use [`Solver`] to skip presolve.
 pub fn solve(problem: &Problem, settings: &Settings) -> Result<Solution, SolveError> {
     settings.validate()?;
-    Context::new(problem, settings, None)?.run_once()
+    Context::new(problem, settings, None).run_once()
 }
 
 /// Solve with presolve from a warm start in the original problem coordinates.
@@ -108,7 +109,29 @@ pub fn solve_from(
     warm_start: &Point,
 ) -> Result<Solution, SolveError> {
     settings.validate()?;
-    Context::new(problem, settings, Some(warm_start))?.run_once()
+    validate_warm_start(problem, warm_start)?;
+    Context::new(problem, settings, Some(warm_start)).run_once()
+}
+
+fn validate_warm_start(problem: &Problem, warm: &Point) -> Result<(), SolveError> {
+    if warm.x.len() != problem.variable_count()
+        || warm.y.len() != problem.constraint_count()
+        || warm.s.len() != problem.constraint_count()
+    {
+        return Err(SolveError::InvalidSetting(
+            "warm start dimensions do not match the problem",
+        ));
+    }
+    if !warm
+        .x
+        .iter()
+        .chain(&warm.y)
+        .chain(&warm.s)
+        .all(|v| v.is_finite())
+    {
+        return Err(SolveError::InvalidSetting("warm start must be finite"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

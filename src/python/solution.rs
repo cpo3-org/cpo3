@@ -1,10 +1,7 @@
-//! Python result types and warm-start conversion.
-
-use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
+//! Python result types.
+use crate::{Solution, SolutionInfo};
+use numpy::{IntoPyArray, PyArray1};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyTuple};
-
-use super::array_slice;
-use crate::{Point, Solution, SolutionInfo};
 
 /// Summary information for a completed solve.
 #[pyclass(name = "SolutionInfo", module = "cpo3.bindings", frozen)]
@@ -173,19 +170,4 @@ impl PySolution {
             inner: self.inner.info().clone(),
         }
     }
-}
-
-pub(super) type PyPoint<'py> = (
-    PyReadonlyArray1<'py, f64>,
-    PyReadonlyArray1<'py, f64>,
-    PyReadonlyArray1<'py, f64>,
-);
-
-/// Copy the mutable NumPy buffers before releasing the GIL.
-pub(super) fn warm_start_from_python((x, y, s): PyPoint<'_>) -> PyResult<Point> {
-    Ok(Point {
-        x: array_slice(&x, "warm_start x")?.to_vec(),
-        y: array_slice(&y, "warm_start y")?.to_vec(),
-        s: array_slice(&s, "warm_start s")?.to_vec(),
-    })
 }

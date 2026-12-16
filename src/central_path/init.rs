@@ -7,35 +7,12 @@ use super::{
 };
 
 use crate::{
-    Point, Problem, Settings, SolveError,
+    Point, Problem, Settings,
     cone::{CompositeCone, ConeScaling, ConeSide},
     linear_algebra::{dot, matmul, matrix_transpose_mul, stable_norm},
     linear_solvers::KktSettings,
     ruiz::EquilibratedProblem,
 };
-
-impl Point {
-    pub(crate) fn validate_as_warm_start(&self, problem: &Problem) -> Result<(), SolveError> {
-        if self.x.len() != problem.variable_count()
-            || self.y.len() != problem.constraint_count()
-            || self.s.len() != problem.constraint_count()
-        {
-            return Err(SolveError::InvalidSetting(
-                "warm start dimensions do not match the problem",
-            ));
-        }
-        if !self
-            .x
-            .iter()
-            .chain(&self.y)
-            .chain(&self.s)
-            .all(|v| v.is_finite())
-        {
-            return Err(SolveError::InvalidSetting("warm start must be finite"));
-        }
-        Ok(())
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InitialStart {

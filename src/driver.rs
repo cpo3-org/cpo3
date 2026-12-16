@@ -67,18 +67,15 @@ impl<'a> Context<'a> {
         problem: &'a Problem,
         settings: &'a Settings,
         warm_start: Option<&'a Point>,
-    ) -> Result<Self, SolveError> {
-        if let Some(warm) = warm_start {
-            warm.validate_as_warm_start(problem)?;
-        }
-        Ok(Self {
+    ) -> Self {
+        Self {
             problem,
             settings,
             warm_start,
             started: Instant::now(),
             presolve_time: Duration::ZERO,
             presolve_summary: None,
-        })
+        }
     }
 
     pub(crate) fn run(&self, workspace: &mut Workspace) -> Result<Solution, SolveError> {
@@ -261,7 +258,7 @@ mod tests {
             ..Settings::default()
         };
         let presolve_time = Duration::from_secs(2);
-        let mut ctx = Context::new(&problem, &settings, None).unwrap();
+        let mut ctx = Context::new(&problem, &settings, None);
         ctx.started -= presolve_time;
         ctx.presolve_time = presolve_time;
         ctx.presolve_summary = Some((0, 0));

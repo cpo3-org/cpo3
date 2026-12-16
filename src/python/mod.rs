@@ -1,7 +1,7 @@
 mod settings;
 mod solution;
 
-use solution::{PyPoint, PySolution, PySolutionInfo, warm_start_from_python};
+use solution::{PySolution, PySolutionInfo};
 
 #[cfg(feature = "io")]
 use std::path::PathBuf;
@@ -16,7 +16,7 @@ use pyo3::{
 };
 
 use crate::{
-    Cone, CscMatrix, LinearSolver, Problem, SolveError, Solver, Update, solve, solve_from,
+    Cone, CscMatrix, LinearSolver, Point, Problem, SolveError, Solver, Update, solve, solve_from,
 };
 
 type PyCscParts<'py> = (
@@ -24,6 +24,12 @@ type PyCscParts<'py> = (
     usize,
     PyReadonlyArray1<'py, usize>,
     PyReadonlyArray1<'py, usize>,
+    PyReadonlyArray1<'py, f64>,
+);
+
+type PyWarmStart<'py> = (
+    PyReadonlyArray1<'py, f64>,
+    PyReadonlyArray1<'py, f64>,
     PyReadonlyArray1<'py, f64>,
 );
 
@@ -155,6 +161,15 @@ fn parse_cone(name: &str, dim: usize) -> PyResult<Cone> {
     }
 }
 
+/// Copy the mutable NumPy buffers before releasing the GIL.
+fn warm_start_from_python((x, y, s): PyWarmStart<'_>) -> PyResult<Point> {
+    Ok(Point {
+        x: array_slice(&x, "warm_start x")?.to_vec(),
+        y: array_slice(&y, "warm_start y")?.to_vec(),
+        s: array_slice(&s, "warm_start s")?.to_vec(),
+    })
+}
+
 fn solve_error(error: SolveError) -> PyErr {
     match error {
         SolveError::Problem(error) => PyValueError::new_err(error.to_string()),
@@ -169,7 +184,7 @@ fn solve_py(
     py: Python<'_>,
     problem: &PyProblem,
     settings: &Bound<'_, PyAny>,
-    warm_start: Option<PyPoint<'_>>,
+    warm_start: Option<PyWarmStart<'_>>,
 ) -> PyResult<PySolution> {
     let settings = settings::from_python(settings)?;
     let problem = &problem.inner;
@@ -243,7 +258,7 @@ impl PySolver {
     }
 
     #[pyo3(signature = (*, warm_start=None))]
-    fn solve(&self, py: Python<'_>, warm_start: Option<PyPoint<'_>>) -> PyResult<PySolution> {
+    fn solve(&self, py: Python<'_>, warm_start: Option<PyWarmStart<'_>>) -> PyResult<PySolution> {
         let warm = warm_start.map(warm_start_from_python).transpose()?;
         self.with_solver(py, |solver| {
             let inner = match warm.as_ref() {
