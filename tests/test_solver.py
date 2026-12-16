@@ -375,3 +375,50 @@ def test_2d_soc_linear_program(
     solution = cpo3.Solver(problem, settings=settings).solve()
     assert solution.status == cpo3.SolverStatus.SOLVED
     assert solution.x[0] == pytest.approx(0.0, abs=1e-6, rel=0)
+
+
+@pytest.mark.parametrize("linear_solver", linear_solvers())
+def test_rotated_second_order_cone(linear_solver: cpo3.LinearSolver) -> None:
+    # Minimize t with (t, 2, 3, 4) in the rotated cone, so 4t >= 25.
+    a = np.array([[-1.0], [0.0], [0.0], [0.0]])
+    b = np.array([0.0, 2.0, 3.0, 4.0])
+    problem = cpo3.Problem(
+        P=None,
+        c=[1.0],
+        A=sparse.csc_matrix(a),
+        b=b,
+        cones=[cpo3.RotatedSecondOrderCone(4)],
+    )
+    q = np.eye(4)
+    q[:2, :2] = np.array([[1, 1], [1, -1]]) / np.sqrt(2)
+    equivalent = cpo3.Problem(
+        P=None,
+        c=[1.0],
+        A=sparse.csc_matrix(q @ a),
+        b=q @ b,
+        cones=[cpo3.SecondOrderCone(4)],
+    )
+    settings = cpo3.Settings(linear_solver=linear_solver)
+    reference = cpo3.solve(equivalent, settings=settings)
+    solver = cpo3.Solver(problem, settings=settings)
+    first = solver.solve()
+    for result in (first, cpo3.solve(problem, settings=settings)):
+        assert result.status == reference.status == cpo3.SolverStatus.SOLVED
+        np.testing.assert_allclose(result.x, [6.25], atol=1e-7)
+        np.testing.assert_allclose(result.s, q @ reference.s, atol=1e-7)
+        u, v, *w = result.y
+        assert u == pytest.approx(1.0, abs=1e-7)
+        assert v >= 0 and 2 * u * v >= np.dot(w, w) - 1e-7
+        assert -b @ result.y == pytest.approx(reference.x[0], abs=1e-7)
+
+    solver.update(b=[0, 2.25, 3, 4])
+    updated = solver.solve(warm_start=first.point)
+    assert updated.status is cpo3.SolverStatus.SOLVED
+    assert updated.info.warm_start_used
+    assert updated.info.symbolic_factorizations == 0
+    np.testing.assert_allclose(updated.x, [25 / 4.5], atol=1e-7)
+
+
+def test_rotated_second_order_cone_dimension() -> None:
+    with pytest.raises(ValueError, match="at least three"):
+        cpo3.RotatedSecondOrderCone(2)

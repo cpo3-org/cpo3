@@ -3,8 +3,8 @@ use std::ops::Range;
 use thiserror::Error;
 
 use super::{
-    Cone, ConeKernel, ConeScaling, ConeSide, INTERIOR_FLOOR, NonnegativeCone, ScalingShape,
-    SecondOrderCone, StepFractions, ZeroCone,
+    Cone, ConeKernel, ConeScaling, ConeSide, INTERIOR_FLOOR, NonnegativeCone,
+    RotatedSecondOrderCone, ScalingShape, SecondOrderCone, StepFractions, ZeroCone,
 };
 use crate::{Problem, linear_algebra::DualCoupling};
 
@@ -58,18 +58,20 @@ impl CompositeCone {
         for cone in problem.cones() {
             let dim = cone.vector_dim();
             let end = offset.strict_add(dim);
+            let nnz = || {
+                if row_nnz.is_empty() {
+                    row_nnz.resize(problem.constraint_count(), 0usize);
+                    crate::linear_algebra::visit_entries(problem.a(), |row, _, value| {
+                        row_nnz[row] += usize::from(value != 0.0);
+                    });
+                }
+                row_nnz[offset..end].iter().sum()
+            };
             let kernel: &dyn ConeKernel = match *cone {
                 Cone::Zero(_) => &ZeroCone,
                 Cone::Nonnegative(_) => &NonnegativeCone,
-                Cone::SecondOrder(_) => SecondOrderCone::for_block(dim, || {
-                    if row_nnz.is_empty() {
-                        row_nnz.resize(problem.constraint_count(), 0usize);
-                        crate::linear_algebra::visit_entries(problem.a(), |row, _, value| {
-                            row_nnz[row] += usize::from(value != 0.0);
-                        });
-                    }
-                    row_nnz[offset..end].iter().sum()
-                }),
+                Cone::SecondOrder(_) => SecondOrderCone::for_block(dim, nnz),
+                Cone::RotatedSecondOrder(_) => RotatedSecondOrderCone::for_block(dim, nnz),
             };
             barrier_parameter = barrier_parameter.strict_add(kernel.barrier_parameter(dim));
             blocks.push(Block {

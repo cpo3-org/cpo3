@@ -5,7 +5,6 @@
 //! negated and objective constants are omitted, as in the MPS reader.
 
 use std::collections::HashSet;
-use std::f64::consts::FRAC_1_SQRT_2;
 use std::io::{self, BufRead};
 use std::path::Path;
 
@@ -98,7 +97,10 @@ fn parse(lines: &mut Lines<impl BufRead>) -> io::Result<Problem> {
                 for _ in 0..lines.count()? {
                     let [row, value] = lines.record()?;
                     let row = constraints[index(row, constraints.len())?];
-                    row.apply(real(value)?, |i, v| model.b[i] += v);
+                    let value = real(value)?;
+                    if let Some((i, sign)) = row {
+                        model.b[i] += sign * value;
+                    }
                 }
             }
             "INT" | "PSDVAR" | "PSDCON" | "OBJFCOORD" | "FCOORD" | "HCOORD" | "DCOORD" => {
@@ -157,7 +159,7 @@ impl Model {
                 "L=" => Some(Cone::Zero(size)),
                 "L+" | "L-" => Some(Cone::Nonnegative(size)),
                 "Q" if size >= 2 => Some(Cone::SecondOrder(size)),
-                "QR" if size >= 3 => Some(Cone::SecondOrder(size)),
+                "QR" if size >= 3 => Some(Cone::RotatedSecondOrder(size)),
                 "Q" | "QR" => return Err(invalid(format!("invalid {kind} dimension {size}"))),
                 _ => return Err(invalid(format!("unsupported CBF cone {kind}"))),
             };
@@ -170,12 +172,10 @@ impl Model {
                 self.b.resize(start + size, 0.0);
                 self.cones.push(cone);
             }
-            rows.extend((0..size).map(|i| match (kind, i) {
-                ("F", _) => Row::Free,
-                ("L-", _) => Row::Single(start + i, -1.0),
-                ("QR", 0) => Row::Rotated(start, 1.0),
-                ("QR", 1) => Row::Rotated(start, -1.0),
-                _ => Row::Single(start + i, 1.0),
+            rows.extend((0..size).map(|i| match kind {
+                "F" => None,
+                "L-" => Some((start + i, -1.0)),
+                _ => Some((start + i, 1.0)),
             }));
         }
         if rows.len() != dim {
@@ -186,35 +186,16 @@ impl Model {
 
     fn coefficient(&mut self, row: Row, col: usize, value: f64) {
         // A_cbf x + b ∈ K becomes -A_cbf x + s = b.
-        row.apply(-value, |i, v| {
+        if let Some((i, sign)) = row {
             self.rows.push(i);
             self.columns.push(col);
-            self.values.push(v);
-        });
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Row {
-    Free,
-    Single(usize, f64),
-    Rotated(usize, f64),
-}
-
-impl Row {
-    fn apply(self, value: f64, mut add: impl FnMut(usize, f64)) {
-        match self {
-            Self::Free => {}
-            Self::Single(i, sign) => add(i, sign * value),
-            // Map (u, v, w) ∈ QR to ((u+v)/√2, (u−v)/√2, w) ∈ Q.
-            Self::Rotated(first, sign) => {
-                let scaled = FRAC_1_SQRT_2 * value;
-                add(first, scaled);
-                add(first + 1, sign * scaled);
-            }
+            self.values.push(-sign * value);
         }
     }
 }
+
+// A free coordinate has no slack row. L- reverses its sign.
+type Row = Option<(usize, f64)>;
 
 struct Lines<R> {
     reader: R,
@@ -287,25 +268,25 @@ mod tests {
     fn maps_variable_and_constraint_domains_to_slack_rows() {
         let source = b"VER\n3\nOBJSENSE\nMAX\nVAR\n4 2\nQR 3\nF 1\n\
             CON\n5 3\nF 1\nQR 3\nL- 1\nBCOORD\n3\n1 2\n2 4\n4 5\n\
-            ACOORD\n5\n0 0 99\n1 3 2\n2 3 4\n3 0 7\n4 1 3\n\
+            ACOORD\n5\n0 0 99\n1 3 2\n2 2 4\n3 0 7\n4 1 3\n\
             OBJACOORD\n1\n3 5\nOBJBCOORD\n42\n";
         let p = from_reader(&source[..]).unwrap();
         assert_eq!(p.c(), [0., 0., 0., -5.]);
         assert_eq!(
             p.cones(),
             [
-                Cone::SecondOrder(3),
-                Cone::SecondOrder(3),
+                Cone::RotatedSecondOrder(3),
+                Cone::RotatedSecondOrder(3),
                 Cone::Nonnegative(1)
             ]
         );
-        let k = FRAC_1_SQRT_2;
+        assert_eq!(p.a().values().len(), 7);
         let expected = [
-            [-k, -k, 0., 0.],
-            [-k, k, 0., 0.],
+            [-1., 0., 0., 0.],
+            [0., -1., 0., 0.],
             [0., 0., -1., 0.],
-            [0., 0., 0., -6. * k],
-            [0., 0., 0., 2. * k],
+            [0., 0., 0., -2.],
+            [0., 0., -4., 0.],
             [-7., 0., 0., 0.],
             [0., 3., 0., 0.],
         ];
@@ -314,7 +295,7 @@ mod tests {
                 assert_eq!(p.a().get(row, col).unwrap_or(0.0), value);
             }
         }
-        assert_eq!(p.b(), [0., 0., 0., 6. * k, -2. * k, 0., -5.]);
+        assert_eq!(p.b(), [0., 0., 0., 2., 4., 0., -5.]);
     }
 
     #[test]
@@ -324,6 +305,7 @@ mod tests {
             ("CON\n3 1\nEXP 3", "EXP"),
             ("PSDVAR\n1\n2", "PSDVAR"),
             ("CON\n3 1\nQ 2", "dimensions"),
+            ("CON\n2 1\nQR 2", "invalid QR dimension"),
             ("OBJACOORD\n1\n2 1", "index 2"),
             ("OBJACOORD\n1\n0 NaN", "finite"),
             ("ACOORD\n1", "end of file"),

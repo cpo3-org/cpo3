@@ -1,11 +1,17 @@
 //! The second-order cone `{(t, x) : ||x|| <= t}`, which is self-dual, with
 //! barrier `F(s) = -log(s_0^2 - ||s_1||^2) / 2` and barrier parameter 1.
 //!
+//! For the rotated cone, Q(u, v, z) = ((u+v)/√2, (u−v)/√2, z) maps the block
+//! isometrically to this cone. We store w and λ in that basis and apply
+//! Qᵀ H Q to the original rows of the problem.
+//!
 //! The scaling is Nesterov–Todd, following Clarabel's `socone.rs`: `W = W'`
 //! with `W y = W^{-1} s = lambda`, stored as a scalar `eta` and a vector `w`
 //! with `w' J w = 1`, so that `H = W^2 = eta^2 (2 w w' - J)` for
 //! `J = diag(1, -I)`. In the Jordan algebra with identity `e = (1, 0)`,
 //! `x o y = (x'y, x_0 y_1 + y_0 x_1)` and `x^{-1} = J x / (x' J x)`.
+
+mod rotated;
 
 use super::{BlockScaling, CompositeConeError, ConeKernel, ConeSide, ScalingShape, StepFractions};
 use crate::linear_algebra::{dot, norm};
@@ -13,22 +19,56 @@ use crate::linear_algebra::{dot, norm};
 /// Only blocks of at most this dimension can use dense KKT storage.
 const DENSE_MAX_DIM: usize = 4;
 
-/// The dense and expanded KKT layouts share the same cone operations.
+pub(super) type SecondOrderCone = LorentzCone<false>;
+pub(super) type RotatedSecondOrderCone = LorentzCone<true>;
+
+/// Both coordinate systems use the same NT scaling point and KKT layouts.
 #[derive(Debug)]
-pub(super) struct SecondOrderCone {
+pub(super) struct LorentzCone<const ROTATED: bool> {
     dense: bool,
 }
 
-impl SecondOrderCone {
+impl<const ROTATED: bool> LorentzCone<ROTATED> {
     /// Count the affine block's nonzeros only when dense storage could win.
     pub(super) fn for_block(dim: usize, nnz: impl FnOnce() -> usize) -> &'static Self {
-        debug_assert!(dim >= 2);
+        debug_assert!(dim >= if ROTATED { 3 } else { 2 });
         // Use dense storage when it adds fewer KKT edges than both the two
         // expansion columns and the existing edges to primal variables.
         if dim <= DENSE_MAX_DIM && dim * (dim - 1) / 2 < nnz() {
             &Self { dense: true }
         } else {
             &Self { dense: false }
+        }
+    }
+
+    fn determinant(x: &[f64]) -> f64 {
+        if ROTATED {
+            rotated::residual(x)
+        } else {
+            residual(x)
+        }
+    }
+
+    fn axis(x: &[f64]) -> f64 {
+        if ROTATED { rotated::axis(x) } else { x[0] }
+    }
+
+    fn project(x: &mut [f64]) {
+        if ROTATED {
+            rotated::project(x)
+        } else {
+            project(x)
+        }
+    }
+
+    /// Express a local vector in the same basis as w and λ.
+    fn in_soc_basis<'a>(v: &'a [f64], scratch: &'a mut [f64]) -> &'a [f64] {
+        if ROTATED {
+            scratch.copy_from_slice(v);
+            rotated::rotate(scratch);
+            scratch
+        } else {
+            v
         }
     }
 
@@ -43,8 +83,16 @@ impl SecondOrderCone {
     ) {
         let eta2 = eta * eta;
         if self.dense {
-            diagonal[0] = eta2 * (2.0 * w[0]).mul_add(w[0], -1.0);
-            for (d, &w) in diagonal[1..].iter_mut().zip(&w[1..]) {
+            let start = if ROTATED {
+                let (u, v, _) = rotated::heads(w);
+                diagonal[0] = eta2 * (2.0 * u * u);
+                diagonal[1] = eta2 * (2.0 * v * v);
+                2
+            } else {
+                diagonal[0] = eta2 * (2.0 * w[0]).mul_add(w[0], -1.0);
+                1
+            };
+            for (d, &w) in diagonal[start..].iter_mut().zip(&w[start..]) {
                 *d = eta2 * (2.0 * w).mul_add(w, 1.0);
             }
         } else {
@@ -176,7 +224,10 @@ fn step_length(x: &[f64], dx: &[f64]) -> f64 {
     // Smallest positive root of ||x_1 + alpha dx_1||^2 = (x_0 + alpha dx_0)^2.
     let a = residual(dx);
     let b = 2.0 * (x[0] * dx[0] - dot(&x[1..], &dx[1..]));
-    let c = residual(x).max(0.0);
+    quadratic_step(a, b, residual(x).max(0.0), alpha_max)
+}
+
+fn quadratic_step(a: f64, b: f64, c: f64, alpha_max: f64) -> f64 {
     if a == 0.0 {
         return if b < 0.0 {
             alpha_max.min(-c / b)
@@ -200,7 +251,7 @@ fn step_length(x: &[f64], dx: &[f64]) -> f64 {
     alpha_max.min(positive(2.0 * c / t).min(positive(t / (2.0 * a))))
 }
 
-impl ConeKernel for SecondOrderCone {
+impl<const ROTATED: bool> ConeKernel for LorentzCone<ROTATED> {
     fn barrier_parameter(&self, _dim: usize) -> usize {
         1
     }
@@ -222,22 +273,26 @@ impl ConeKernel for SecondOrderCone {
     }
 
     fn rectify_row_scaling(&self, scales: &mut [f64]) {
-        // The cone is invariant only under a common positive scale.
+        // A common positive scale preserves both cone types.
         let mean = scales.iter().sum::<f64>() / scales.len() as f64;
         scales.fill(mean);
     }
 
     fn is_primal_interior(&self, s: &[f64]) -> bool {
-        is_interior(s)
+        if ROTATED {
+            rotated::is_interior(s)
+        } else {
+            is_interior(s)
+        }
     }
 
     fn is_dual_interior(&self, y: &[f64]) -> bool {
-        is_interior(y)
+        self.is_primal_interior(y)
     }
 
     fn unit_point(&self, out: &mut [f64]) {
         out.fill(0.0);
-        out[0] = 1.0;
+        self.unit_shift(out, 1.0, ConeSide::Primal);
     }
 
     fn identity_scaling(&self, diagonal: &mut [f64], data: &mut [f64]) {
@@ -247,27 +302,40 @@ impl ConeKernel for SecondOrderCone {
     }
 
     fn margin(&self, v: &[f64]) -> f64 {
-        v[0] - norm(&v[1..])
+        if ROTATED {
+            rotated::margin(v)
+        } else {
+            v[0] - norm(&v[1..])
+        }
     }
 
     fn unit_shift(&self, v: &mut [f64], alpha: f64, _side: ConeSide) {
-        v[0] += alpha;
+        if ROTATED {
+            rotated::shift(v, alpha)
+        } else {
+            v[0] += alpha;
+        }
     }
 
     fn reconstruct_slack(&self, b: &[f64], ax: &[f64], out: &mut [f64]) {
         for ((out, b), ax) in out.iter_mut().zip(b).zip(ax) {
             *out = b - ax;
         }
-        project(out);
+        Self::project(out);
     }
 
     fn project_dual(&self, y: &mut [f64]) {
-        project(y);
+        Self::project(y);
     }
 
     fn floor_interior(&self, s: &mut [f64], y: &mut [f64], floor: f64) {
-        floor_margin(s, floor);
-        floor_margin(y, floor);
+        let apply = if ROTATED {
+            rotated::floor_margin
+        } else {
+            floor_margin
+        };
+        apply(s, floor);
+        apply(y, floor);
     }
 
     fn scaling_len(&self, dim: usize) -> usize {
@@ -279,11 +347,11 @@ impl ConeKernel for SecondOrderCone {
     ///
     /// [ECOS paper]: https://web.stanford.edu/~boyd/papers/pdf/ecos_ecc.pdf
     fn update_scaling(&self, s: &[f64], y: &[f64], diagonal: &mut [f64], data: &mut [f64]) {
-        let y_scale = residual(y).sqrt(); // √(y₀² − y₁ᵀy₁)
-        let s_scale = residual(s).sqrt(); // √(s₀² − s₁ᵀs₁)
+        let y_scale = Self::determinant(y).sqrt();
+        let s_scale = Self::determinant(s).sqrt();
         let eta = (s_scale / y_scale).sqrt(); // Eq. (7)
-        let s0 = s[0] / s_scale;
-        let y0 = y[0] / y_scale;
+        let s0 = Self::axis(s) / s_scale;
+        let y0 = Self::axis(y) / y_scale;
 
         // With s̄ = s / s_scale and ȳ = y / y_scale, ECOS divides
         // u := (s̄₀ + ȳ₀, s̄₁ − ȳ₁) by w_scale := 2γ just before eq. (7).
@@ -321,8 +389,14 @@ impl ConeKernel for SecondOrderCone {
         //    = γ root.
         lambda[0] = gamma * root;
 
+        // Store w and λ in the ordinary SOC basis in both layouts.
         for i in 1..s.len() {
-            w[i] = (s[i] / s_scale - y[i] / y_scale) / w_scale;
+            let (si, yi) = if ROTATED && i == 1 {
+                (rotated::difference(s), rotated::difference(y))
+            } else {
+                (s[i], y[i])
+            };
+            w[i] = (si / s_scale - yi / y_scale) / w_scale;
 
             // Eq. (14), i ≥ 1:
             // λᵢ = η [yᵢ + (y₀ + ζ / (1 + w̄₀)) w̄ᵢ]
@@ -341,7 +415,7 @@ impl ConeKernel for SecondOrderCone {
             //    = root * [(γ + ȳ₀)s̄ᵢ + (γ + s̄₀)ȳᵢ] / D
             //    = root * [((γ + ȳ₀) / s_scale) sᵢ + ((γ + s̄₀) / y_scale) yᵢ] / D
             //    = ((cs * s[i] + cy * y[i]) / denominator) * root.
-            lambda[i] = ((cs * s[i] + cy * y[i]) / denominator) * root;
+            lambda[i] = ((cs * si + cy * yi) / denominator) * root;
         }
         w[0] = (1.0 + dot(&w[1..], &w[1..])).sqrt(); // Force w̄₀² - w̄₁ᵀw̄₁ = 1
         self.write_scaling(eta, &w, &lambda, diagonal, data);
@@ -349,6 +423,9 @@ impl ConeKernel for SecondOrderCone {
 
     fn mul_scaling(&self, scaling: BlockScaling<'_>, v: &[f64], out: &mut [f64]) {
         let nt = Nt::new(scaling.data);
+        if ROTATED {
+            return rotated::mul_scaling::<false>(nt, v, out);
+        }
         let c = 2.0 * dot(nt.w, v);
         let eta2 = nt.eta * nt.eta;
         out[0] = eta2 * c.mul_add(nt.w[0], -v[0]);
@@ -361,6 +438,9 @@ impl ConeKernel for SecondOrderCone {
         // |H| = eta^2 (2 |w| |w|' + I) off the corner, and H_00 =
         // eta^2 (2 w_0^2 - 1) > 0 since w_0 >= 1, so this is exact.
         let nt = Nt::new(scaling.data);
+        if ROTATED {
+            return rotated::mul_scaling::<true>(nt, v, out);
+        }
         let c = 2.0 * nt.w.iter().zip(v).map(|(w, v)| (w * v).abs()).sum::<f64>();
         let eta2 = nt.eta * nt.eta;
         out[0] = eta2 * (c * nt.w[0].abs() - v[0].abs());
@@ -378,6 +458,10 @@ impl ConeKernel for SecondOrderCone {
         let nt = Nt::new(scaling.data);
         let eta2 = nt.eta * nt.eta;
         if self.dense {
+            if ROTATED {
+                rotated::write_dense(nt, off_diagonal);
+                return;
+            }
             let mut next = 0;
             for j in 1..nt.w.len() {
                 for i in 0..j {
@@ -392,6 +476,11 @@ impl ConeKernel for SecondOrderCone {
         // eliminating them adds eta^2 (u u' - v v') to the stored eta^2 I.
         let (v, u) = off_diagonal.split_at_mut(nt.w.len());
         expansion_vectors(nt.w, u, v);
+        if ROTATED {
+            // Q I Q' = I, so only the two expansion columns change basis.
+            rotated::rotate(u);
+            rotated::rotate(v);
+        }
         for value in off_diagonal.iter_mut() {
             *value *= -eta2;
         }
@@ -399,9 +488,16 @@ impl ConeKernel for SecondOrderCone {
     }
 
     fn centering_target(&self, y: &[f64], mu: f64, out: &mut [f64]) {
-        let scale = mu / residual(y);
-        out[0] = scale * y[0];
-        for (out, y) in out[1..].iter_mut().zip(&y[1..]) {
+        let scale = mu / Self::determinant(y);
+        let start = if ROTATED {
+            out[0] = scale * y[1];
+            out[1] = scale * y[0];
+            2
+        } else {
+            out[0] = scale * y[0];
+            1
+        };
+        for (out, y) in out[start..].iter_mut().zip(&y[start..]) {
             *out = -scale * y;
         }
     }
@@ -419,15 +515,16 @@ impl ConeKernel for SecondOrderCone {
         // shift = (W^{-1} ds) o (W dy), the affine complementarity residual.
         let (mut scaled_ds, mut scaled_dy, mut shift) =
             (vec![0.0; dim], vec![0.0; dim], vec![0.0; dim]);
-        nt.mul_w_inverse(ds, &mut scaled_ds);
-        nt.mul_w(dy, &mut scaled_dy);
+        nt.mul_w_inverse(Self::in_soc_basis(ds, &mut shift), &mut scaled_ds);
+        nt.mul_w(Self::in_soc_basis(dy, &mut shift), &mut scaled_dy);
         circ(&scaled_ds, &scaled_dy, &mut shift);
         // out = -W (lambda \ shift), by Clarabel's more stable rearrangement
         // in terms of y.
         let (lambda, w, eta) = (nt.lambda, nt.w, nt.eta);
         let lambda1_shift1 = dot(&lambda[1..], &shift[1..]);
         let w1_shift1 = dot(&w[1..], &shift[1..]);
-        let c = (lambda[0] * shift[0] - lambda1_shift1) / residual(y);
+        let c = (lambda[0] * shift[0] - lambda1_shift1) / Self::determinant(y);
+        let y = Self::in_soc_basis(y, &mut scaled_ds);
         out[0] = c * y[0] + eta * w1_shift1;
         let ratio = w1_shift1 / (1.0 + w[0]);
         for (((out, &yi), &shift_i), &wi) in out[1..]
@@ -441,13 +538,20 @@ impl ConeKernel for SecondOrderCone {
         for out in out.iter_mut() {
             *out = -*out / lambda[0];
         }
+        if ROTATED {
+            rotated::rotate(out);
+        }
     }
 
     fn step_length(&self, v: &[f64], dv: &[f64]) -> Result<f64, CompositeConeError> {
         if !dv.iter().all(|value| value.is_finite()) {
             return Err(CompositeConeError::NonFiniteInput { argument: "dv" });
         }
-        Ok(step_length(v, dv))
+        Ok(if ROTATED {
+            rotated::step_length(v, dv)
+        } else {
+            step_length(v, dv)
+        })
     }
 
     fn accumulate_local_score(&self, y: &[f64], mu: f64, residual_out: &mut [f64], sum: &mut f64) {
@@ -460,19 +564,30 @@ impl ConeKernel for SecondOrderCone {
             *r -= t;
         }
         let r = &*residual_out;
-        let n = norm(&y[1..]);
-        let (l1, l2) = (y[0] + n, y[0] - n);
-        let det = l1 * l2;
-        let along = if n > 0.0 {
-            dot(&y[1..], &r[1..]) / n
+        let (n, cross, r1sq) = if ROTATED {
+            let dy = rotated::difference(y);
+            let dr = rotated::difference(r);
+            (
+                dy.hypot(norm(&y[2..])),
+                dy * dr + dot(&y[2..], &r[2..]),
+                dr * dr + dot(&r[2..], &r[2..]),
+            )
         } else {
-            0.0
+            (norm(&y[1..]), dot(&y[1..], &r[1..]), dot(&r[1..], &r[1..]))
         };
-        let r1sq = dot(&r[1..], &r[1..]);
+        let r0 = Self::axis(r);
+        let l1 = Self::axis(y) + n;
+        let l2 = if ROTATED {
+            rotated::residual(y) / l1
+        } else {
+            y[0] - n
+        };
+        let det = l1 * l2;
+        let along = if n > 0.0 { cross / n } else { 0.0 };
         let perpendicular = (r1sq - along * along).max(0.0);
         let weight = |eigenvalue: f64| eigenvalue / (eigenvalue + 1.0);
-        let plus = 0.5 * (r[0] + along) * (r[0] + along);
-        let minus = 0.5 * (r[0] - along) * (r[0] - along);
+        let plus = 0.5 * (r0 + along) * (r0 + along);
+        let minus = 0.5 * (r0 - along) * (r0 - along);
         *sum +=
             (plus * weight(l1 * l1) + minus * weight(l2 * l2) + perpendicular * weight(det)) / mu;
     }

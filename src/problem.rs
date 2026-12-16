@@ -21,6 +21,8 @@ pub enum ProblemError {
     EmptyCone,
     #[error("a second-order cone must have dimension at least two")]
     InvalidSecondOrderCone,
+    #[error("a rotated second-order cone must have dimension at least three")]
+    InvalidRotatedSecondOrderCone,
     #[error("cone dimensions sum to {actual}, but A and b have {expected} rows")]
     ConeDimensionMismatch { expected: usize, actual: usize },
     #[error("{0} must have the same length as the original vector")]
@@ -126,6 +128,9 @@ impl Problem {
             }
             if matches!(cone, Cone::SecondOrder(1)) {
                 return Err(ProblemError::InvalidSecondOrderCone);
+            }
+            if matches!(cone, Cone::RotatedSecondOrder(1 | 2)) {
+                return Err(ProblemError::InvalidRotatedSecondOrderCone);
             }
             cone_dim = cone_dim.strict_add(dim);
         }
