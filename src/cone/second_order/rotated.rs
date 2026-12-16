@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn projection_and_step_length() {
-        let cone = RotatedSecondOrderCone::for_block(3, || 0);
+        let cone = RotatedSecondOrderCone::for_block(3);
         let mut x = [0.0, 0.0, 2.0];
         cone.project_dual(&mut x);
         assert_abs_diff_eq!(x.as_slice(), &[K, K, 1.0][..], epsilon = 1e-14);
@@ -194,7 +194,7 @@ mod tests {
         let mut qy = y;
         rotate(&mut qs);
         rotate(&mut qy);
-        let soc = SecondOrderCone::for_block(4, || 8);
+        let soc = SecondOrderCone::for_block(4);
         let (mut d, mut data) = ([0.; 4], [0.; 9]);
         soc.update_scaling(&qs, &qy, &mut d, &mut data);
         let reference = BlockScaling {
@@ -204,7 +204,7 @@ mod tests {
         let mut residual = s;
         let mut expected_residual = qs;
         let (mut score, mut expected_score) = (0.0, 0.0);
-        let rotated = RotatedSecondOrderCone::for_block(4, || 8);
+        let rotated = RotatedSecondOrderCone::for_block(4);
         rotated.accumulate_local_score(&y, 0.5, &mut residual, &mut score);
         soc.accumulate_local_score(&qy, 0.5, &mut expected_residual, &mut expected_score);
         rotate(&mut expected_residual);
@@ -215,8 +215,8 @@ mod tests {
             epsilon = 1e-13
         );
 
-        for nnz in [0, 8] {
-            let cone = RotatedSecondOrderCone::for_block(4, || nnz);
+        for dense in [false, true] {
+            let cone = RotatedSecondOrderCone { dense };
             let (mut diagonal, mut data) = ([0.; 4], [0.; 9]);
             cone.update_scaling(&s, &y, &mut diagonal, &mut data);
             let block = BlockScaling {

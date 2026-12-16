@@ -154,9 +154,8 @@ mod tests {
     }
 
     #[test]
-    fn second_order_cones_solve_in_dense_and_expanded_layouts() {
-        // Rotating the 2D ball preserves its optimum and gives the SOC four
-        // affine entries, so it uses dense storage alongside the sparse cases.
+    fn second_order_cones_solve_with_sparse_and_dense_affine_maps() {
+        // Rotating the 2D ball preserves its optimum and fills both tail rows.
         let rotated = Problem::new(
             None,
             vec![-1.0; 2],

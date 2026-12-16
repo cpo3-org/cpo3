@@ -16,25 +16,22 @@ mod rotated;
 use super::{BlockScaling, CompositeConeError, ConeKernel, ConeSide, ScalingShape, StepFractions};
 use crate::linear_algebra::{dot, norm};
 
-/// Only blocks of at most this dimension can use dense KKT storage.
-const DENSE_MAX_DIM: usize = 4;
+/// Only small rotated cones use dense KKT storage.
+const ROTATED_DENSE_MAX_DIM: usize = 4;
 
 pub(super) type SecondOrderCone = LorentzCone<false>;
 pub(super) type RotatedSecondOrderCone = LorentzCone<true>;
 
-/// Both coordinate systems use the same NT scaling point and KKT layouts.
+/// Both coordinate systems use the same NT scaling point.
 #[derive(Debug)]
 pub(super) struct LorentzCone<const ROTATED: bool> {
     dense: bool,
 }
 
 impl<const ROTATED: bool> LorentzCone<ROTATED> {
-    /// Count the affine block's nonzeros only when dense storage could win.
-    pub(super) fn for_block(dim: usize, nnz: impl FnOnce() -> usize) -> &'static Self {
+    pub(super) fn for_block(dim: usize) -> &'static Self {
         debug_assert!(dim >= if ROTATED { 3 } else { 2 });
-        // Use dense storage when it adds fewer KKT edges than both the two
-        // expansion columns and the existing edges to primal variables.
-        if dim <= DENSE_MAX_DIM && dim * (dim - 1) / 2 < nnz() {
+        if ROTATED && dim <= ROTATED_DENSE_MAX_DIM {
             &Self { dense: true }
         } else {
             &Self { dense: false }
@@ -83,16 +80,10 @@ impl<const ROTATED: bool> LorentzCone<ROTATED> {
     ) {
         let eta2 = eta * eta;
         if self.dense {
-            let start = if ROTATED {
-                let (u, v, _) = rotated::heads(w);
-                diagonal[0] = eta2 * (2.0 * u * u);
-                diagonal[1] = eta2 * (2.0 * v * v);
-                2
-            } else {
-                diagonal[0] = eta2 * (2.0 * w[0]).mul_add(w[0], -1.0);
-                1
-            };
-            for (d, &w) in diagonal[start..].iter_mut().zip(&w[start..]) {
+            let (u, v, _) = rotated::heads(w);
+            diagonal[0] = eta2 * (2.0 * u * u);
+            diagonal[1] = eta2 * (2.0 * v * v);
+            for (d, &w) in diagonal[2..].iter_mut().zip(&w[2..]) {
                 *d = eta2 * (2.0 * w).mul_add(w, 1.0);
             }
         } else {
@@ -456,21 +447,11 @@ impl<const ROTATED: bool> ConeKernel for LorentzCone<ROTATED> {
         expansion_diagonal: &mut [f64],
     ) {
         let nt = Nt::new(scaling.data);
-        let eta2 = nt.eta * nt.eta;
         if self.dense {
-            if ROTATED {
-                rotated::write_dense(nt, off_diagonal);
-                return;
-            }
-            let mut next = 0;
-            for j in 1..nt.w.len() {
-                for i in 0..j {
-                    off_diagonal[next] = -2.0 * eta2 * nt.w[i] * nt.w[j];
-                    next += 1;
-                }
-            }
+            rotated::write_dense(nt, off_diagonal);
             return;
         }
+        let eta2 = nt.eta * nt.eta;
         // The first column holds -eta^2 v with
         // diagonal -eta^2, the second -eta^2 u with diagonal eta^2, so
         // eliminating them adds eta^2 (u u' - v v') to the stored eta^2 I.
@@ -633,7 +614,7 @@ mod tests {
         out
     }
 
-    /// Interior pairs of dimensions spanning the dense and expanded layouts.
+    /// Interior pairs of different dimensions.
     fn pairs() -> Vec<(Vec<f64>, Vec<f64>)> {
         vec![
             (vec![2.0, 1.0], vec![1.5, -0.5]),
@@ -647,12 +628,8 @@ mod tests {
         ]
     }
 
-    fn test_cone(dim: usize) -> &'static SecondOrderCone {
-        SecondOrderCone::for_block(dim, || dim * dim)
-    }
-
     fn scaling_for(s: &[f64], y: &[f64]) -> (&'static SecondOrderCone, Vec<f64>, Vec<f64>) {
-        let cone = test_cone(s.len());
+        let cone = SecondOrderCone::for_block(s.len());
         let mut diagonal = vec![0.0; s.len()];
         let mut data = vec![0.0; cone.scaling_len(s.len())];
         cone.update_scaling(s, y, &mut diagonal, &mut data);
@@ -712,50 +689,29 @@ mod tests {
             for i in 0..n {
                 rebuilt[i][i] = diagonal[i];
             }
-            match cone.scaling_shape() {
-                ScalingShape::Dense => {
-                    let mut next = 0;
-                    for j in 1..n {
-                        for i in 0..j {
-                            rebuilt[i][j] = -off_diagonal[next];
-                            rebuilt[j][i] = -off_diagonal[next];
-                            next += 1;
-                        }
+            assert_eq!(cone.scaling_shape(), ScalingShape::Expanded { rank: 2 });
+            for k in 0..2 {
+                let e = &off_diagonal[k * n..(k + 1) * n];
+                for i in 0..n {
+                    for j in 0..n {
+                        rebuilt[i][j] += e[i] * e[j] / expansion_diagonal[k];
                     }
                 }
-                ScalingShape::Expanded { rank } => {
-                    assert_eq!(rank, 2);
-                    for k in 0..rank {
-                        let e = &off_diagonal[k * n..(k + 1) * n];
-                        for i in 0..n {
-                            for j in 0..n {
-                                rebuilt[i][j] += e[i] * e[j] / expansion_diagonal[k];
-                            }
-                        }
-                    }
-                    // Quasi-definiteness: D - v v' (the negative expansion
-                    // column alone) is positive definite, checked on its
-                    // diagonal-dominant Schur form via Cholesky.
-                    let e = &off_diagonal[..n];
-                    let mut m = vec![vec![0.0; n]; n];
-                    for i in 0..n {
-                        for j in 0..n {
-                            m[i][j] = e[i] * e[j] / expansion_diagonal[0];
-                        }
-                        m[i][i] += diagonal[i];
-                    }
-                    assert!(cholesky_succeeds(m));
-                }
-                _ => unreachable!(),
             }
+            // Quasi-definiteness: D - v v' (the negative expansion
+            // column alone) is positive definite, checked on its
+            // diagonal-dominant Schur form via Cholesky.
+            let e = &off_diagonal[..n];
+            let mut m = vec![vec![0.0; n]; n];
+            for i in 0..n {
+                for j in 0..n {
+                    m[i][j] = e[i] * e[j] / expansion_diagonal[0];
+                }
+                m[i][i] += diagonal[i];
+            }
+            assert!(cholesky_succeeds(m));
             for (row, expected) in rebuilt.iter().zip(&h) {
                 assert_relative_eq!(row, expected, max_relative = 1e-12);
-            }
-            if n <= DENSE_MAX_DIM {
-                assert_eq!(cone.scaling_shape(), ScalingShape::Dense);
-                for i in 0..n {
-                    assert_relative_eq!(diagonal[i], h[i][i], max_relative = 1e-12);
-                }
             }
         }
     }
@@ -780,9 +736,9 @@ mod tests {
     }
 
     #[test]
-    fn identity_scaling_is_the_identity_in_both_layouts() {
+    fn identity_scaling_is_the_identity() {
         for n in [2, 4, 5, 7] {
-            let cone = test_cone(n);
+            let cone = SecondOrderCone::for_block(n);
             let mut diagonal = vec![0.0; n];
             let mut data = vec![0.0; cone.scaling_len(n)];
             cone.identity_scaling(&mut diagonal, &mut data);
@@ -844,7 +800,7 @@ mod tests {
     #[test]
     fn centering_target_is_the_jordan_inverse() {
         for (_, y) in pairs() {
-            let cone = test_cone(y.len());
+            let cone = SecondOrderCone::for_block(y.len());
             let mut out = vec![0.0; y.len()];
             cone.centering_target(&y, 2.0, &mut out);
             let mut product = vec![0.0; y.len()];
@@ -910,7 +866,7 @@ mod tests {
     fn local_score_matches_the_dense_barrier_hessian() {
         for (_, y) in pairs() {
             let n = y.len();
-            let cone = test_cone(n);
+            let cone = SecondOrderCone::for_block(n);
             let mu = 0.7;
             let mut residual_out = (0..n).map(|i| 0.4 - 0.3 * i as f64).collect::<Vec<_>>();
             let initial = residual_out.clone();
