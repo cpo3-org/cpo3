@@ -3,12 +3,8 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    LinearSolver, Problem, Settings,
-    central_path::init,
-    linear_algebra::matmul,
-    linear_solvers::LinearAlgebraStats,
-    presolve::Presolved,
-    recovery::{Certificate, Measures, Recovery, Termination},
+    LinearSolver, Settings, central_path::init, linear_solvers::LinearAlgebraStats,
+    presolve::PresolveSummary, recovery::Measures,
 };
 
 /// An ordinary solver termination status.
@@ -63,7 +59,7 @@ pub struct SolutionInfo {
     /// Constraints and variables removed by presolve.
     pub presolve_rows_removed: usize,
     pub presolve_columns_removed: usize,
-    /// Presolve duration, excluding core solve and postsolve.
+    /// Presolve duration for a one-shot solve. Reusable solvers prepare outside the solve and report zero.
     pub presolve_time: Duration,
     /// Linear-algebra counters over the solve.
     pub linear_algebra: LinearAlgebraStats,
@@ -73,8 +69,9 @@ impl SolutionInfo {
     pub(crate) fn new(
         settings: &Settings,
         init_report: Option<init::InitReport>,
-        presolve_time: Duration,
+        presolve: Option<PresolveSummary>,
     ) -> Self {
+        let presolve = presolve.unwrap_or_default();
         let (warm_start_used, cvxopt_init_used) = match init_report {
             Some(init) => (
                 init.warm_start_supplied
@@ -98,9 +95,9 @@ impl SolutionInfo {
             linear_solver: settings.linear_solver,
             warm_start_used,
             cvxopt_init_used,
-            presolve_rows_removed: 0,
-            presolve_columns_removed: 0,
-            presolve_time,
+            presolve_rows_removed: presolve.rows_removed,
+            presolve_columns_removed: presolve.columns_removed,
+            presolve_time: presolve.elapsed,
             linear_algebra: LinearAlgebraStats::default(),
         }
     }
@@ -114,55 +111,30 @@ impl SolutionInfo {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Point {
-    pub(crate) x: Vec<f64>,
-    pub(crate) y: Vec<f64>,
-    pub(crate) s: Vec<f64>,
-}
-
-impl Point {
-    pub(crate) fn primal_infeasibility_certificate(problem: &Problem, y: Vec<f64>) -> Self {
-        Self {
-            x: vec![f64::NAN; problem.variable_count()],
-            y,
-            s: vec![f64::NAN; problem.constraint_count()],
-        }
-    }
-
-    pub(crate) fn dual_infeasibility_certificate(problem: &Problem, x: Vec<f64>) -> Self {
-        let s = matmul(problem.a(), &x).into_iter().map(|v| -v).collect();
-        Self {
-            x,
-            y: vec![f64::NAN; problem.constraint_count()],
-            s,
-        }
-    }
-}
+// A result and a warm start share the same original-coordinate vectors.
+pub(crate) use crate::WarmStart as Point;
 
 /// Solver result vectors and termination information.
 #[derive(Clone, Debug)]
 pub struct Solution {
     status: SolverStatus,
-    x: Vec<f64>,
-    y: Vec<f64>,
-    s: Vec<f64>,
+    point: Point,
     pub(crate) info: SolutionInfo,
 }
 
 impl Solution {
     pub(crate) fn new(
         status: SolverStatus,
-        Point { x, y, s }: Point,
+        point: Point,
         measures: Measures,
         mut info: SolutionInfo,
+        started: Instant,
     ) -> Self {
+        info.solve_time = started.elapsed();
         info.set_measures(measures);
         Self {
             status,
-            x,
-            y,
-            s,
+            point,
             info,
         }
     }
@@ -171,88 +143,27 @@ impl Solution {
         self.status
     }
 
+    /// Borrow the final iterate in original coordinates, or `None` for an infeasibility certificate.
+    pub fn warm_start(&self) -> Option<&crate::WarmStart> {
+        match self.status {
+            SolverStatus::PrimalInfeasible | SolverStatus::DualInfeasible => None,
+            _ => Some(&self.point),
+        }
+    }
+
     pub fn x(&self) -> &[f64] {
-        &self.x
+        &self.point.x
     }
 
     pub fn y(&self) -> &[f64] {
-        &self.y
+        &self.point.y
     }
 
     pub fn s(&self) -> &[f64] {
-        &self.s
+        &self.point.s
     }
 
     pub fn info(&self) -> &SolutionInfo {
         &self.info
-    }
-}
-
-/// Build the final point or certificate in the original problem's coordinates.
-pub(crate) fn build_solution(
-    termination: Termination,
-    recovery: Recovery<'_>,
-    info: SolutionInfo,
-    started: Instant,
-) -> Solution {
-    let original = recovery.presolve_mapping();
-    let (rows_removed, columns_removed) = original.map_or((0, 0), |(_, presolved)| {
-        (presolved.rows_removed(), presolved.columns_removed())
-    });
-    let (status, point, measures) = match termination {
-        Termination::Point(status) => {
-            let (point, measures) = recovery.into_point_and_measures();
-            (status, point, measures)
-        }
-        Termination::Certificate(certificate) => {
-            let (status, point) = build_certificate(certificate, original);
-            (status, point, Measures::nan())
-        }
-    };
-    let info = SolutionInfo {
-        solve_time: started.elapsed(),
-        presolve_rows_removed: rows_removed,
-        presolve_columns_removed: columns_removed,
-        ..info
-    };
-    Solution::new(status, point, measures, info)
-}
-
-/// Normalize in solve coordinates before expanding a reduced certificate.
-fn build_certificate(
-    certificate: Certificate,
-    original: Option<(&Problem, &Presolved)>,
-) -> (SolverStatus, Point) {
-    let scaled = |v: &[f64], slope: f64| v.iter().map(|e| e / slope.abs()).collect::<Vec<_>>();
-    match certificate {
-        Certificate::Primal(ray) => {
-            let y = scaled(&ray.y, ray.bty);
-            let point = match original {
-                Some((problem, presolved)) => Point::primal_infeasibility_certificate(
-                    problem,
-                    presolved.expand_certificate(&y),
-                ),
-                None => Point {
-                    x: vec![f64::NAN; ray.x.len()],
-                    y,
-                    s: vec![f64::NAN; ray.s.len()],
-                },
-            };
-            (SolverStatus::PrimalInfeasible, point)
-        }
-        Certificate::Dual(ray) => {
-            let x = scaled(&ray.x, ray.ctx);
-            let point = match original {
-                Some((problem, presolved)) => {
-                    Point::dual_infeasibility_certificate(problem, presolved.expand_ray(&x))
-                }
-                None => Point {
-                    x,
-                    y: vec![f64::NAN; ray.y.len()],
-                    s: scaled(&ray.s, ray.ctx),
-                },
-            };
-            (SolverStatus::DualInfeasible, point)
-        }
     }
 }

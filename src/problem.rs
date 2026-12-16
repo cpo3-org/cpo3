@@ -5,24 +5,33 @@ use thiserror::Error;
 #[derive(Clone, Debug, Error, PartialEq)]
 #[non_exhaustive]
 pub enum ProblemError {
-    #[error("P must be square with one row and column per element of c")]
-    InvalidQuadraticShape,
-    #[error("A must have one column per element of c")]
-    InvalidConstraintColumnCount,
-    #[error("A must have one row per element of b")]
-    InvalidConstraintRowCount,
-    #[error("problem matrices must contain only finite values")]
-    NonFiniteMatrix,
-    #[error("problem vectors must contain only finite values")]
-    NonFiniteVector,
+    #[error("{field} must be {expected}, got {actual}")]
+    DimensionMismatch {
+        field: &'static str,
+        expected: usize,
+        actual: usize,
+    },
+    #[error("{0} must contain only finite values")]
+    NonFinite(&'static str),
     #[error("P must be symmetric")]
     NonsymmetricQuadraticMatrix,
-    #[error("cone dimensions must be strictly positive")]
-    EmptyCone,
-    #[error("a second-order cone must have dimension at least two")]
-    InvalidSecondOrderCone,
-    #[error("cone dimensions sum to {actual}, but A and b have {expected} rows")]
-    ConeDimensionMismatch { expected: usize, actual: usize },
+    /// The index is the zero-based position in the list of cones.
+    #[error("invalid cone at index {index}: {reason}")]
+    InvalidCone { index: usize, reason: &'static str },
+    /// Updating this matrix would require a new solver.
+    #[error("{0} must have the same sparsity pattern as the original matrix")]
+    PatternMismatch(&'static str),
+}
+
+/// Replacement data in original coordinates. Omitted fields stay unchanged.
+/// Matrices must retain their CSC pattern, including explicitly stored zeros.
+/// Supply the full symmetric quadratic matrix as in [`Problem::new`].
+#[derive(Default, Debug)]
+pub struct Update {
+    pub p: Option<CscMatrix>,
+    pub c: Option<Vec<f64>>,
+    pub a: Option<CscMatrix>,
+    pub b: Option<Vec<f64>>,
 }
 
 /// Validated, Rust-owned conic quadratic problem data.
@@ -79,48 +88,68 @@ impl Problem {
     }
 
     fn validate(&self) -> Result<(), ProblemError> {
-        let variable_count = self.c.len();
-        if let Some(p) = &self.p
-            && (p.rows() != variable_count || p.columns() != variable_count)
-        {
-            return Err(ProblemError::InvalidQuadraticShape);
+        if let Some(p) = &self.p {
+            validate_p(p, self.c.len())?;
         }
-        if self.a.columns() != variable_count {
-            return Err(ProblemError::InvalidConstraintColumnCount);
-        }
-        if self.a.rows() != self.b.len() {
-            return Err(ProblemError::InvalidConstraintRowCount);
-        }
-        if self.a.values().iter().any(|value| !value.is_finite())
-            || self
-                .p
-                .as_ref()
-                .is_some_and(|p| p.values().iter().any(|value| !value.is_finite()))
-        {
-            return Err(ProblemError::NonFiniteMatrix);
-        }
-        if !self.c.iter().chain(&self.b).all(|value| value.is_finite()) {
-            return Err(ProblemError::NonFiniteVector);
-        }
+        validate_a(&self.a, self.b.len(), self.c.len())?;
+        validate_finite("c", &self.c)?;
+        validate_finite("b", &self.b)?;
         let mut cone_dim = 0usize;
-        for cone in &self.cones {
+        for (index, cone) in self.cones.iter().enumerate() {
             let dim = cone.vector_dim();
             if dim == 0 {
-                return Err(ProblemError::EmptyCone);
+                return Err(ProblemError::InvalidCone {
+                    index,
+                    reason: "cone dimensions must be strictly positive",
+                });
             }
             if matches!(cone, Cone::SecondOrder(1)) {
-                return Err(ProblemError::InvalidSecondOrderCone);
+                return Err(ProblemError::InvalidCone {
+                    index,
+                    reason: "a second-order cone must have dimension at least two",
+                });
             }
             cone_dim = cone_dim.strict_add(dim);
         }
-        if cone_dim != self.b.len() {
-            return Err(ProblemError::ConeDimensionMismatch {
-                expected: self.b.len(),
-                actual: cone_dim,
-            });
-        }
+        validate_dimension("sum of cone dimensions", self.b.len(), cone_dim)
+    }
 
-        Ok(())
+    /// Stage validated changes without copying the unchanged sparse matrices.
+    pub(crate) fn updated(&self, mut update: Update) -> Result<Self, ProblemError> {
+        if let Some(b) = &update.b {
+            validate_dimension("length of b", self.b.len(), b.len())?;
+            validate_finite("b", b)?;
+        }
+        if let Some(c) = &update.c {
+            validate_dimension("length of c", self.c.len(), c.len())?;
+            validate_finite("c", c)?;
+        }
+        if let Some(p) = update.p.take() {
+            validate_p(&p, self.c.len())?;
+            validate_symmetry(&p)?;
+            let upper = crate::linear_algebra::take_upper_triangle(p);
+            if !self
+                .p
+                .as_ref()
+                .is_some_and(|old| upper.matches_pattern(old))
+            {
+                return Err(ProblemError::PatternMismatch("P"));
+            }
+            update.p = Some(upper);
+        }
+        if let Some(a) = &update.a {
+            validate_a(a, self.b.len(), self.c.len())?;
+            if !a.matches_pattern(&self.a) {
+                return Err(ProblemError::PatternMismatch("A"));
+            }
+        }
+        Ok(Self {
+            p: update.p.or_else(|| self.p.clone()),
+            c: update.c.unwrap_or_else(|| self.c.clone()),
+            a: update.a.unwrap_or_else(|| self.a.clone()),
+            b: update.b.unwrap_or_else(|| self.b.clone()),
+            cones: self.cones.clone(),
+        })
     }
 
     /// Upper triangle of the symmetric quadratic matrix, including its diagonal.
@@ -157,9 +186,42 @@ impl Problem {
     }
 }
 
+fn validate_dimension(
+    field: &'static str,
+    expected: usize,
+    actual: usize,
+) -> Result<(), ProblemError> {
+    if actual != expected {
+        return Err(ProblemError::DimensionMismatch {
+            field,
+            expected,
+            actual,
+        });
+    }
+    Ok(())
+}
+
+fn validate_finite(name: &'static str, values: &[f64]) -> Result<(), ProblemError> {
+    if !values.iter().all(|x| x.is_finite()) {
+        return Err(ProblemError::NonFinite(name));
+    }
+    Ok(())
+}
+
+fn validate_p(p: &CscMatrix, n: usize) -> Result<(), ProblemError> {
+    validate_dimension("number of rows in P", n, p.rows())?;
+    validate_dimension("number of columns in P", n, p.columns())?;
+    validate_finite("P", p.values())
+}
+
+fn validate_a(a: &CscMatrix, m: usize, n: usize) -> Result<(), ProblemError> {
+    validate_dimension("number of columns in A", n, a.columns())?;
+    validate_dimension("number of rows in A", m, a.rows())?;
+    validate_finite("A", a.values())
+}
+
 fn validate_symmetry(matrix: &CscMatrix) -> Result<(), ProblemError> {
-    let view = matrix.as_ref();
-    if view.is_symmetric() {
+    if matrix.is_symmetric() {
         Ok(())
     } else {
         Err(ProblemError::NonsymmetricQuadraticMatrix)
@@ -182,27 +244,79 @@ impl Problem {
     }
 }
 
-impl From<Problem> for ::presolve::Problem {
-    fn from(p: Problem) -> Self {
-        let (rows, cones) = crate::presolve::domains(&p.b, &p.cones);
-        ::presolve::Problem {
-            p: p.p.map(CscMatrix::into_native),
-            c: p.c,
-            c0: 0.,
-            a: p.a.into_native(),
-            rows,
-            variable_bounds: vec![],
-            cones,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn owned_conversion_moves_cpo3_matrix_and_vector_buffers() {
+    fn invalid_cone_identifies_the_block() {
+        for cone in [Cone::Zero(0), Cone::SecondOrder(1)] {
+            let result = Problem::new(
+                None,
+                vec![1.0],
+                CscMatrix::identity(1).unwrap(),
+                vec![1.0],
+                vec![Cone::Nonnegative(1), cone],
+            );
+            assert!(matches!(
+                result,
+                Err(ProblemError::InvalidCone { index: 1, .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn quadratic_validation_distinguishes_nonfinite_and_asymmetric_data() {
+        let problem = |p| {
+            Problem::new(
+                Some(p),
+                vec![1.0; 2],
+                CscMatrix::identity(2).unwrap(),
+                vec![1.0; 2],
+                vec![Cone::Nonnegative(2)],
+            )
+        };
+        let mut p = CscMatrix::new(2, 2, vec![0, 0, 1], vec![0], vec![1.0]).unwrap();
+        assert_eq!(
+            problem(p.clone()).unwrap_err(),
+            ProblemError::NonsymmetricQuadraticMatrix
+        );
+        p.values_mut()[0] = f64::NAN;
+        assert_eq!(problem(p).unwrap_err(), ProblemError::NonFinite("P"));
+    }
+
+    #[test]
+    fn only_same_shape_sparsity_changes_report_pattern_mismatch() {
+        let problem = Problem::new(
+            None,
+            vec![1.0],
+            CscMatrix::identity(1).unwrap(),
+            vec![1.0],
+            vec![Cone::Nonnegative(1)],
+        )
+        .unwrap();
+        let replace_a = |a| {
+            problem.updated(Update {
+                a: Some(a),
+                ..Update::default()
+            })
+        };
+        assert_eq!(
+            replace_a(CscMatrix::zeros(1, 2).unwrap()).unwrap_err(),
+            ProblemError::DimensionMismatch {
+                field: "number of columns in A",
+                expected: 1,
+                actual: 2,
+            }
+        );
+        assert!(matches!(
+            replace_a(CscMatrix::zeros(1, 1).unwrap()),
+            Err(ProblemError::PatternMismatch("A"))
+        ));
+    }
+
+    #[test]
+    fn quadratic_storage_retains_only_the_upper_triangle() {
         let p =
             CscMatrix::new(2, 2, vec![0, 2, 4], vec![0, 1, 0, 1], vec![2., 1., 1., 3.]).unwrap();
         let problem = Problem::new(
@@ -213,13 +327,6 @@ mod tests {
             vec![Cone::Nonnegative(2)],
         )
         .unwrap();
-        let a = problem.a().values().as_ptr();
-        let c = problem.c().as_ptr();
-        let p = problem.p().unwrap().values().as_ptr();
-        let native: ::presolve::Problem = problem.into();
-        assert_eq!(native.a.values().as_ptr(), a);
-        assert_eq!(native.c.as_ptr(), c);
-        assert_eq!(native.p.as_ref().unwrap().values().as_ptr(), p);
-        assert_eq!(native.p.unwrap().values(), [2., 1., 3.]);
+        assert_eq!(problem.p().unwrap().values(), [2., 1., 3.]);
     }
 }

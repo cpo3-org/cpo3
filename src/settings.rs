@@ -10,11 +10,10 @@ pub struct Settings {
     /// The default, 200, matches Clarabel's. A problem that stalls runs to
     /// the limit, so a higher limit costs time on those problems.
     pub max_iters: usize,
+    /// Elapsed time per solve. Includes preparation for one-shot solves and
+    /// excludes construction and updates for reusable solvers.
     pub time_limit: Option<Duration>,
     pub verbose: bool,
-    /// Reduce the problem before solving (empty, singleton, and parallel
-    /// rows; columns constrained only by bounds) and map the solution back.
-    pub presolve: bool,
 
     // Termination and certificates.
     /// Absolute and relative feasibility tolerance: ||r||_inf < tol_feas *
@@ -75,7 +74,7 @@ pub struct Settings {
     pub refine_tol: f64,
 
     // Equality-only solves.
-    /// Maximum LSMR iterations. None uses max(4 * (m + n), 32) after presolve.
+    /// Maximum LSMR iterations. None uses max(4 * (m + n), 32).
     /// Zero disables LSMR iterations, but still checks the initial point.
     pub eq_lsmr_iters: Option<usize>,
     /// Maximum refinement corrections before LSMR. Zero skips corrections.
@@ -98,7 +97,6 @@ impl Default for Settings {
             max_iters: 200,
             time_limit: None,
             verbose: false,
-            presolve: true,
 
             tol_feas: 1e-8,
             tol_gap_abs: 1e-8,

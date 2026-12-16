@@ -28,31 +28,74 @@ def test_metadata_and_original_coordinates(fixed_variable: bool) -> None:
     assert s.info.factorizations > 0
     assert s.info.solve_time >= s.info.presolve_time
 
+    if fixed_variable:
+        warm = cpo3.solve(p, presolve=True, warm_start=s.point)
+        assert warm.info.warm_start_used
+        np.testing.assert_allclose(warm.x, s.x, atol=1e-6)
 
-@pytest.mark.parametrize("presolve", [False, True])
-@pytest.mark.parametrize("primal", [False, True], ids=["dual", "primal"])
-def test_infeasibility_certificates(presolve: bool, primal: bool) -> None:
+
+def test_one_shot_presolve_is_optional_and_reusable_solver_skips_it() -> None:
     p = cpo3.Problem(
         P=None,
-        c=[1] if primal else [-1],
-        A=sparse.csc_matrix([[1], [-1]] if primal else [[-1]]),
-        b=[-1, 0] if primal else [0],
-        cones=[cpo3.NonnegativeCone(2 if primal else 1)],
+        c=[1.0],
+        A=sparse.csc_matrix([[-1.0]]),
+        b=[-1.0],
+        cones=[cpo3.NonnegativeCone(1)],
     )
-    s = cpo3.solve(p, settings=cpo3.Settings(presolve=presolve, threads=1))
-    assert (s.info.iters == 0) == presolve
-    assert (s.info.factorizations == 0) == presolve
-    assert s.info.cvxopt_init_used is (None if presolve else False)
-    assert np.isnan(s.info.pobj) and np.isnan(s.info.dobj)
-    assert s.info.solve_time >= s.info.presolve_time
+    solved = cpo3.solve(p)
+    assert solved.status is cpo3.SolverStatus.SOLVED
+    assert solved.info.iters == solved.info.factorizations == 0
+    assert (
+        solved.info.presolve_columns_removed == solved.info.presolve_rows_removed == 1
+    )
+
+    direct = cpo3.solve(p, presolve=False)
+    solver = cpo3.Solver(p)
+    reused = solver.solve()
+    for result in (direct, reused):
+        assert result.info.presolve_time == 0
+        assert (
+            result.info.presolve_rows_removed
+            == result.info.presolve_columns_removed
+            == 0
+        )
+        assert result.info.symbolic_factorizations == 1
+        assert result.status is cpo3.SolverStatus.SOLVED
+        np.testing.assert_allclose(result.x, solved.x, atol=1e-7)
+    for x, y in zip(direct.point, reused.point, strict=True):
+        np.testing.assert_array_equal(x, y)
+    solver.update(b=[-2.0])
+    updated = solver.solve()
+    assert updated.info.symbolic_factorizations == 0
+    np.testing.assert_allclose(updated.x, [2.0], atol=1e-7)
+
+
+@pytest.mark.parametrize("primal", [True, False], ids=["primal", "dual"])
+def test_soc_certificate_after_equality_elimination(primal: bool) -> None:
+    # The equality fixes x0 at 1. The remaining SOC requires a numerical solve.
+    rows = (
+        [[1, -1, -1], [1, 2, 0], [0, 0, 2]]
+        if primal
+        else [[1, -2, 0], [1, 1, 0], [0, 0, 1]]
+    )
+    p = cpo3.Problem(
+        P=None,
+        c=[0, 0, 0] if primal else [1, 0, -2],
+        A=sparse.csc_matrix([[1, 0, 0], *rows]),
+        b=[1, 1, 0, 0],
+        cones=[cpo3.ZeroCone(1), cpo3.SecondOrderCone(3)],
+    )
+    result = cpo3.solve(p)
+    assert result.info.presolve_columns_removed == 1
+    assert result.info.iters > 0
     if primal:
-        assert s.status is cpo3.SolverStatus.PRIMAL_INFEASIBLE
-        assert np.all(np.isnan(s.x))
-        assert p.b @ s.y == pytest.approx(-1, abs=1e-6)
-        np.testing.assert_allclose(p.A.T @ s.y, 0, rtol=0, atol=1e-6)
-        assert np.all(s.y >= 0)
+        assert result.status is cpo3.SolverStatus.PRIMAL_INFEASIBLE
+        assert p.b @ result.y == pytest.approx(-1)
+        np.testing.assert_allclose(p.A.T @ result.y, 0, atol=1e-7)
+        assert result.y[1] >= np.linalg.norm(result.y[2:]) - 1e-12
     else:
-        assert s.status is cpo3.SolverStatus.DUAL_INFEASIBLE
-        assert np.all(np.isnan(s.y))
-        assert p.c @ s.x == pytest.approx(-1, abs=1e-6)
-        np.testing.assert_allclose(p.A @ s.x + s.s, 0, rtol=0, atol=1e-6)
+        assert result.status is cpo3.SolverStatus.DUAL_INFEASIBLE
+        assert p.c @ result.x == pytest.approx(-1)
+        np.testing.assert_allclose(p.A @ result.x + result.s, 0, atol=1e-7)
+        assert result.s[0] == 0
+        assert result.s[1] >= np.linalg.norm(result.s[2:]) - 1e-12

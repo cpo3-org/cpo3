@@ -254,15 +254,8 @@ impl ConeKernel for SecondOrderCone {
         v[0] += alpha;
     }
 
-    fn reconstruct_slack(&self, b: &[f64], ax: &[f64], out: &mut [f64]) {
-        for ((out, b), ax) in out.iter_mut().zip(b).zip(ax) {
-            *out = b - ax;
-        }
-        project(out);
-    }
-
-    fn project_dual(&self, y: &mut [f64]) {
-        project(y);
+    fn project(&self, v: &mut [f64], _side: ConeSide) {
+        project(v);
     }
 
     fn floor_interior(&self, s: &mut [f64], y: &mut [f64], floor: f64) {

@@ -111,6 +111,8 @@ impl From<&Settings> for KktSettings {
 /// Linear-algebra counters accumulated over one solve.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LinearAlgebraStats {
+    /// Symbolic analyses performed during this solve, excluding reused analyses.
+    pub symbolic_factorizations: usize,
     /// Numeric factorization attempts, including failures.
     pub factorizations: usize,
     /// Initial linear solves attempted for KKT right-hand sides, including failures.
@@ -128,6 +130,7 @@ pub struct LinearAlgebraStats {
 
 impl LinearAlgebraStats {
     pub(crate) fn absorb(&mut self, other: Self) {
+        self.symbolic_factorizations += other.symbolic_factorizations;
         self.factorizations += other.factorizations;
         self.primary_solves += other.primary_solves;
         self.refinement_solves += other.refinement_solves;
@@ -135,7 +138,6 @@ impl LinearAlgebraStats {
         self.refinement_failures += other.refinement_failures;
     }
 }
-
 pub(crate) fn validate_rhs(dim: usize, rhs: &[f64]) -> Result<(), LinearSystemError> {
     if rhs.len() != dim {
         return Err(LinearSystemError::InvalidRightHandSide {

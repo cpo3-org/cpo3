@@ -1,7 +1,10 @@
-//! Python result types.
-use crate::{Solution, SolutionInfo};
-use numpy::{IntoPyArray, PyArray1};
-use pyo3::{prelude::*, types::PyAny};
+//! Python result types and warm-start conversion.
+
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyTuple};
+
+use super::array_slice;
+use crate::{Solution, SolutionInfo, WarmStart};
 
 /// Summary information for a completed solve.
 #[pyclass(name = "SolutionInfo", module = "cpo3.bindings", frozen)]
@@ -105,6 +108,11 @@ impl PySolutionInfo {
     }
 
     #[getter]
+    fn symbolic_factorizations(&self) -> usize {
+        self.inner.linear_algebra.symbolic_factorizations
+    }
+
+    #[getter]
     fn factorizations(&self) -> usize {
         self.inner.linear_algebra.factorizations
     }
@@ -147,10 +155,37 @@ impl PySolution {
         self.inner.s().to_vec().into_pyarray(py)
     }
 
+    /// The ``(x, y, s)`` tuple in original coordinates for a warm start.
+    /// Raises ValueError for an infeasibility certificate.
+    #[getter]
+    fn point<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        if self.inner.warm_start().is_none() {
+            return Err(PyValueError::new_err(
+                "an infeasibility certificate has no warm-start point",
+            ));
+        }
+        PyTuple::new(py, [self.x(py), self.y(py), self.s(py)])
+    }
+
     #[getter]
     fn info(&self) -> PySolutionInfo {
         PySolutionInfo {
             inner: self.inner.info().clone(),
         }
     }
+}
+
+pub(super) type PyPoint<'py> = (
+    PyReadonlyArray1<'py, f64>,
+    PyReadonlyArray1<'py, f64>,
+    PyReadonlyArray1<'py, f64>,
+);
+
+/// Copy the mutable NumPy buffers before releasing the GIL.
+pub(super) fn warm_start_from_python((x, y, s): PyPoint<'_>) -> PyResult<WarmStart> {
+    Ok(WarmStart {
+        x: array_slice(&x, "warm_start x")?.to_vec(),
+        y: array_slice(&y, "warm_start y")?.to_vec(),
+        s: array_slice(&s, "warm_start s")?.to_vec(),
+    })
 }

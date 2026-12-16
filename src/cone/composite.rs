@@ -163,22 +163,14 @@ impl CompositeCone {
     /// Reconstruct slack from a precomputed `Ax`: project `b - Ax` onto the
     /// primal cone of each block, which zeros equality rows.
     pub(crate) fn reconstruct_slack(&self, b: &[f64], ax: &[f64], out: &mut Vec<f64>) {
-        out.resize(self.dim, 0.0);
-        for (range, kernel) in self.kernels() {
-            kernel.reconstruct_slack(&b[range.clone()], &ax[range.clone()], &mut out[range]);
-        }
+        out.clear();
+        out.extend(b.iter().zip(ax).map(|(b, ax)| b - ax));
+        self.project(out, ConeSide::Primal);
     }
 
-    /// Project `v` onto the primal product cone, which zeros equality rows.
-    pub(crate) fn project_primal(&self, v: &mut Vec<f64>) {
-        let point = std::mem::take(v);
-        self.reconstruct_slack(&point, &vec![0.0; self.dim], v);
-    }
-
-    /// Project a dual estimate onto the dual product cone.
-    pub(crate) fn project_dual(&self, y: &mut [f64]) {
+    pub(crate) fn project(&self, v: &mut [f64], side: ConeSide) {
         for (range, kernel) in self.kernels() {
-            kernel.project_dual(&mut y[range]);
+            kernel.project(&mut v[range], side);
         }
     }
 
@@ -353,7 +345,7 @@ mod tests {
         assert_eq!(y, [-4.0, 0.5, 2.0]);
 
         let mut y = [-4.0, -1.0, 2.0];
-        cone.project_dual(&mut y);
+        cone.project(&mut y, ConeSide::Dual);
         assert_eq!(y, [-4.0, 0.0, 2.0]);
 
         let identity = cone.identity_scaling();

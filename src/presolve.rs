@@ -1,27 +1,76 @@
 //! cpo3's Ax+s=b convention at the standalone presolve boundary.
-use crate::{Cone, Problem, WarmStart, cone::CompositeCone};
+use crate::{
+    Cone, CscMatrix, Problem, Settings, SolveError, SolverStatus, WarmStart,
+    cone::{CompositeCone, ConeSide},
+    linear_algebra::matmul,
+    recovery::{Certificate, Measures},
+    solution::Point,
+};
 use ::presolve as native;
 use std::time::Duration;
 
 pub(crate) enum PresolveOutcome {
-    Reduced(Box<Presolved>),
-    Solved(Vec<f64>, Vec<f64>),
     Unchanged,
-    PrimalInfeasible(Vec<f64>),
-    DualInfeasible(Vec<f64>),
+    Reduced(Box<Presolved>),
+    Finished(SolverStatus, Point, Measures),
 }
+
+/// Presolve statistics shared by progress reporting and the final solution.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PresolveSummary {
+    pub(crate) elapsed: Duration,
+    pub(crate) rows_removed: usize,
+    pub(crate) columns_removed: usize,
+}
+
+impl PresolveOutcome {
+    fn solved(original: &Problem, settings: &Settings, x: Vec<f64>, mut y: Vec<f64>) -> Self {
+        let cone = CompositeCone::new(original);
+        let ax = matmul(original.a(), &x);
+        let mut s = Vec::new();
+        cone.reconstruct_slack(original.b(), &ax, &mut s);
+        cone.project(&mut y, ConeSide::Dual);
+        let measures = Measures::new(original, &x, &y, &s, ax);
+        // Presolve may have used a looser tolerance than the requested solve.
+        if measures.is_solved(settings) {
+            Self::Finished(SolverStatus::Solved, Point { x, y, s }, measures)
+        } else {
+            Self::Unchanged
+        }
+    }
+
+    fn certificate(original: &Problem, certificate: Option<Certificate>) -> Self {
+        let Some(certificate) = certificate else {
+            return Self::Unchanged;
+        };
+        let (status, point) = certificate.into_point(original);
+        Self::Finished(status, point, Measures::nan())
+    }
+
+    pub(crate) fn summary(&self, original: &Problem, elapsed: Duration) -> PresolveSummary {
+        let (rows, columns) = match self {
+            Self::Unchanged => original.dims(),
+            Self::Reduced(reduced) => reduced.problem.dims(),
+            Self::Finished(..) => (0, 0),
+        };
+        PresolveSummary {
+            elapsed,
+            rows_removed: original.constraint_count().saturating_sub(rows),
+            columns_removed: original.variable_count().saturating_sub(columns),
+        }
+    }
+}
+
 pub(crate) struct Presolved {
     problem: Problem,
     postsolve: native::postsolve::Postsolve,
     map: native::problem::ConicMap,
-    original_rows: usize,
-    original_columns: usize,
 }
+
 /// Reusable native mapping and postsolve buffers for iteration recovery.
 pub(crate) struct RecoveryWorkspace {
     dual: native::postsolve::PrimalCertificate,
     work: native::postsolve::Workspace,
-    conic_slack: Vec<f64>,
     y: Vec<f64>,
 }
 
@@ -31,21 +80,38 @@ impl RecoveryWorkspace {
     }
 }
 
+fn export_matrix(matrix: &CscMatrix) -> native::matrix::CscMatrix {
+    native::matrix::CscMatrix::from_parts(
+        matrix.rows(),
+        matrix.columns(),
+        matrix.column_pointers().to_vec(),
+        matrix.row_indices().to_vec(),
+        matrix.values().to_vec(),
+    )
+}
+
+fn import_matrix(matrix: native::matrix::CscMatrix) -> CscMatrix {
+    let (rows, columns) = (matrix.rows(), matrix.columns());
+    let (pointers, indices, values) = matrix.into_parts();
+    CscMatrix::from_parts(rows, columns, pointers, indices, values)
+}
+
 impl From<&Problem> for native::Problem {
     fn from(p: &Problem) -> Self {
         let (rows, cones) = domains(p.b(), p.cones());
         native::Problem {
-            p: p.p().cloned().map(crate::CscMatrix::into_native),
+            p: p.p().map(export_matrix),
             c: p.c().to_vec(),
             c0: 0.0,
-            a: p.a().clone().into_native(),
+            a: export_matrix(p.a()),
             rows,
             variable_bounds: vec![],
             cones,
         }
     }
 }
-pub(crate) fn domains(
+
+fn domains(
     b: &[f64],
     input_cones: &[Cone],
 ) -> (Vec<native::problem::Constraint>, Vec<native::problem::Cone>) {
@@ -80,6 +146,7 @@ pub(crate) fn domains(
     }
     (rows, cones)
 }
+
 fn restore_dual(linear: &[usize], conic: &[usize], y: &[f64], w: &[f64]) -> Vec<f64> {
     let mut out = Vec::new();
     restore_dual_into(
@@ -124,10 +191,8 @@ fn original_dual(original: &Problem, y: &[f64], w: &[f64]) -> Vec<f64> {
     }
     out
 }
-pub(crate) fn presolve(
-    original: &Problem,
-    time_limit: Option<Duration>,
-) -> Result<PresolveOutcome, native::InitError> {
+
+fn native_settings(original: &Problem, time_limit: Option<Duration>) -> native::Settings {
     let linear = original.p().is_none();
     // Global reduction searches must amortize their setup and matrix scans.
     // Keep small models on the existing inexpensive presolve path.
@@ -155,58 +220,78 @@ pub(crate) fn presolve(
         settings.equalities.cost_aware = true;
         settings.sparsification.allow_auxiliary_variables = false;
     }
-    let result = native::Presolver::new(settings)?.presolve(original.into());
+    settings
+}
+
+pub(crate) fn presolve(
+    original: &Problem,
+    settings: &Settings,
+) -> Result<PresolveOutcome, SolveError> {
+    let result = native::Presolver::new(native_settings(original, settings.time_limit))
+        .map_err(|error| SolveError::Numerical(error.to_string()))?
+        .presolve(original.into());
+
     Ok(match result.outcome {
         native::Outcome::Unchanged(_) => PresolveOutcome::Unchanged,
         native::Outcome::Solved(p) => {
-            PresolveOutcome::Solved(p.x, original_dual(original, &p.y, &p.conic_dual))
+            let y = original_dual(original, &p.y, &p.conic_dual);
+            PresolveOutcome::solved(original, settings, p.x, y)
         }
         native::Outcome::Infeasible(p) => {
-            PresolveOutcome::PrimalInfeasible(original_dual(original, &p.y, &p.conic_dual))
+            let y = original_dual(original, &p.y, &p.conic_dual);
+            let cone = CompositeCone::new(original);
+            PresolveOutcome::certificate(
+                original,
+                Certificate::primal(original, &cone, settings, y),
+            )
         }
-        native::Outcome::Unbounded(c) => PresolveOutcome::DualInfeasible(c.ray),
+        native::Outcome::Unbounded(c) => {
+            let cone = CompositeCone::new(original);
+            PresolveOutcome::certificate(
+                original,
+                Certificate::dual(original, &cone, settings, c.ray),
+            )
+        }
         native::Outcome::Reduced(r) => {
-            let export = r.problem.into_conic();
-            let p = export.problem;
-            let cones = p
-                .cones
-                .into_iter()
-                .map(|cone| match cone {
-                    native::problem::Cone::Zero(n) => Cone::Zero(n),
-                    native::problem::Cone::Nonnegative(n) => Cone::Nonnegative(n),
-                    native::problem::Cone::SecondOrder(n) => Cone::SecondOrder(n),
-                    _ => unreachable!("presolve introduced an unexpected cone type {cone:?}"),
-                })
-                .collect();
-            let problem = Problem::from_validated(
-                p.p.map(crate::CscMatrix::from_native),
-                p.c,
-                crate::CscMatrix::from_native(p.a),
-                p.b,
-                cones,
-            );
-            PresolveOutcome::Reduced(Box::new(Presolved {
-                problem,
-                map: export.map,
-                postsolve: r.postsolve,
-                original_rows: original.constraint_count(),
-                original_columns: original.variable_count(),
-            }))
+            let reduced = Presolved::from_native(*r);
+            if reduced.problem().variable_count() == 0 {
+                let y = vec![0.0; reduced.problem.constraint_count()];
+                let (x, y) = reduced.expand_point(&[], &y, reduced.problem.b());
+                PresolveOutcome::solved(original, settings, x, y)
+            } else {
+                PresolveOutcome::Reduced(Box::new(reduced))
+            }
         }
     })
 }
+
 impl Presolved {
+    fn from_native(r: native::result::ReducedProblem) -> Self {
+        let export = r.problem.into_conic();
+        let p = export.problem;
+        let cones = p
+            .cones
+            .into_iter()
+            .map(|cone| match cone {
+                native::problem::Cone::Zero(n) => Cone::Zero(n),
+                native::problem::Cone::Nonnegative(n) => Cone::Nonnegative(n),
+                native::problem::Cone::SecondOrder(n) => Cone::SecondOrder(n),
+                _ => unreachable!("presolve introduced an unexpected cone type {cone:?}"),
+            })
+            .collect();
+        let problem =
+            Problem::from_validated(p.p.map(import_matrix), p.c, import_matrix(p.a), p.b, cones);
+        Self {
+            problem,
+            map: export.map,
+            postsolve: r.postsolve,
+        }
+    }
+
     pub(crate) fn problem(&self) -> &Problem {
         &self.problem
     }
-    pub(crate) fn rows_removed(&self) -> usize {
-        self.original_rows
-            .saturating_sub(self.problem.constraint_count())
-    }
-    pub(crate) fn columns_removed(&self) -> usize {
-        self.original_columns
-            .saturating_sub(self.problem.variable_count())
-    }
+
     pub(crate) fn recovery_workspace(&self) -> RecoveryWorkspace {
         RecoveryWorkspace {
             dual: native::postsolve::PrimalCertificate {
@@ -215,28 +300,26 @@ impl Presolved {
                 conic_dual: vec![0.0; self.map.conic_row_count()],
             },
             work: self.postsolve.workspace(),
-            conic_slack: vec![0.0; self.postsolve.reduced_conic_dimension()],
             y: Vec::new(),
         }
     }
 
-    pub(crate) fn expand_point(&self, x: &[f64], y: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    pub(crate) fn expand_point(&self, x: &[f64], y: &[f64], s: &[f64]) -> (Vec<f64>, Vec<f64>) {
         let mut workspace = self.recovery_workspace();
-        let (x, _) = self.expand_point_into(x, y, &mut workspace);
-        let x = x.to_vec();
-        (x, workspace.y)
+        self.expand_point_into(x, y, s, &mut workspace);
+        workspace.into_recovered_xy()
     }
 
     pub(crate) fn expand_point_into<'a>(
         &'a self,
         x: &[f64],
         y: &[f64],
+        s: &[f64],
         workspace: &'a mut RecoveryWorkspace,
     ) -> (&'a [f64], &'a [f64]) {
         let RecoveryWorkspace {
             dual,
             work,
-            conic_slack,
             y: full_y,
         } = workspace;
         self.map
@@ -247,7 +330,7 @@ impl Presolved {
                 y: &dual.y,
                 z: &dual.z,
                 conic_dual: &dual.conic_dual,
-                conic_slack,
+                conic_slack: &s[self.map.conic_offset()..],
             },
             work,
         );
@@ -264,6 +347,7 @@ impl Presolved {
     pub(crate) fn expand_ray(&self, x: &[f64]) -> Vec<f64> {
         self.postsolve.recover_primal_ray(x)
     }
+
     pub(crate) fn expand_certificate(&self, y: &[f64]) -> Vec<f64> {
         let p = self
             .postsolve
@@ -275,17 +359,6 @@ impl Presolved {
             &p.conic_dual,
         )
     }
-    pub(crate) fn expand_s_from_ax(
-        &self,
-        original: &Problem,
-        cone: &CompositeCone,
-        s: &[f64],
-        ax: &[f64],
-    ) -> Vec<f64> {
-        let mut full = Vec::new();
-        self.expand_s_into(original, cone, s, ax, &mut full);
-        full
-    }
 
     pub(crate) fn expand_s_into(
         &self,
@@ -295,21 +368,17 @@ impl Presolved {
         ax: &[f64],
         full: &mut Vec<f64>,
     ) {
-        cone.reconstruct_slack(original.b(), ax, full);
-        for &row in self.postsolve.original_conic_rows() {
-            full[row] = original.b()[row] - ax[row];
-        }
+        // Keep surviving conic slacks from the iterate. Reconstruct the rest
+        // from b - Ax, then project each assembled block once.
+        full.clear();
+        full.extend(original.b().iter().zip(ax).map(|(b, ax)| b - ax));
         let conic_start = self.map.conic_offset();
         for &(original, reduced) in self.postsolve.surviving_conic_coordinates() {
             full[self.postsolve.original_conic_rows()[original]] = s[conic_start + reduced];
         }
-        // Removed coordinates take b - Ax, which together with the surviving
-        // interior coordinates can leave a cone block outside its cone by the
-        // primal residual; project the assembled blocks back.
-        if !self.postsolve.original_conic_rows().is_empty() {
-            cone.project_primal(full);
-        }
+        cone.project(full, ConeSide::Primal);
     }
+
     pub(crate) fn reduce_warm_start(&self, cone: &CompositeCone, warm: &WarmStart) -> WarmStart {
         let y: Vec<_> = self
             .postsolve
@@ -317,7 +386,7 @@ impl Presolved {
             .iter()
             .map(|&i| -warm.y[i])
             .collect();
-        let z = vec![0.0; self.original_columns];
+        let z = vec![0.0; warm.x.len()];
         let conic_dual: Vec<_> = self
             .postsolve
             .original_conic_rows()
@@ -340,10 +409,10 @@ impl Presolved {
                 conic_slack: &conic_slack,
             });
         let mut y = self.map.warm_dual(&p);
-        let ax = crate::linear_algebra::matmul(self.problem.a(), &p.x);
+        let ax = matmul(self.problem.a(), &p.x);
         let mut s = Vec::new();
         cone.reconstruct_slack(self.problem.b(), &ax, &mut s);
-        cone.project_dual(&mut y);
+        cone.project(&mut y, ConeSide::Dual);
         WarmStart { x: p.x, y, s }
     }
 }

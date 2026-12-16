@@ -112,12 +112,10 @@ fn solve_with(
             let metrics = recovery.update(&state, diagnostics.sy);
             log.iteration(metrics.iteration_record(iteration, started.elapsed(), diagnostics));
 
-            if let Some(termination) =
-                metrics.termination_after_step(problem, equilibrated, &state, settings)
-            {
+            last_score = metrics.stopping_score(settings);
+            if let Some(termination) = recovery.termination_after_step(&state, settings) {
                 break termination;
             }
-            last_score = metrics.stopping_score(settings);
             best.consider(&state, diagnostics.sy, last_score, iteration);
         }
     };
@@ -137,7 +135,7 @@ fn solve_with(
     let info = SolutionInfo {
         iters: iteration,
         linear_algebra: kkt_cache.stats(),
-        ..SolutionInfo::new(settings, Some(init_report), ctx.presolve_time)
+        ..SolutionInfo::new(settings, Some(init_report), ctx.presolve_summary)
     };
     Ok((termination, info))
 }
@@ -231,7 +229,7 @@ mod tests {
     use super::*;
     use crate::{
         Cone, CscMatrix, Problem, Settings, Solution, central_path::state::StateError,
-        solution::build_solution, solve,
+        ruiz::Equilibration, solve,
     };
     use approx::assert_relative_eq;
 
@@ -339,15 +337,9 @@ mod tests {
                 cones,
             )
             .unwrap();
-            for presolve in [false, true] {
-                let settings = Settings {
-                    presolve,
-                    ..Settings::default()
-                };
-                let solution = solve(&problem, &settings).unwrap();
-                assert_eq!(solution.status(), SolverStatus::Solved, "seed {seed}");
-                assert_relative_eq!(solution.info().pobj, objective, max_relative = 1e-6);
-            }
+            let solution = solve(&problem, &Settings::default(), false).unwrap();
+            assert_eq!(solution.status(), SolverStatus::Solved, "seed {seed}");
+            assert_relative_eq!(solution.info().pobj, objective, max_relative = 1e-6);
         }
     }
 
@@ -382,9 +374,10 @@ mod tests {
         good: usize,
         mut after: impl FnMut(usize, &State) -> Result<Step, MehrotraError>,
     ) -> Result<Solution, SolveError> {
-        let ctx = Context::new(problem, settings, None);
+        let ctx = Context::new(problem, settings, None).unwrap();
         let cone = CompositeCone::new(problem);
-        let equilibrated = EquilibratedProblem::new(problem, &cone, settings).unwrap();
+        let scaling = Equilibration::new(problem, &cone, settings).unwrap();
+        let equilibrated = scaling.view(problem);
         let mut recovery = Recovery::new(problem, &equilibrated, &cone, None);
         let mut first = None;
         let mut calls = 0;
@@ -401,7 +394,8 @@ mod tests {
                 (calls > good).then(|| after(calls, first))
             },
         )?;
-        Ok(build_solution(termination, recovery, info, ctx.started))
+        let (status, point, measures) = recovery.finish(termination);
+        Ok(Solution::new(status, point, measures, info, ctx.started))
     }
 
     fn back_to(state: &State) -> Result<Step, MehrotraError> {
@@ -418,7 +412,6 @@ mod tests {
     fn settings_with(max_iters: usize) -> Settings {
         Settings {
             max_iters,
-            presolve: false,
             threads: 1,
             ..Settings::default()
         }
@@ -427,7 +420,7 @@ mod tests {
     #[test]
     fn limits_return_the_best_iterate_rather_than_the_last() {
         let problem = random_lp(7);
-        let reference = solve(&problem, &settings_with(3)).unwrap();
+        let reference = solve(&problem, &settings_with(3), false).unwrap();
         assert_eq!(reference.status(), SolverStatus::MaxIterations);
         assert_eq!(reference.info().iters, 3);
 
@@ -452,7 +445,7 @@ mod tests {
     #[test]
     fn the_time_limit_also_returns_the_best_iterate() {
         let problem = random_lp(7);
-        let reference = solve(&problem, &settings_with(2)).unwrap();
+        let reference = solve(&problem, &settings_with(2), false).unwrap();
         let limit = Duration::from_millis(200);
         let settings = Settings {
             time_limit: Some(limit),
@@ -473,7 +466,7 @@ mod tests {
     #[test]
     fn numerical_breakdowns_stop_with_the_best_iterate() {
         let problem = random_lp(7);
-        let reference = solve(&problem, &settings_with(2)).unwrap();
+        let reference = solve(&problem, &settings_with(2), false).unwrap();
         let breakdown = || {
             MehrotraError::from(crate::central_path::resolvent::ResolventError::Kkt(
                 crate::central_path::kkt_solver::KktError::LinearSystem(
@@ -503,6 +496,7 @@ mod tests {
                 time_limit: Some(Duration::ZERO),
                 ..settings_with(100)
             },
+            false,
         )
         .unwrap();
         assert_eq!(start.info().iters, 0);

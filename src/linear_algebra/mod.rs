@@ -2,11 +2,9 @@ mod csc;
 mod kkt;
 pub(crate) mod lsmr;
 
-pub use ::presolve::matrix::MatrixError;
-pub use csc::CscMatrix;
+pub use csc::{CscMatrix, MatrixError};
 pub(crate) use kkt::{
-    DualCoupling, KktLayout, KktOperator, KktPreconditioner, assemble_kkt_pattern,
-    assemble_unshifted_kkt,
+    DualCoupling, KktAnalysis, KktLayout, KktOperator, KktPreconditioner, assemble_kkt_pattern,
 };
 
 /// Euclidean (L2) norm of `x`.

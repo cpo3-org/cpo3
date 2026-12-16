@@ -109,8 +109,25 @@ impl Factorization {
             inner,
             refactor_requested: false,
             settings: *settings,
-            stats: LinearAlgebraStats::default(),
+            stats: LinearAlgebraStats {
+                symbolic_factorizations: 1,
+                ..Default::default()
+            },
         })
+    }
+
+    pub(crate) fn begin_solve(&mut self) {
+        self.stats = LinearAlgebraStats::default();
+        self.refactor_requested = false;
+        match &mut self.inner {
+            FactorizationInner::Faer(factor) => factor.reset_regularization(),
+            #[cfg(all(feature = "accelerate", target_os = "macos"))]
+            FactorizationInner::Accelerate(factor) => factor.reset_regularization(),
+            #[cfg(feature = "cholmod")]
+            FactorizationInner::Cholmod(factor) => factor.reset_regularization(),
+            #[cfg(feature = "pardiso")]
+            FactorizationInner::Pardiso(factor) => factor.reset_regularization(),
+        }
     }
 
     pub(crate) fn stats(&self) -> LinearAlgebraStats {
@@ -153,35 +170,54 @@ impl Factorization {
         self.inner.solve_in_place(rhs, 2)
     }
 
+    /// Write fixed P and A entries directly into the retained backend triangle.
+    pub(crate) fn matrix_writer(&mut self) -> impl FnMut(usize, f64) + '_ {
+        let (source, values) = match &mut self.inner {
+            FactorizationInner::Faer(f) => (&f.source, &mut f.values),
+            #[cfg(all(feature = "accelerate", target_os = "macos"))]
+            FactorizationInner::Accelerate(f) => (&f.source, &mut f.values),
+            #[cfg(feature = "cholmod")]
+            FactorizationInner::Cholmod(f) => (&f.source, &mut f.values),
+            #[cfg(feature = "pardiso")]
+            FactorizationInner::Pardiso(f) => (&f.source, &mut f.values),
+        };
+        move |position, value| {
+            let slot = source
+                .slots
+                .as_ref()
+                .map_or(position, |slots| slots[position]);
+            values[slot] = value;
+        }
+    }
+
     /// Update the compact variable entries in the order of their positions.
     /// Each backend scatters them into its own matrix; no second KKT matrix
     /// is retained here.
     pub(crate) fn update_and_refactor(
         &mut self,
-        factorizations: &mut usize,
         update: impl FnOnce(&mut [f64]),
     ) -> Result<(), LinearSystemError> {
         update(&mut self.entries);
-        self.factor(factorizations)
+        self.factor()
     }
 
     /// Reuse the symbolic analysis for the initial factorization and all retries.
-    pub(crate) fn factor(&mut self, factorizations: &mut usize) -> Result<(), LinearSystemError> {
+    pub(crate) fn factor(&mut self) -> Result<(), LinearSystemError> {
         match &mut self.inner {
             FactorizationInner::Faer(factor) => {
-                factor.refactor_entries(&self.entries, factorizations)
+                factor.refactor_entries(&self.entries, &mut self.stats.factorizations)
             }
             #[cfg(all(feature = "accelerate", target_os = "macos"))]
             FactorizationInner::Accelerate(factor) => {
-                factor.refactor_entries(&self.entries, factorizations)
+                factor.refactor_entries(&self.entries, &mut self.stats.factorizations)
             }
             #[cfg(feature = "cholmod")]
             FactorizationInner::Cholmod(factor) => {
-                factor.refactor_entries(&self.entries, factorizations)
+                factor.refactor_entries(&self.entries, &mut self.stats.factorizations)
             }
             #[cfg(feature = "pardiso")]
             FactorizationInner::Pardiso(factor) => {
-                factor.refactor_entries(&self.entries, factorizations)
+                factor.refactor_entries(&self.entries, &mut self.stats.factorizations)
             }
         }
     }
@@ -206,7 +242,6 @@ impl Factorization {
     /// Retry the whole batch at most once, with the same matrix and original seeds.
     pub(crate) fn with_refactor<T>(
         &mut self,
-        factorizations: &mut usize,
         mut solve: impl FnMut(&mut Self) -> Result<T, LinearSystemError>,
     ) -> Result<T, LinearSystemError> {
         let result = solve(self);
@@ -222,7 +257,7 @@ impl Factorization {
             return result;
         }
         drop(result);
-        self.factor(factorizations)?;
+        self.factor()?;
         let result = solve(self);
         self.refactor_requested = false;
         result
@@ -257,28 +292,26 @@ impl FactorizationInner {
     }
 }
 
-/// Backend slots for the variable entries of a factorized matrix.
+/// Backend slots for the original CSC triangle and its per-iteration updates.
 #[derive(Default)]
 pub(super) struct TriangleSource {
-    /// (backend slot, index into the variable entries) for each entry.
-    pub(super) entries: Vec<(usize, usize)>,
+    /// Faer and PARDISO reorder the input. The other backends use CSC directly.
+    slots: Option<Vec<usize>>,
+    pub(super) entries: Vec<usize>,
 }
 
 impl TriangleSource {
-    /// Map each variable position of the input CSC storage to its backend slot.
-    pub(super) fn new(variable_positions: &[usize], slot: impl Fn(usize) -> usize) -> Self {
-        Self {
-            entries: variable_positions
-                .iter()
-                .enumerate()
-                .map(|(index, &position)| (slot(position), index))
-                .collect(),
-        }
+    pub(super) fn new(variable_positions: &[usize], slots: Option<Vec<usize>>) -> Self {
+        let entries = variable_positions
+            .iter()
+            .map(|&i| slots.as_ref().map_or(i, |slots| slots[i]))
+            .collect();
+        Self { slots, entries }
     }
 
     pub(super) fn gather(&self, entries: &[f64], out: &mut [f64]) {
-        for &(slot, index) in &self.entries {
-            out[slot] = entries[index];
+        for (&slot, &value) in self.entries.iter().zip(entries) {
+            out[slot] = value;
         }
     }
 }
@@ -317,7 +350,6 @@ fn validate_matrix(matrix: &CscMatrix) -> Result<(), LinearSystemError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     use crate::Settings;
 
     fn sparse_system(values: Vec<f64>) -> CscMatrix {
@@ -339,7 +371,6 @@ mod tests {
                 linear_solver: solver,
                 ..Settings::default()
             });
-            let mut count = 0;
             for (matrix, error) in [
                 (
                     CscMatrix::zeros(1, 2).unwrap(),
@@ -359,11 +390,10 @@ mod tests {
                     Some(error)
                 );
             }
-            assert_eq!(count, 0);
             let mut factor =
                 Factorization::prepare(CscMatrix::identity(1).unwrap(), &[0], &[1], &settings)
                     .unwrap();
-            factor.factor(&mut count).unwrap();
+            factor.factor().unwrap();
             assert_eq!(
                 factor.solve_unrefined_in_place(&mut []),
                 Err(LinearSystemError::InvalidRightHandSide {
@@ -387,10 +417,9 @@ mod tests {
             &KktSettings::new(LinearSolver::Faer),
         )
         .unwrap();
-        let mut count = 0;
-        factor.factor(&mut count).unwrap();
+        factor.factor().unwrap();
         let mut attempts = 0;
-        let result = factor.with_refactor(&mut count, |factor| {
+        let result = factor.with_refactor(|factor| {
             attempts += 1;
             factor.refactor_requested = true;
             if attempts == 1 {
@@ -402,8 +431,8 @@ mod tests {
         });
         assert_eq!(result, Ok([1.0, 2.0]));
         assert_eq!(attempts, 2);
-        factor.with_refactor(&mut count, |_| Ok(())).unwrap();
-        assert_eq!(count, 2);
+        factor.with_refactor(|_| Ok(())).unwrap();
+        assert_eq!(factor.stats().factorizations, 2);
     }
 
     #[cfg(all(feature = "accelerate", target_os = "macos"))]
@@ -419,11 +448,10 @@ mod tests {
             &KktSettings::new(LinearSolver::Accelerate),
         )
         .unwrap();
-        let mut count = 0;
-        factor.factor(&mut count).unwrap();
+        factor.factor().unwrap();
         let mut first = true;
         let result = factor
-            .with_refactor(&mut count, |factor| {
+            .with_refactor(|factor| {
                 if std::mem::take(&mut first) {
                     return Err(LinearSystemError::Singular);
                 }
@@ -434,7 +462,7 @@ mod tests {
             })
             .unwrap();
         approx::assert_abs_diff_eq!(result[..], [1.0, 0.0, 0.0, 1.0][..], epsilon = 1e-14);
-        assert_eq!(count, 2);
+        assert_eq!(factor.stats().factorizations, 2);
     }
 
     #[test]
@@ -452,16 +480,15 @@ mod tests {
                 linear_solver: solver,
                 ..Settings::default()
             });
-            let mut count = 0;
             let matrix = sparse_system(vec![4.0, 1.0, -3.0, 1.0, 2.0]);
             let positions = diagonal_positions(&matrix);
             let mut factorization =
                 Factorization::prepare(matrix, &positions, &[1, -1, 1], &settings).unwrap();
-            factorization.factor(&mut count).unwrap();
+            factorization.factor().unwrap();
             let mut solution = Vec::new();
             for diagonal in [[4.0, -3.0, 2.0], [5.0, -4.0, 3.0], [7.0, -2.0, 6.0]] {
                 factorization
-                    .update_and_refactor(&mut count, |values| values.copy_from_slice(&diagonal))
+                    .update_and_refactor(|values| values.copy_from_slice(&diagonal))
                     .unwrap();
                 let rhs = [
                     diagonal[0] + 2.0,
@@ -475,7 +502,7 @@ mod tests {
                     assert!((actual - expected).abs() < 1e-9);
                 }
             }
-            assert_eq!(count, 4);
+            assert_eq!(factorization.stats().factorizations, 4);
         }
     }
 
@@ -497,10 +524,9 @@ mod tests {
             // Storage order (0,0), (0,1), (1,1), (1,2), (2,2); every entry varies,
             // listed diagonal first as in a KKT layout.
             let matrix = sparse_system(vec![4.0, 1.0, -3.0, 1.0, 2.0]);
-            let mut count = 0;
             let mut factorization =
                 Factorization::prepare(matrix, &[0, 2, 4, 1, 3], &[1, -1, 1], &settings).unwrap();
-            factorization.factor(&mut count).unwrap();
+            factorization.factor().unwrap();
             let mut solution = Vec::new();
             for [a, b, c, ab, bc] in [
                 [4.0, -3.0, 2.0, 1.0, 1.0],
@@ -508,9 +534,7 @@ mod tests {
                 [6.0, -2.0, 5.0, 0.0, -1.5],
             ] {
                 factorization
-                    .update_and_refactor(&mut count, |values| {
-                        values.copy_from_slice(&[a, b, c, ab, bc])
-                    })
+                    .update_and_refactor(|values| values.copy_from_slice(&[a, b, c, ab, bc]))
                     .unwrap();
                 // K * (1, 2, 3) for K = [a, ab, 0; ab, b, bc; 0, bc, c].
                 let rhs = [a + 2.0 * ab, ab + 2.0 * b + 3.0 * bc, 2.0 * bc + 3.0 * c];
@@ -521,7 +545,7 @@ mod tests {
                     assert!((actual - expected).abs() < 1e-9, "{solver}: {solution:?}");
                 }
             }
-            assert_eq!(count, 4);
+            assert_eq!(factorization.stats().factorizations, 4);
         }
     }
 }

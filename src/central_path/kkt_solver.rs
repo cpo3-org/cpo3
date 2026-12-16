@@ -40,7 +40,7 @@ impl KktError {
     }
 }
 
-/// Per-solve cache: the KKT sparsity pattern and a reusable factorization.
+/// Persistent cache: the KKT sparsity pattern and a reusable factorization.
 ///
 /// Only the diagonal and the coupled cone blocks of the KKT matrix change
 /// between iterations, so the layout and symbolic analysis are retained
@@ -48,16 +48,18 @@ impl KktError {
 /// numeric factorization failures.
 #[derive(Default)]
 pub(crate) struct KktCache {
-    // Layout and backend storage survive failed numeric factorization attempts.
-    pattern: Option<KktPattern>,
+    prepared: Option<PreparedKkt>,
     workspace: KktWorkspace,
-    factorization: Option<Factorization>,
     /// The constant `(-c, b)` right-hand side, built on first use.
     constant_rhs: Vec<f64>,
     /// Its latest solution, retained across outer iterations of this solve.
     direction: Vec<f64>,
-    /// Numeric dispatches, including failed initial factorizations.
-    factorizations: usize,
+}
+
+/// The layout and its backend storage survive failed numeric attempts together.
+struct PreparedKkt {
+    pattern: KktPattern,
+    factorization: Factorization,
 }
 
 /// The reduced KKT matrix pattern: bound rows are eliminated by Schur
@@ -124,10 +126,9 @@ impl BoundRows {
         let mut singleton = vec![None; m];
         let mut counts = vec![0usize; m];
         crate::linear_algebra::visit_entries(problem.a(), |row, column, value| {
-            if value != 0.0 {
-                counts[row] += 1;
-                singleton[row] = Some((column, value));
-            }
+            // A stored zero can become nonzero on a subsequent update.
+            counts[row] += 1;
+            singleton[row] = Some((column, value));
         });
         // Only rows with a strictly positive diagonal scaling can be
         // eliminated by dividing through by it.
@@ -157,6 +158,22 @@ impl KktCache {
         Self::default()
     }
 
+    /// Refresh numerical coefficients while retaining the existing symbolic analysis.
+    pub(crate) fn refresh(&mut self, problem: &Problem) {
+        if let Some(prepared) = &mut self.prepared {
+            prepared.refresh(problem);
+        }
+    }
+
+    /// Retain the analysis and buffers, never the previous iteration history.
+    pub(crate) fn begin_solve(&mut self) {
+        self.constant_rhs.clear();
+        self.direction.clear();
+        if let Some(prepared) = &mut self.prepared {
+            prepared.factorization.begin_solve();
+        }
+    }
+
     /// Factorize the preconditioner `[P + shift I, A^T; A, -(H + ...)]`
     /// whose stored `(2,2)` diagonal is `-factor_diagonal` and whose coupled
     /// entries come from `scaling`, reusing the cached pattern and symbolic
@@ -174,14 +191,17 @@ impl KktCache {
         if !coupling.is_finite() {
             return Err(KktError::InvalidCoupling);
         }
-        match (self.factorization.as_mut(), self.pattern.as_ref()) {
-            (Some(factorization), Some(pattern)) => {
+        match &mut self.prepared {
+            Some(PreparedKkt {
+                pattern,
+                factorization,
+            }) => {
                 factorization.set_strict_refinement(kkt.strict_refinement);
-                factorization.update_and_refactor(&mut self.factorizations, |values| {
+                factorization.update_and_refactor(|values| {
                     pattern.write_values(values, |index| index, shift, factor_diagonal, coupling)
                 })?;
             }
-            _ => {
+            None => {
                 let (k, pattern) = assemble_preconditioner(
                     problem,
                     scaling.cone(),
@@ -196,12 +216,13 @@ impl KktCache {
                     &pattern.pivot_signs(coupling),
                     kkt,
                 )?;
-                self.pattern = Some(pattern);
-                self.factorization = Some(factorization);
-                self.factorization
-                    .as_mut()
-                    .expect("the factorization workspace was just stored")
-                    .factor(&mut self.factorizations)?;
+                self.prepared
+                    .insert(PreparedKkt {
+                        pattern,
+                        factorization,
+                    })
+                    .factorization
+                    .factor()?;
             }
         }
         Ok(())
@@ -217,26 +238,23 @@ impl KktCache {
         d_factor: &[f64],
         rhs: &[f64],
     ) -> Result<Vec<f64>, LinearSystemError> {
-        let pattern = self
-            .pattern
-            .as_ref()
-            .expect("prepare stores the KKT layout");
-        self.factorization
-            .as_mut()
-            .expect("prepare stores the KKT factors")
-            .with_refactor(&mut self.factorizations, |factorization| {
-                self.workspace.solve(
-                    pattern,
-                    problem,
-                    factorization,
-                    scaling,
-                    shift,
-                    d_diagonal,
-                    d_factor,
-                    rhs,
-                    None,
-                )
-            })
+        let PreparedKkt {
+            pattern,
+            factorization,
+        } = self.prepared.as_mut().expect("KKT system prepared");
+        factorization.with_refactor(|factorization| {
+            self.workspace.solve(
+                pattern,
+                problem,
+                factorization,
+                scaling,
+                shift,
+                d_diagonal,
+                d_factor,
+                rhs,
+                None,
+            )
+        })
     }
 
     /// Refresh the constant column and solve the predictor together, using
@@ -257,28 +275,23 @@ impl KktCache {
             self.constant_rhs.extend_from_slice(problem.b());
         }
         let initial = (!self.direction.is_empty()).then(|| self.direction.split_at(n));
-        let pattern = self
-            .pattern
-            .as_ref()
-            .expect("prepare stores the KKT layout");
-        let factorization = self
-            .factorization
-            .as_mut()
-            .expect("prepare stores the KKT factors");
-        let (next, predictor) =
-            factorization.with_refactor(&mut self.factorizations, |factorization| {
-                self.workspace.solve_pair(
-                    pattern,
-                    problem,
-                    factorization,
-                    scaling,
-                    shift,
-                    d_diagonal,
-                    &self.constant_rhs,
-                    initial,
-                    predictor_rhs,
-                )
-            })?;
+        let PreparedKkt {
+            pattern,
+            factorization,
+        } = self.prepared.as_mut().expect("KKT system prepared");
+        let (next, predictor) = factorization.with_refactor(|factorization| {
+            self.workspace.solve_pair(
+                pattern,
+                problem,
+                factorization,
+                scaling,
+                shift,
+                d_diagonal,
+                &self.constant_rhs,
+                initial,
+                predictor_rhs,
+            )
+        })?;
         self.direction = next;
         Ok(predictor)
     }
@@ -288,12 +301,9 @@ impl KktCache {
     }
 
     pub(crate) fn stats(&self) -> LinearAlgebraStats {
-        let mut stats = self
-            .factorization
+        self.prepared
             .as_ref()
-            .map_or_else(LinearAlgebraStats::default, Factorization::stats);
-        stats.factorizations = self.factorizations;
-        stats
+            .map_or_else(LinearAlgebraStats::default, |kkt| kkt.factorization.stats())
     }
 }
 
@@ -378,6 +388,21 @@ fn assemble_preconditioner(
         coupling,
     );
     Ok((matrix, pattern))
+}
+
+impl PreparedKkt {
+    /// Update the coefficients that stay fixed within an interior-point solve.
+    fn refresh(&mut self, problem: &Problem) {
+        self.pattern
+            .layout
+            .refresh_coefficients(problem, self.factorization.matrix_writer());
+        for (row, col, value) in &mut self.pattern.bound_rows.eliminated {
+            *value = problem
+                .a()
+                .get(*row, *col)
+                .expect("fixed singleton pattern");
+        }
+    }
 }
 
 impl KktPattern {
@@ -693,9 +718,10 @@ mod cache_tests {
             .prepare(&problem, &scaling, 1.0, &[2.0; 7], &settings)
             .unwrap();
         let signs = cache
-            .pattern
+            .prepared
             .as_ref()
             .unwrap()
+            .pattern
             .pivot_signs(&cache.workspace.coupling);
         // Primal, equality, five SOC rows, and the two expansion rows.
         assert_eq!(signs, [1, -1, -1, -1, -1, -1, -1, -1, 1]);
@@ -773,8 +799,8 @@ mod cache_tests {
                 .prepare(&problem, &scaling, 0.0, &[1.0], &settings)
                 .unwrap_err();
             // Keep the prepared workspace even when numeric retries fail.
-            assert!(cache.pattern.is_some());
-            assert!(cache.factorization.is_some());
+            assert!(cache.prepared.is_some());
+            assert_eq!(cache.stats().symbolic_factorizations, 1);
             assert_eq!(cache.stats().factorizations, attempts);
         }
         cache
@@ -826,12 +852,13 @@ mod cache_tests {
                     let data_rhs = [1.0, -2.0, 1.0, 0.0, 2.0];
                     let seed = (!separate.direction.is_empty())
                         .then(|| separate.direction.split_at(problem.variable_count()));
+                    let prepared = separate.prepared.as_mut().unwrap();
                     let next = separate
                         .workspace
                         .solve(
-                            separate.pattern.as_ref().unwrap(),
+                            &prepared.pattern,
                             &problem,
-                            separate.factorization.as_mut().unwrap(),
+                            &mut prepared.factorization,
                             &scaling,
                             shift,
                             &target,

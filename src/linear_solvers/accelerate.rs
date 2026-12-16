@@ -32,12 +32,17 @@ pub(super) struct AccelerateFactorization {
     // The C handle borrows these buffers until Drop; their allocations never move.
     _columns: Vec<i64>,
     _rows: Vec<i32>,
-    values: Vec<f64>,
-    source: TriangleSource,
+    pub(super) values: Vec<f64>,
+    pub(super) source: TriangleSource,
     dim: usize,
     floor: f64,
     positive_only: bool,
 }
+
+// SAFETY: The handle owns its symbolic/numeric factors and work buffers.
+// The borrowed CSC arrays move with it and their allocations stay fixed.
+// Access to the handle remains exclusive across thread transfers.
+unsafe impl Send for AccelerateFactorization {}
 
 impl LinearSolverBackend for AccelerateFactorization {
     fn analyze(
@@ -62,7 +67,7 @@ impl LinearSolverBackend for AccelerateFactorization {
             LinearSystemError::Factorization("Accelerate matrix dimension exceeds i32".into())
         })?;
         // Accelerate reads the CSC values in place.
-        let source = TriangleSource::new(variable_positions, |position| position);
+        let source = TriangleSource::new(variable_positions, None);
         let mut columns = matrix
             .column_pointers()
             .iter()
@@ -92,13 +97,18 @@ impl LinearSolverBackend for AccelerateFactorization {
         })
     }
 
+    fn reset_regularization(&mut self) {
+        self.floor = 0.0;
+        self.positive_only = false;
+    }
+
     fn factorize(&mut self, entries: &[f64]) -> Result<(), LinearSystemError> {
         self.source.gather(entries, &mut self.values);
         // SBK pivots within supernodes and exposes no dynamic pivot bound.
         // On retry protect only the diagonal of the factorization. KKT
         // updates list its entries before any off-diagonal cone couplings.
         if self.floor > 0.0 {
-            for &(slot, _) in self.source.entries.iter().take(self.dim) {
+            for &slot in self.source.entries.iter().take(self.dim) {
                 let x = self.values[slot];
                 if !self.positive_only || x > 0.0 {
                     self.values[slot] = x.abs().max(self.floor).copysign(x);
@@ -127,7 +137,7 @@ impl LinearSolverBackend for AccelerateFactorization {
             // Decide once, before the retry changes either block.
             if self.source.entries.len() > self.dim {
                 let (mut positive, mut negative) = (0.0_f64, 0.0_f64);
-                for &(slot, _) in self.source.entries.iter().take(self.dim) {
+                for &slot in self.source.entries.iter().take(self.dim) {
                     let x = self.values[slot];
                     positive = positive.max(x);
                     negative = negative.max(-x);

@@ -16,6 +16,9 @@ pub(super) trait LinearSolverBackend {
     where
         Self: Sized;
 
+    /// Clear per-solve regularization while retaining the symbolic analysis.
+    fn reset_regularization(&mut self);
+
     /// Factor the current matrix using the backend's stabilization strategy.
     /// Entries follow the order of `variable_positions` supplied to `analyze`.
     fn factorize(&mut self, entries: &[f64]) -> Result<(), LinearSystemError>;
