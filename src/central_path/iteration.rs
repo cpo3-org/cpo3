@@ -383,7 +383,7 @@ mod tests {
         mut after: impl FnMut(usize, &State) -> Result<Step, MehrotraError>,
     ) -> Result<Solution, SolveError> {
         let ctx = Context::new(problem, settings, None);
-        let cone = CompositeCone::new(problem).unwrap();
+        let cone = CompositeCone::new(problem);
         let equilibrated = EquilibratedProblem::new(problem, &cone, settings).unwrap();
         let mut recovery = Recovery::new(problem, &equilibrated, &cone, None);
         let mut first = None;

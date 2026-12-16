@@ -59,20 +59,6 @@ class SecondOrderCone(Cone):
         return self.dim
 
 
-@dataclass(frozen=True, slots=True)
-class PositiveSemidefiniteCone(Cone):
-    """A packed positive-semidefinite block of the given matrix order."""
-
-    order: int
-
-    def __post_init__(self) -> None:
-        _validate_positive(self.order, "positive-semidefinite-cone order")
-
-    @property
-    def vector_dim(self) -> int:
-        return self.order * (self.order + 1) // 2
-
-
 def _cone_from_parts(name: str, size: int) -> Cone:
     if name == "zero":
         return ZeroCone(size)
@@ -80,8 +66,6 @@ def _cone_from_parts(name: str, size: int) -> Cone:
         return NonnegativeCone(size)
     if name == "second_order":
         return SecondOrderCone(size)
-    if name == "positive_semidefinite":
-        return PositiveSemidefiniteCone(size)
     raise ValueError(f"unknown cone {name!r}")
 
 
@@ -92,8 +76,6 @@ def _native_cone(cone: Cone) -> tuple[str, int]:
         return "nonnegative", cone.dim
     if isinstance(cone, SecondOrderCone):
         return "second_order", cone.dim
-    if isinstance(cone, PositiveSemidefiniteCone):
-        return "positive_semidefinite", cone.order
     raise TypeError(f"unsupported cone descriptor {cone!r}")
 
 

@@ -85,9 +85,9 @@ pub(super) struct BlockScaling<'a> {
 /// [`CompositeCone`](super::CompositeCone) checks lengths and splits
 /// product-cone vectors before calling these.
 /// `F` is the cone's barrier and `F*` the barrier of its dual cone.
-pub(super) trait ConeKernel: std::fmt::Debug {
+pub(super) trait ConeKernel: std::fmt::Debug + Sync {
     /// Contribution to the barrier parameter `nu` of the product cone.
-    fn barrier_parameter(&self) -> usize;
+    fn barrier_parameter(&self, dim: usize) -> usize;
 
     /// Structure of this block's scaling in the KKT system.
     fn scaling_shape(&self) -> ScalingShape;
@@ -129,7 +129,7 @@ pub(super) trait ConeKernel: std::fmt::Debug {
     fn floor_interior(&self, s: &mut [f64], y: &mut [f64], floor: f64);
 
     /// Length of this block's scaling data beyond the diagonal of `H`.
-    fn scaling_len(&self) -> usize {
+    fn scaling_len(&self, _dim: usize) -> usize {
         0
     }
 

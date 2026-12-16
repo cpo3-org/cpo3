@@ -13,19 +13,22 @@ use crate::linear_algebra::{dot, norm};
 /// Only blocks of at most this dimension can use dense KKT storage.
 const DENSE_MAX_DIM: usize = 4;
 
-/// A second-order cone block of dimension at least 2.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The dense and expanded KKT layouts share the same cone operations.
+#[derive(Debug)]
 pub(super) struct SecondOrderCone {
-    dim: usize,
-    pub(super) dense: bool,
+    dense: bool,
 }
 
 impl SecondOrderCone {
-    pub(super) fn new(dim: usize) -> Self {
+    /// Count the affine block's nonzeros only when dense storage could win.
+    pub(super) fn for_block(dim: usize, nnz: impl FnOnce() -> usize) -> &'static Self {
         debug_assert!(dim >= 2);
-        Self {
-            dim,
-            dense: dim <= DENSE_MAX_DIM,
+        // Use dense storage when it adds fewer KKT edges than both the two
+        // expansion columns and the existing edges to primal variables.
+        if dim <= DENSE_MAX_DIM && dim * (dim - 1) / 2 < nnz() {
+            &Self { dense: true }
+        } else {
+            &Self { dense: false }
         }
     }
 
@@ -50,7 +53,7 @@ impl SecondOrderCone {
         }
         let (scalar, vectors) = data.split_at_mut(1);
         scalar[0] = eta;
-        let (w_out, lambda_out) = vectors.split_at_mut(self.dim);
+        let (w_out, lambda_out) = vectors.split_at_mut(w.len());
         w_out.copy_from_slice(w);
         lambda_out.copy_from_slice(lambda);
     }
@@ -198,7 +201,7 @@ fn step_length(x: &[f64], dx: &[f64]) -> f64 {
 }
 
 impl ConeKernel for SecondOrderCone {
-    fn barrier_parameter(&self) -> usize {
+    fn barrier_parameter(&self, _dim: usize) -> usize {
         1
     }
 
@@ -238,7 +241,7 @@ impl ConeKernel for SecondOrderCone {
     }
 
     fn identity_scaling(&self, diagonal: &mut [f64], data: &mut [f64]) {
-        let mut e = vec![0.0; self.dim];
+        let mut e = vec![0.0; diagonal.len()];
         e[0] = 1.0;
         self.write_scaling(1.0, &e, &e, diagonal, data);
     }
@@ -267,8 +270,8 @@ impl ConeKernel for SecondOrderCone {
         floor_margin(y, floor);
     }
 
-    fn scaling_len(&self) -> usize {
-        1 + 2 * self.dim
+    fn scaling_len(&self, dim: usize) -> usize {
+        1 + 2 * dim
     }
 
     /// In §III-C.2 of the [ECOS paper], our `s` and `y` are the paper's s and z.
@@ -296,8 +299,8 @@ impl ConeKernel for SecondOrderCone {
         let denominator = s0 + y0 + w_scale;
         let root = (s_scale * y_scale).sqrt();
 
-        let mut w = vec![0.0; self.dim]; // w̄ in ECOS notation, §III-C.2
-        let mut lambda = vec![0.0; self.dim]; // λ = W^{-1} s = W z
+        let mut w = vec![0.0; s.len()]; // w̄ in ECOS notation, §III-C.2
+        let mut lambda = vec![0.0; s.len()]; // λ = W^{-1} s = W z
 
         // Eq. (14), with y₀ = y[0] and y₁ = y[1..]:
         // λ₀ = η (w̄₀ y₀ + ζ)
@@ -318,7 +321,7 @@ impl ConeKernel for SecondOrderCone {
         //    = γ root.
         lambda[0] = gamma * root;
 
-        for i in 1..self.dim {
+        for i in 1..s.len() {
             w[i] = (s[i] / s_scale - y[i] / y_scale) / w_scale;
 
             // Eq. (14), i ≥ 1:
@@ -376,7 +379,7 @@ impl ConeKernel for SecondOrderCone {
         let eta2 = nt.eta * nt.eta;
         if self.dense {
             let mut next = 0;
-            for j in 1..self.dim {
+            for j in 1..nt.w.len() {
                 for i in 0..j {
                     off_diagonal[next] = -2.0 * eta2 * nt.w[i] * nt.w[j];
                     next += 1;
@@ -387,7 +390,7 @@ impl ConeKernel for SecondOrderCone {
         // The first column holds -eta^2 v with
         // diagonal -eta^2, the second -eta^2 u with diagonal eta^2, so
         // eliminating them adds eta^2 (u u' - v v') to the stored eta^2 I.
-        let (v, u) = off_diagonal.split_at_mut(self.dim);
+        let (v, u) = off_diagonal.split_at_mut(nt.w.len());
         expansion_vectors(nt.w, u, v);
         for value in off_diagonal.iter_mut() {
             *value *= -eta2;
@@ -412,7 +415,7 @@ impl ConeKernel for SecondOrderCone {
         out: &mut [f64],
     ) {
         let nt = Nt::new(scaling.data);
-        let dim = self.dim;
+        let dim = y.len();
         // shift = (W^{-1} ds) o (W dy), the affine complementarity residual.
         let (mut scaled_ds, mut scaled_dy, mut shift) =
             (vec![0.0; dim], vec![0.0; dim], vec![0.0; dim]);
@@ -451,7 +454,7 @@ impl ConeKernel for SecondOrderCone {
         // r <- r - mu y^{-1}, then add r' (mu (I + P(y)^{-1}))^{-1} r using
         // the eigenvalues of P(y): lambda_k^2 on (1, +-y_1 / ||y_1||) / sqrt(2)
         // for lambda = y_0 +- ||y_1||, and det(y) on the complement.
-        let mut target = vec![0.0; self.dim];
+        let mut target = vec![0.0; y.len()];
         self.centering_target(y, mu, &mut target);
         for (r, t) in residual_out.iter_mut().zip(&target) {
             *r -= t;
@@ -529,10 +532,14 @@ mod tests {
         ]
     }
 
-    fn scaling_for(s: &[f64], y: &[f64]) -> (SecondOrderCone, Vec<f64>, Vec<f64>) {
-        let cone = SecondOrderCone::new(s.len());
+    fn test_cone(dim: usize) -> &'static SecondOrderCone {
+        SecondOrderCone::for_block(dim, || dim * dim)
+    }
+
+    fn scaling_for(s: &[f64], y: &[f64]) -> (&'static SecondOrderCone, Vec<f64>, Vec<f64>) {
+        let cone = test_cone(s.len());
         let mut diagonal = vec![0.0; s.len()];
-        let mut data = vec![0.0; cone.scaling_len()];
+        let mut data = vec![0.0; cone.scaling_len(s.len())];
         cone.update_scaling(s, y, &mut diagonal, &mut data);
         (cone, diagonal, data)
     }
@@ -660,9 +667,9 @@ mod tests {
     #[test]
     fn identity_scaling_is_the_identity_in_both_layouts() {
         for n in [2, 4, 5, 7] {
-            let cone = SecondOrderCone::new(n);
+            let cone = test_cone(n);
             let mut diagonal = vec![0.0; n];
-            let mut data = vec![0.0; cone.scaling_len()];
+            let mut data = vec![0.0; cone.scaling_len(n)];
             cone.identity_scaling(&mut diagonal, &mut data);
             assert_eq!(diagonal[0], 1.0);
             let block = BlockScaling {
@@ -722,7 +729,7 @@ mod tests {
     #[test]
     fn centering_target_is_the_jordan_inverse() {
         for (_, y) in pairs() {
-            let cone = SecondOrderCone::new(y.len());
+            let cone = test_cone(y.len());
             let mut out = vec![0.0; y.len()];
             cone.centering_target(&y, 2.0, &mut out);
             let mut product = vec![0.0; y.len()];
@@ -788,7 +795,7 @@ mod tests {
     fn local_score_matches_the_dense_barrier_hessian() {
         for (_, y) in pairs() {
             let n = y.len();
-            let cone = SecondOrderCone::new(n);
+            let cone = test_cone(n);
             let mu = 0.7;
             let mut residual_out = (0..n).map(|i| 0.4 - 0.3 * i as f64).collect::<Vec<_>>();
             let initial = residual_out.clone();

@@ -682,7 +682,7 @@ mod cache_tests {
             vec![Cone::Zero(1), Cone::Nonnegative(1), Cone::SecondOrder(5)],
         )
         .unwrap();
-        let cone = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem);
         let scaling = cone.identity_scaling();
         let mut cache = KktCache::new();
         let settings = KktSettings {
@@ -711,7 +711,7 @@ mod cache_tests {
             vec![Cone::Zero(1), Cone::Nonnegative(2)],
         )
         .unwrap();
-        let cone = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem);
         let scaling = cone.identity_scaling();
         for solver in [
             LinearSolver::Faer,
@@ -763,7 +763,7 @@ mod cache_tests {
             vec![Cone::Zero(1)],
         )
         .unwrap();
-        let cone = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem);
         let scaling = cone.identity_scaling();
         // Faer rejects zero pivots here; PARDISO may perturb them and succeed.
         let settings = KktSettings::new(LinearSolver::Faer);
@@ -798,7 +798,7 @@ mod cache_tests {
             vec![Cone::Zero(1), Cone::Nonnegative(2)],
         )
         .unwrap();
-        let cone = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem);
         let scaling = cone.identity_scaling();
         let rhs = [1.0, -2.0, 3.0, -4.0, 5.0];
         for solver in [
@@ -869,7 +869,7 @@ mod cache_tests {
             vec![Cone::Zero(1)],
         )
         .unwrap();
-        let cone = CompositeCone::new(&problem).unwrap();
+        let cone = CompositeCone::new(&problem);
         let scaling = cone.identity_scaling();
         let settings = KktSettings::new(LinearSolver::Faer);
         let mut cache = KktCache::new();

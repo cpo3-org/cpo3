@@ -47,7 +47,7 @@ impl<'a> Context<'a> {
             .map_err(|error| SolveError::Numerical(error.to_string()))?;
         self.presolve_time = self.started.elapsed();
         match presolve_outcome {
-            PresolveOutcome::Solved(x, y) => self.on_solved(x, y, log),
+            PresolveOutcome::Solved(x, y) => Ok(self.on_solved(x, y, log)),
             PresolveOutcome::PrimalInfeasible(y) => Ok(self.on_primal_infeasible(y, log)),
             PresolveOutcome::DualInfeasible(x) => Ok(self.on_dual_infeasible(x, log)),
             PresolveOutcome::Unchanged => {
@@ -58,17 +58,12 @@ impl<'a> Context<'a> {
         }
     }
 
-    fn on_solved(
-        &self,
-        x: Vec<f64>,
-        y: Vec<f64>,
-        log: ProgressReporter,
-    ) -> Result<Solution, SolveError> {
+    fn on_solved(&self, x: Vec<f64>, y: Vec<f64>, log: ProgressReporter) -> Solution {
         let ax = matmul(self.problem.a(), &x);
         let mut s = Vec::new();
-        let cone = CompositeCone::new(self.problem)?;
+        let cone = CompositeCone::new(self.problem);
         cone.reconstruct_slack(self.problem.b(), &ax, &mut s);
-        Ok(self.solution_from_presolve(SolverStatus::Solved, Point { x, y, s }, log))
+        self.solution_from_presolve(SolverStatus::Solved, Point { x, y, s }, log)
     }
 
     fn on_primal_infeasible(&self, y: Vec<f64>, log: ProgressReporter) -> Solution {
@@ -86,7 +81,7 @@ impl<'a> Context<'a> {
         presolved: &Presolved,
         log: ProgressReporter,
     ) -> Result<Solution, SolveError> {
-        let cone = CompositeCone::new(self.problem)?;
+        let cone = CompositeCone::new(self.problem);
         if presolved.problem().variable_count() == 0 {
             let (x, y) = presolved.expand_point(&[], &[]);
             let ax = matmul(self.problem.a(), &x);
@@ -132,7 +127,7 @@ impl<'a> Context<'a> {
         original: Option<(&Problem, &Presolved, &CompositeCone)>,
         mut log: ProgressReporter,
     ) -> Result<Solution, SolveError> {
-        let cone = &CompositeCone::new(self.problem)?;
+        let cone = &CompositeCone::new(self.problem);
         let equilibrated = EquilibratedProblem::new(self.problem, cone, self.settings)?;
         let mut recovery = Recovery::new(self.problem, &equilibrated, cone, original);
         if cone.barrier_parameter() == 0 {

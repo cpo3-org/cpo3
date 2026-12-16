@@ -1,10 +1,5 @@
-//! Cone blocks: the public descriptors and one implementation file per cone.
-//!
-//! The interior-point method reaches cones only through [`CompositeCone`], which
-//! forwards each operation to the [`ConeKernel`] of every block. To add a cone,
-//! implement [`ConeKernel`] in its own file, then register it in this file: a
-//! [`Cone`] variant with its name and dimensions, a [`SupportedCone`] variant,
-//! and its presolve conversions.
+//! Each [`Cone`] block uses a [`ConeKernel`] for its numerical operations.
+//! [`CompositeCone`] selects the kernels and lays out their rows once per problem.
 
 mod composite;
 mod kernel;
@@ -12,8 +7,6 @@ mod nonnegative;
 mod scaling;
 mod second_order;
 mod zero;
-
-use ::presolve as native;
 
 pub(crate) use composite::{CompositeCone, CompositeConeError};
 use kernel::{BlockScaling, ConeKernel};
@@ -35,8 +28,6 @@ pub enum Cone {
     Nonnegative(usize),
     /// A second-order cone of the given vector dimension.
     SecondOrder(usize),
-    /// A positive-semidefinite cone with matrices of the given order.
-    PositiveSemidefinite(usize),
 }
 
 impl Cone {
@@ -45,16 +36,6 @@ impl Cone {
     pub fn vector_dim(&self) -> usize {
         match *self {
             Self::Zero(dim) | Self::Nonnegative(dim) | Self::SecondOrder(dim) => dim,
-            Self::PositiveSemidefinite(order) => order.strict_mul(order.strict_add(1)) / 2,
-        }
-    }
-
-    pub(crate) fn parameter(&self) -> usize {
-        match *self {
-            Self::Zero(value)
-            | Self::Nonnegative(value)
-            | Self::SecondOrder(value)
-            | Self::PositiveSemidefinite(value) => value,
         }
     }
 
@@ -64,82 +45,6 @@ impl Cone {
             Self::Zero(_) => "zero",
             Self::Nonnegative(_) => "nonnegative",
             Self::SecondOrder(_) => "second_order",
-            Self::PositiveSemidefinite(_) => "positive_semidefinite",
-        }
-    }
-
-    /// Inverse of [`Cone::name`] and [`Cone::parameter`].
-    #[cfg(feature = "python")]
-    pub(crate) fn from_name(name: &str, parameter: usize) -> Option<Self> {
-        Some(match name {
-            "zero" => Self::Zero(parameter),
-            "nonnegative" => Self::Nonnegative(parameter),
-            "second_order" => Self::SecondOrder(parameter),
-            "positive_semidefinite" => Self::PositiveSemidefinite(parameter),
-            _ => return None,
-        })
-    }
-
-    /// How this block is expressed to the native presolver.
-    pub(crate) fn presolve_form(&self) -> PresolveForm {
-        match *self {
-            Self::Zero(_) => PresolveForm::Equality,
-            Self::Nonnegative(_) => PresolveForm::UpperBound,
-            Self::SecondOrder(dim) => PresolveForm::Conic(native::problem::Cone::SecondOrder(dim)),
-            Self::PositiveSemidefinite(order) => {
-                PresolveForm::Conic(native::problem::Cone::PositiveSemidefinite { order })
-            }
-        }
-    }
-
-    /// Convert a cone block emitted by the native presolver.
-    pub(crate) fn from_presolve(cone: native::problem::Cone) -> Option<Self> {
-        Some(match cone {
-            native::problem::Cone::Zero(dim) => Self::Zero(dim),
-            native::problem::Cone::Nonnegative(dim) => Self::Nonnegative(dim),
-            native::problem::Cone::SecondOrder(dim) => Self::SecondOrder(dim),
-            native::problem::Cone::PositiveSemidefinite { order } => {
-                Self::PositiveSemidefinite(order)
-            }
-            _ => return None,
-        })
-    }
-}
-
-/// How a cone block crosses the native presolve boundary.
-pub(crate) enum PresolveForm {
-    /// Each row is the linear equality `(Ax)_i = b_i`.
-    Equality,
-    /// Each row is the linear inequality `(Ax)_i <= b_i`.
-    UpperBound,
-    /// The block passes through as one native cone.
-    Conic(native::problem::Cone),
-}
-
-/// The implemented cones, one variant per implementation file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum SupportedCone {
-    Zero(ZeroCone),
-    Nonnegative(NonnegativeCone),
-    SecondOrder(SecondOrderCone),
-}
-
-impl SupportedCone {
-    /// The implementation for a public cone descriptor, if one exists.
-    fn new(cone: &Cone) -> Option<Self> {
-        match *cone {
-            Cone::Zero(_) => Some(Self::Zero(ZeroCone)),
-            Cone::Nonnegative(dim) => Some(Self::Nonnegative(NonnegativeCone::new(dim))),
-            Cone::SecondOrder(dim) => Some(Self::SecondOrder(SecondOrderCone::new(dim))),
-            Cone::PositiveSemidefinite(_) => None,
-        }
-    }
-
-    fn kernel(&self) -> &dyn ConeKernel {
-        match self {
-            Self::Zero(cone) => cone,
-            Self::Nonnegative(cone) => cone,
-            Self::SecondOrder(cone) => cone,
         }
     }
 }
@@ -155,5 +60,5 @@ pub(crate) fn test_cone(cones: Vec<Cone>) -> CompositeCone {
         cones,
     )
     .unwrap();
-    CompositeCone::new(&problem).unwrap()
+    CompositeCone::new(&problem)
 }

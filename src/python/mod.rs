@@ -10,7 +10,7 @@ use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 #[cfg(feature = "io")]
 use pyo3::exceptions::PyOSError;
 use pyo3::{
-    exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError},
+    exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
     types::PyAny,
 };
@@ -87,7 +87,7 @@ impl PyProblem {
         let b = array_slice(&b, "b")?.to_vec();
         let cones = cones
             .into_iter()
-            .map(|(name, parameter)| parse_cone(&name, parameter))
+            .map(|(name, dim)| parse_cone(&name, dim))
             .collect::<PyResult<Vec<_>>>()?;
         let inner = Problem::new(p, c, a, b, cones)
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
@@ -128,7 +128,7 @@ impl PyProblem {
         self.inner
             .cones()
             .iter()
-            .map(|cone| (cone.name(), cone.parameter()))
+            .map(|cone| (cone.name(), cone.vector_dim()))
             .collect()
     }
 }
@@ -150,9 +150,13 @@ fn linear_solver_available(name: &str) -> PyResult<bool> {
     Ok(parse_linear_solver(name)?.is_available())
 }
 
-fn parse_cone(name: &str, parameter: usize) -> PyResult<Cone> {
-    Cone::from_name(name, parameter)
-        .ok_or_else(|| PyValueError::new_err(format!("unknown cone type {name:?}")))
+fn parse_cone(name: &str, dim: usize) -> PyResult<Cone> {
+    match name {
+        "zero" => Ok(Cone::Zero(dim)),
+        "nonnegative" => Ok(Cone::Nonnegative(dim)),
+        "second_order" => Ok(Cone::SecondOrder(dim)),
+        _ => Err(PyValueError::new_err(format!("unknown cone type {name:?}"))),
+    }
 }
 
 #[pyfunction(name = "_solve")]
@@ -178,7 +182,6 @@ fn solve_py(
     match py.detach(move || solve_from(problem, &settings, warm.as_ref())) {
         Ok(solution) => Ok(PySolution { inner: solution }),
         Err(SolveError::InvalidSetting(error)) => Err(PyValueError::new_err(error)),
-        Err(SolveError::Unimplemented(error)) => Err(PyNotImplementedError::new_err(error)),
         Err(error) => Err(PyRuntimeError::new_err(error.to_string())),
     }
 }

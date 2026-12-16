@@ -3,15 +3,14 @@ use std::ops::Range;
 use thiserror::Error;
 
 use super::{
-    ConeKernel, ConeScaling, ConeSide, INTERIOR_FLOOR, ScalingShape, StepFractions, SupportedCone,
+    Cone, ConeKernel, ConeScaling, ConeSide, INTERIOR_FLOOR, NonnegativeCone, ScalingShape,
+    SecondOrderCone, StepFractions, ZeroCone,
 };
 use crate::{Problem, linear_algebra::DualCoupling};
 
-/// Failures while laying out or evaluating product-cone geometry.
+/// Failures while evaluating the product cone.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub(crate) enum CompositeConeError {
-    #[error("cone block {block} of type {name} is not implemented by the barrier geometry")]
-    UnsupportedCone { block: usize, name: &'static str },
     #[error("{argument} has length {actual}, but cone geometry requires {expected}")]
     LengthMismatch {
         argument: &'static str,
@@ -23,17 +22,17 @@ pub(crate) enum CompositeConeError {
 }
 
 impl CompositeConeError {
-    /// A non-finite iterate, as opposed to an unsupported cone or a length bug.
+    /// Whether the iterate contains a non-finite value.
     pub(crate) fn is_breakdown(&self) -> bool {
         matches!(self, Self::NonFiniteInput { .. })
     }
 }
 
 /// One cone block and the consecutive rows it occupies.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct Block {
     range: Range<usize>,
-    cone: SupportedCone,
+    kernel: &'static dyn ConeKernel,
 }
 
 /// The product cone: block layout of consecutive primal-cone rows.
@@ -41,7 +40,7 @@ struct Block {
 /// Each method splits its vectors by block and forwards to that block's
 /// [`ConeKernel`]. A zero-cone block contributes no barrier parameter; its
 /// dual block is unrestricted.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct CompositeCone {
     blocks: Vec<Block>,
     dim: usize,
@@ -49,57 +48,48 @@ pub(crate) struct CompositeCone {
 }
 
 impl CompositeCone {
-    /// Build the supported cone layout from an already validated problem.
-    pub(crate) fn new(problem: &Problem) -> Result<Self, CompositeConeError> {
-        let cones = problem.cones();
-        let mut blocks = Vec::with_capacity(cones.len());
+    /// Choose each block's kernel once for this problem's sparsity pattern.
+    pub(crate) fn new(problem: &Problem) -> Self {
+        let mut blocks = Vec::with_capacity(problem.cones().len());
         let mut offset = 0usize;
         let mut barrier_parameter = 0usize;
         let mut row_nnz = Vec::new();
 
-        for (block, cone) in cones.iter().enumerate() {
-            let end = offset.strict_add(cone.vector_dim());
-            let Some(mut implementation) = SupportedCone::new(cone) else {
-                return Err(CompositeConeError::UnsupportedCone {
-                    block,
-                    name: cone.name(),
-                });
+        for cone in problem.cones() {
+            let dim = cone.vector_dim();
+            let end = offset.strict_add(dim);
+            let kernel: &dyn ConeKernel = match *cone {
+                Cone::Zero(_) => &ZeroCone,
+                Cone::Nonnegative(_) => &NonnegativeCone,
+                Cone::SecondOrder(_) => SecondOrderCone::for_block(dim, || {
+                    if row_nnz.is_empty() {
+                        row_nnz.resize(problem.constraint_count(), 0usize);
+                        crate::linear_algebra::visit_entries(problem.a(), |row, _, value| {
+                            row_nnz[row] += usize::from(value != 0.0);
+                        });
+                    }
+                    row_nnz[offset..end].iter().sum()
+                }),
             };
-            if let SupportedCone::SecondOrder(soc) = &mut implementation
-                && soc.dense
-            {
-                // For d <= 4, the dense block adds fewer KKT edges than the
-                // two expansion columns. Use it only if it also adds fewer
-                // edges than this block already has to primal variables.
-                if row_nnz.is_empty() {
-                    row_nnz.resize(problem.constraint_count(), 0usize);
-                    crate::linear_algebra::visit_entries(problem.a(), |row, _, value| {
-                        row_nnz[row] += usize::from(value != 0.0);
-                    });
-                }
-                let d = end - offset;
-                soc.dense = d * (d - 1) / 2 < row_nnz[offset..end].iter().sum::<usize>();
-            }
-            barrier_parameter =
-                barrier_parameter.strict_add(implementation.kernel().barrier_parameter());
+            barrier_parameter = barrier_parameter.strict_add(kernel.barrier_parameter(dim));
             blocks.push(Block {
                 range: offset..end,
-                cone: implementation,
+                kernel,
             });
             offset = end;
         }
 
-        Ok(Self {
+        Self {
             blocks,
             dim: offset,
             barrier_parameter,
-        })
+        }
     }
 
     fn kernels(&self) -> impl Iterator<Item = (Range<usize>, &dyn ConeKernel)> {
         self.blocks
             .iter()
-            .map(|block| (block.range.clone(), block.cone.kernel()))
+            .map(|block| (block.range.clone(), block.kernel))
     }
 
     pub(crate) fn dim(&self) -> usize {
@@ -232,7 +222,9 @@ impl CompositeCone {
 
     /// Total length of the blocks' scaling data beyond the diagonal.
     pub(super) fn scaling_len(&self) -> usize {
-        self.kernels().map(|(_, kernel)| kernel.scaling_len()).sum()
+        self.kernels()
+            .map(|(rows, kernel)| kernel.scaling_len(rows.len()))
+            .sum()
     }
 
     /// Each block's rows, the range of its scaling data, and its kernel.
@@ -241,7 +233,7 @@ impl CompositeCone {
     ) -> impl Iterator<Item = (Range<usize>, Range<usize>, &dyn ConeKernel)> {
         self.kernels().scan(0, |offset, (rows, kernel)| {
             let start = *offset;
-            *offset += kernel.scaling_len();
+            *offset += kernel.scaling_len(rows.len());
             Some((rows, start..*offset, kernel))
         })
     }
@@ -312,7 +304,6 @@ impl CompositeCone {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Cone;
 
     #[test]
     fn dense_soc_requires_fewer_edges_than_the_affine_block() {
@@ -329,7 +320,7 @@ mod tests {
             vec![Cone::SecondOrder(3), Cone::SecondOrder(3)],
         )
         .unwrap();
-        let layout = CompositeCone::new(&problem).unwrap();
+        let layout = CompositeCone::new(&problem);
         assert_eq!(
             layout.scaling_layout().collect::<Vec<_>>(),
             [
@@ -418,23 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_unsupported_cones_and_invalid_vectors() {
-        let problem = Problem::new(
-            None,
-            vec![],
-            crate::CscMatrix::zeros(3, 0).unwrap(),
-            vec![0.0; 3],
-            vec![Cone::PositiveSemidefinite(2)],
-        )
-        .unwrap();
-        assert_eq!(
-            CompositeCone::new(&problem),
-            Err(CompositeConeError::UnsupportedCone {
-                block: 0,
-                name: "positive_semidefinite"
-            })
-        );
-
+    fn reports_invalid_vectors() {
         let cone = crate::cone::test_cone(vec![Cone::Nonnegative(2)]);
         assert_eq!(
             cone.is_primal_interior(&[1.0]),
