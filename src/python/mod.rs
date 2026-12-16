@@ -157,6 +157,7 @@ fn parse_cone(name: &str, dim: usize) -> PyResult<Cone> {
         "zero" => Ok(Cone::Zero(dim)),
         "nonnegative" => Ok(Cone::Nonnegative(dim)),
         "second_order" => Ok(Cone::SecondOrder(dim)),
+        "rotated_second_order" => Ok(Cone::RotatedSecondOrder(dim)),
         _ => Err(PyValueError::new_err(format!("unknown cone type {name:?}"))),
     }
 }

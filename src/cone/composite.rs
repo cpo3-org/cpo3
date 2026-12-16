@@ -3,8 +3,8 @@ use std::ops::Range;
 use thiserror::Error;
 
 use super::{
-    Cone, ConeKernel, ConeScaling, ConeSide, INTERIOR_FLOOR, NonnegativeCone, ScalingShape,
-    SecondOrderCone, StepFractions, ZeroCone,
+    Cone, ConeKernel, ConeScaling, ConeSide, INTERIOR_FLOOR, LorentzCone, NonnegativeCone,
+    ScalingShape, StepFractions, ZeroCone,
 };
 use crate::{Problem, linear_algebra::DualCoupling};
 
@@ -48,12 +48,11 @@ pub(crate) struct CompositeCone {
 }
 
 impl CompositeCone {
-    /// Choose each block's kernel once for this problem's sparsity pattern.
+    /// Choose each block's kernel from its cone type and dimension.
     pub(crate) fn new(problem: &Problem) -> Self {
         let mut blocks = Vec::with_capacity(problem.cones().len());
         let mut offset = 0usize;
         let mut barrier_parameter = 0usize;
-        let mut row_nnz = Vec::new();
 
         for cone in problem.cones() {
             let dim = cone.vector_dim();
@@ -61,15 +60,8 @@ impl CompositeCone {
             let kernel: &dyn ConeKernel = match *cone {
                 Cone::Zero(_) => &ZeroCone,
                 Cone::Nonnegative(_) => &NonnegativeCone,
-                Cone::SecondOrder(_) => SecondOrderCone::for_block(dim, || {
-                    if row_nnz.is_empty() {
-                        row_nnz.resize(problem.constraint_count(), 0usize);
-                        crate::linear_algebra::visit_entries(problem.a(), |row, _, value| {
-                            row_nnz[row] += usize::from(value != 0.0);
-                        });
-                    }
-                    row_nnz[offset..end].iter().sum()
-                }),
+                Cone::SecondOrder(_) => LorentzCone::ordinary(dim),
+                Cone::RotatedSecondOrder(_) => LorentzCone::rotated(dim),
             };
             barrier_parameter = barrier_parameter.strict_add(kernel.barrier_parameter(dim));
             blocks.push(Block {
@@ -306,28 +298,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dense_soc_requires_fewer_edges_than_the_affine_block() {
-        let problem = Problem::new(
-            None,
-            vec![0.0; 2],
-            crate::linear_algebra::test_matrix(
-                6,
-                2,
-                vec![1., 0., 1., 0., 1., 0., 1., 0., 1., 0., 1., 1.],
-            )
-            .unwrap(),
-            vec![0.0; 6],
-            vec![Cone::SecondOrder(3), Cone::SecondOrder(3)],
-        )
-        .unwrap();
-        let layout = CompositeCone::new(&problem);
-        assert_eq!(
-            layout.scaling_layout().collect::<Vec<_>>(),
-            [
-                (0..3, ScalingShape::Expanded { rank: 2 }),
-                (3..6, ScalingShape::Dense),
-            ]
-        );
+    fn only_small_rotated_cones_use_dense_storage() {
+        let expanded = ScalingShape::Expanded { rank: 2 };
+        for (cone, shape) in [
+            (Cone::SecondOrder(2), expanded),
+            (Cone::SecondOrder(3), expanded),
+            (Cone::SecondOrder(4), expanded),
+            (Cone::RotatedSecondOrder(3), ScalingShape::Dense),
+            (Cone::RotatedSecondOrder(4), ScalingShape::Dense),
+            (Cone::RotatedSecondOrder(5), expanded),
+        ] {
+            let dim = cone.vector_dim();
+            for value in [0.0, 1.0] {
+                let problem = Problem::new(
+                    None,
+                    vec![0.0; 2],
+                    crate::linear_algebra::test_matrix(dim, 2, vec![value; 2 * dim]).unwrap(),
+                    vec![0.0; dim],
+                    vec![cone.clone()],
+                )
+                .unwrap();
+                let layout = CompositeCone::new(&problem);
+                assert_eq!(layout.scaling_layout().next(), Some((0..dim, shape)));
+            }
+        }
     }
 
     #[test]

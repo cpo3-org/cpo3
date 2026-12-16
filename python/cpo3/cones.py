@@ -59,6 +59,22 @@ class SecondOrderCone(Cone):
         return self.dim
 
 
+@dataclass(frozen=True, slots=True)
+class RotatedSecondOrderCone(Cone):
+    """A block (u, v, w) with u, v >= 0 and 2uv >= ‖w‖²."""
+
+    dim: int
+
+    def __post_init__(self) -> None:
+        _validate_positive(self.dim, "rotated second-order-cone dim")
+        if self.dim < 3:
+            raise ValueError("rotated second-order-cone dim must be at least three")
+
+    @property
+    def vector_dim(self) -> int:
+        return self.dim
+
+
 def _cone_from_parts(name: str, size: int) -> Cone:
     if name == "zero":
         return ZeroCone(size)
@@ -66,6 +82,8 @@ def _cone_from_parts(name: str, size: int) -> Cone:
         return NonnegativeCone(size)
     if name == "second_order":
         return SecondOrderCone(size)
+    if name == "rotated_second_order":
+        return RotatedSecondOrderCone(size)
     raise ValueError(f"unknown cone {name!r}")
 
 
@@ -76,6 +94,8 @@ def _native_cone(cone: Cone) -> tuple[str, int]:
         return "nonnegative", cone.dim
     if isinstance(cone, SecondOrderCone):
         return "second_order", cone.dim
+    if isinstance(cone, RotatedSecondOrderCone):
+        return "rotated_second_order", cone.dim
     raise TypeError(f"unsupported cone descriptor {cone!r}")
 
 

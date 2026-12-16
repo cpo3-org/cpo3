@@ -34,3 +34,33 @@ BCOORD
     solution = cpo3.solve(cpo3.io.read_cbf(path))
     assert solution.status is cpo3.SolverStatus.SOLVED
     assert solution.x[0] == pytest.approx(5.0)
+
+
+def test_read_rotated_cones(tmp_path: Path) -> None:
+    # The variable block contributes -I. The two leading affine rows
+    # depend on different variables and should each retain a single entry.
+    path = tmp_path / "rotated.cbf"
+    path.write_text("""VER
+3
+OBJSENSE
+MIN
+VAR
+3 1
+QR 3
+CON
+3 1
+QR 3
+ACOORD
+2
+0 0 4
+1 1 5
+BCOORD
+1
+2 6
+""")
+    problem = cpo3.io.read_cbf(path)
+    assert problem.cones == [cpo3.RotatedSecondOrderCone(3)] * 2
+    assert problem.A.nnz == 5
+    assert problem.A[3, 0] == -4
+    assert problem.A[4, 1] == -5
+    assert problem.b.tolist() == [0, 0, 0, 0, 0, 6]

@@ -85,7 +85,7 @@ fn solve_with(
                 break Termination::Point(SolverStatus::TimeLimit);
             }
 
-            // Restore ||(x, y, tau)|| = sqrt(nu + 1) before evaluating
+            // Restore ‖(x, y, tau)‖ = sqrt(nu + 1) before evaluating
             // complementarity, scaling s by the same factor. A failed
             // normalization leaves the state unchanged.
             let step = state

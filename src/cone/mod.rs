@@ -3,17 +3,17 @@
 
 mod composite;
 mod kernel;
+mod lorentz;
 mod nonnegative;
 mod scaling;
-mod second_order;
 mod zero;
 
 pub(crate) use composite::{CompositeCone, CompositeConeError};
 use kernel::{BlockScaling, ConeKernel};
 pub(crate) use kernel::{ConeSide, ScalingShape, StepFractions};
+use lorentz::LorentzCone;
 use nonnegative::NonnegativeCone;
 pub(crate) use scaling::ConeScaling;
-use second_order::SecondOrderCone;
 use zero::ZeroCone;
 
 pub(crate) const INTERIOR_FLOOR: f64 = 1e-32;
@@ -28,6 +28,8 @@ pub enum Cone {
     Nonnegative(usize),
     /// A second-order cone of the given vector dimension.
     SecondOrder(usize),
+    /// A rotated second-order cone `(u, v, w)` with `u, v >= 0` and `2uv >= ‖w‖²`.
+    RotatedSecondOrder(usize),
 }
 
 impl Cone {
@@ -35,7 +37,10 @@ impl Cone {
     #[must_use]
     pub fn vector_dim(&self) -> usize {
         match *self {
-            Self::Zero(dim) | Self::Nonnegative(dim) | Self::SecondOrder(dim) => dim,
+            Self::Zero(dim)
+            | Self::Nonnegative(dim)
+            | Self::SecondOrder(dim)
+            | Self::RotatedSecondOrder(dim) => dim,
         }
     }
 
@@ -45,6 +50,7 @@ impl Cone {
             Self::Zero(_) => "zero",
             Self::Nonnegative(_) => "nonnegative",
             Self::SecondOrder(_) => "second_order",
+            Self::RotatedSecondOrder(_) => "rotated_second_order",
         }
     }
 }

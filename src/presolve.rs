@@ -66,9 +66,13 @@ pub(crate) fn domains(
                     upper: b,
                 })
             })),
-            Cone::SecondOrder(_) => {
+            Cone::SecondOrder(_) | Cone::RotatedSecondOrder(_) => {
                 let block = cones.len();
-                cones.push(native::problem::Cone::SecondOrder(n));
+                cones.push(if matches!(cone, Cone::RotatedSecondOrder(_)) {
+                    native::problem::Cone::RotatedSecondOrder(n)
+                } else {
+                    native::problem::Cone::SecondOrder(n)
+                });
                 rows.extend(
                     b[offset..offset + n]
                         .iter()
@@ -119,7 +123,9 @@ fn original_dual(original: &Problem, y: &[f64], w: &[f64]) -> Vec<f64> {
             Cone::Zero(_) | Cone::Nonnegative(_) => {
                 out.extend(y.by_ref().take(n).map(|v| -v));
             }
-            Cone::SecondOrder(_) => out.extend(w.by_ref().take(n).copied()),
+            Cone::SecondOrder(_) | Cone::RotatedSecondOrder(_) => {
+                out.extend(w.by_ref().take(n).copied())
+            }
         }
     }
     out
@@ -175,6 +181,7 @@ pub(crate) fn presolve(
                     native::problem::Cone::Zero(n) => Cone::Zero(n),
                     native::problem::Cone::Nonnegative(n) => Cone::Nonnegative(n),
                     native::problem::Cone::SecondOrder(n) => Cone::SecondOrder(n),
+                    native::problem::Cone::RotatedSecondOrder(n) => Cone::RotatedSecondOrder(n),
                     _ => unreachable!("presolve introduced an unexpected cone type {cone:?}"),
                 })
                 .collect();

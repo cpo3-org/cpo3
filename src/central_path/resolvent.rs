@@ -443,7 +443,7 @@ impl<'a> Resolvent<'a> {
     }
 }
 
-/// shift + shift*||x||^2 + y'*(H + shift I)*y, without forming unweighted squares.
+/// shift + shift*‖x‖^2 + y'*(H + shift I)*y, without forming unweighted squares.
 fn tau_leading_coefficient(
     scaling: &ConeScaling<'_>,
     shift: f64,
