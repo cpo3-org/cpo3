@@ -11,7 +11,7 @@ mod zero;
 pub(crate) use composite::{CompositeCone, CompositeConeError};
 use kernel::{BlockScaling, ConeKernel};
 pub(crate) use kernel::{ConeSide, ScalingShape, StepFractions};
-use lorentz::{RotatedSecondOrderCone, SecondOrderCone};
+use lorentz::LorentzCone;
 use nonnegative::NonnegativeCone;
 pub(crate) use scaling::ConeScaling;
 use zero::ZeroCone;

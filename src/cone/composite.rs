@@ -3,8 +3,8 @@ use std::ops::Range;
 use thiserror::Error;
 
 use super::{
-    Cone, ConeKernel, ConeScaling, ConeSide, INTERIOR_FLOOR, NonnegativeCone,
-    RotatedSecondOrderCone, ScalingShape, SecondOrderCone, StepFractions, ZeroCone,
+    Cone, ConeKernel, ConeScaling, ConeSide, INTERIOR_FLOOR, LorentzCone, NonnegativeCone,
+    ScalingShape, StepFractions, ZeroCone,
 };
 use crate::{Problem, linear_algebra::DualCoupling};
 
@@ -60,8 +60,8 @@ impl CompositeCone {
             let kernel: &dyn ConeKernel = match *cone {
                 Cone::Zero(_) => &ZeroCone,
                 Cone::Nonnegative(_) => &NonnegativeCone,
-                Cone::SecondOrder(_) => SecondOrderCone::for_block(dim),
-                Cone::RotatedSecondOrder(_) => RotatedSecondOrderCone::for_block(dim),
+                Cone::SecondOrder(_) => LorentzCone::ordinary(dim),
+                Cone::RotatedSecondOrder(_) => LorentzCone::rotated(dim),
             };
             barrier_parameter = barrier_parameter.strict_add(kernel.barrier_parameter(dim));
             blocks.push(Block {
