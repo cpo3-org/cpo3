@@ -29,3 +29,6 @@ experiments/
 .envrc
 /benchmark/.cache/
 /benchmark/refactor/
+
+# LLMs
+CLAUDE.md

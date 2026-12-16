@@ -82,6 +82,17 @@ if solution.status == cpo3.SolverStatus.SOLVED:
     print(solution.x)  # approximately [1.0, 2.0]
 ```
 
+For repeated solves with the same sparsity pattern, use `cpo3.Solver`.
+
+```python
+solver = cpo3.Solver(problem)
+first = solver.solve()
+
+solver.update(b=[0.5, 1.5])
+second = solver.solve(warm_start=first.point)
+print(second.x)  # approximately [0.5, 1.5]
+```
+
 ### Rust
 
 Requires Rust 1.91 or later. Add to `Cargo.toml`:

@@ -114,11 +114,13 @@ impl SolutionInfo {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Point {
-    pub(crate) x: Vec<f64>,
-    pub(crate) y: Vec<f64>,
-    pub(crate) s: Vec<f64>,
+/// Primal variables, dual variables, and slacks in problem coordinates.
+/// Both [`crate::solve_from`] and [`crate::Solver::solve_from`] accept a point as a warm start.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Point {
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    pub s: Vec<f64>,
 }
 
 impl Point {
@@ -144,25 +146,21 @@ impl Point {
 #[derive(Clone, Debug)]
 pub struct Solution {
     status: SolverStatus,
-    x: Vec<f64>,
-    y: Vec<f64>,
-    s: Vec<f64>,
+    point: Point,
     pub(crate) info: SolutionInfo,
 }
 
 impl Solution {
     pub(crate) fn new(
         status: SolverStatus,
-        Point { x, y, s }: Point,
+        point: Point,
         measures: Measures,
         mut info: SolutionInfo,
     ) -> Self {
         info.set_measures(measures);
         Self {
             status,
-            x,
-            y,
-            s,
+            point,
             info,
         }
     }
@@ -171,16 +169,24 @@ impl Solution {
         self.status
     }
 
+    /// Borrow the returned point in original coordinates, or `None` for an infeasibility certificate.
+    pub fn point(&self) -> Option<&Point> {
+        match self.status {
+            SolverStatus::PrimalInfeasible | SolverStatus::DualInfeasible => None,
+            _ => Some(&self.point),
+        }
+    }
+
     pub fn x(&self) -> &[f64] {
-        &self.x
+        &self.point.x
     }
 
     pub fn y(&self) -> &[f64] {
-        &self.y
+        &self.point.y
     }
 
     pub fn s(&self) -> &[f64] {
-        &self.s
+        &self.point.s
     }
 
     pub fn info(&self) -> &SolutionInfo {

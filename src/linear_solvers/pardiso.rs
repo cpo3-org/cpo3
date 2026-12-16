@@ -113,11 +113,16 @@ pub(super) struct PardisoFactorization {
     n: i64,
     pointers: Vec<i64>,
     indices: Vec<i64>,
-    values: Vec<f64>,
-    source: TriangleSource,
+    pub(super) values: Vec<f64>,
+    pub(super) source: TriangleSource,
     scratch: Vec<f64>,
     threads: i32,
 }
+
+// SAFETY: The PARDISO handle belongs to one factorization, and the MKL
+// thread-local setting is installed and restored within each call.
+// Access to the handle remains exclusive across thread transfers.
+unsafe impl Send for PardisoFactorization {}
 
 impl LinearSolverBackend for PardisoFactorization {
     fn analyze(
@@ -178,7 +183,7 @@ impl LinearSolverBackend for PardisoFactorization {
                 next[row] += 1;
             }
         }
-        let source = TriangleSource::new(variable_positions, |position| slots[position]);
+        let source = TriangleSource::new(variable_positions, Some(slots));
         let mut iparm = [0; 64];
         iparm[0] = 1; // Explicit controls.
         // KKT updates list all diagonals before any cone couplings.
@@ -223,6 +228,11 @@ impl LinearSolverBackend for PardisoFactorization {
             factor.call(11, 1, &mut 0.0, &mut 0.0)?;
         }
         Ok(factor)
+    }
+
+    fn reset_regularization(&mut self) {
+        self.regularized = false;
+        self.iparm[9] = 13;
     }
 
     fn factorize(&mut self, entries: &[f64]) -> Result<(), LinearSystemError> {

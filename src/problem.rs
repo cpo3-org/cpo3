@@ -23,6 +23,22 @@ pub enum ProblemError {
     InvalidSecondOrderCone,
     #[error("cone dimensions sum to {actual}, but A and b have {expected} rows")]
     ConeDimensionMismatch { expected: usize, actual: usize },
+    #[error("{0} must have the same length as the original vector")]
+    LengthMismatch(&'static str),
+    /// Updating this matrix would require a new solver.
+    #[error("{0} must have the same sparsity pattern as the original matrix")]
+    PatternMismatch(&'static str),
+}
+
+/// Replacement data in original coordinates. Omitted fields stay unchanged.
+/// Matrices must retain their CSC pattern, including explicitly stored zeros.
+/// Supply the full symmetric quadratic matrix as in [`Problem::new`].
+#[derive(Default, Debug)]
+pub struct Update {
+    pub p: Option<CscMatrix>,
+    pub c: Option<Vec<f64>>,
+    pub a: Option<CscMatrix>,
+    pub b: Option<Vec<f64>>,
 }
 
 /// Validated, Rust-owned conic quadratic problem data.
@@ -123,6 +139,58 @@ impl Problem {
         Ok(())
     }
 
+    /// Stage validated changes without copying the unchanged sparse matrices.
+    pub(crate) fn updated(&self, mut update: Update) -> Result<Self, ProblemError> {
+        for (name, new, old) in [("b", &update.b, &self.b), ("c", &update.c, &self.c)] {
+            let Some(values) = new else { continue };
+            if values.len() != old.len() {
+                return Err(ProblemError::LengthMismatch(name));
+            }
+            if !values.iter().all(|v| v.is_finite()) {
+                return Err(ProblemError::NonFiniteVector);
+            }
+        }
+        if let Some(p) = update.p.take() {
+            if p.rows() != self.c.len() || p.columns() != self.c.len() {
+                return Err(ProblemError::InvalidQuadraticShape);
+            }
+            if !p.values().iter().all(|v| v.is_finite()) {
+                return Err(ProblemError::NonFiniteMatrix);
+            }
+            validate_symmetry(&p)?;
+            let upper = crate::linear_algebra::take_upper_triangle(p);
+            if !self
+                .p
+                .as_ref()
+                .is_some_and(|old| upper.matches_pattern(old))
+            {
+                return Err(ProblemError::PatternMismatch("P"));
+            }
+            update.p = Some(upper);
+        }
+        if let Some(a) = &update.a {
+            if a.columns() != self.c.len() {
+                return Err(ProblemError::InvalidConstraintColumnCount);
+            }
+            if a.rows() != self.b.len() {
+                return Err(ProblemError::InvalidConstraintRowCount);
+            }
+            if !a.values().iter().all(|v| v.is_finite()) {
+                return Err(ProblemError::NonFiniteMatrix);
+            }
+            if !a.matches_pattern(&self.a) {
+                return Err(ProblemError::PatternMismatch("A"));
+            }
+        }
+        Ok(Self {
+            p: update.p.or_else(|| self.p.clone()),
+            c: update.c.unwrap_or_else(|| self.c.clone()),
+            a: update.a.unwrap_or_else(|| self.a.clone()),
+            b: update.b.unwrap_or_else(|| self.b.clone()),
+            cones: self.cones.clone(),
+        })
+    }
+
     /// Upper triangle of the symmetric quadratic matrix, including its diagonal.
     pub fn p(&self) -> Option<&CscMatrix> {
         self.p.as_ref()
@@ -200,6 +268,32 @@ impl From<Problem> for ::presolve::Problem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_same_shape_sparsity_changes_report_pattern_mismatch() {
+        let problem = Problem::new(
+            None,
+            vec![1.0],
+            CscMatrix::identity(1).unwrap(),
+            vec![1.0],
+            vec![Cone::Nonnegative(1)],
+        )
+        .unwrap();
+        let replace_a = |a| {
+            problem.updated(Update {
+                a: Some(a),
+                ..Update::default()
+            })
+        };
+        assert_eq!(
+            replace_a(CscMatrix::zeros(1, 2).unwrap()).unwrap_err(),
+            ProblemError::InvalidConstraintColumnCount
+        );
+        assert!(matches!(
+            replace_a(CscMatrix::zeros(1, 1).unwrap()),
+            Err(ProblemError::PatternMismatch("A"))
+        ));
+    }
 
     #[test]
     fn owned_conversion_moves_cpo3_matrix_and_vector_buffers() {

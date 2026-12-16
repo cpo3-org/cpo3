@@ -1,6 +1,6 @@
 use std::{env, fs, path::PathBuf};
 
-use cpo3::{LinearSolver, Problem, Settings, Solution, SolveError};
+use cpo3::{LinearSolver, Problem, Settings, Solution, SolveError, Solver};
 use gungraun::{LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main};
 use serde_json::json;
 
@@ -18,7 +18,6 @@ fn settings() -> Settings {
     Settings {
         linear_solver: LinearSolver::Faer,
         threads: 1,
-        presolve: false,
         ..Settings::default()
     }
 }
@@ -51,26 +50,26 @@ fn fixture_case(fixture: &'static str) -> Case {
 #[bench::sambal(fixture_case("sambal.cbf.gz"))]
 #[bench::nql30(fixture_case("nql30.cbf.gz"))]
 #[bench::chainsing_1000_3(fixture_case("chainsing-1000-3.cbf.gz"))]
-fn solve(case: Case) -> (Case, Result<Solution, SolveError>) {
-    let solution = cpo3::solve(&case.problem, &case.settings);
-    (case, solution)
+fn solve(case: Case) -> (&'static str, Result<Solution, SolveError>) {
+    let solution = Solver::new(case.problem, case.settings).and_then(|mut solver| solver.solve());
+    (case.name, solution)
 }
 
-fn record((case, result): (Case, Result<Solution, SolveError>)) {
+fn record((name, result): (&str, Result<Solution, SolveError>)) {
     let json = match result {
         Ok(solution) => json!({
             "iterations": solution.info().iters,
             "status": solution.status().as_str(),
         }),
         Err(error) => {
-            eprintln!("{}: {error}", case.name);
+            eprintln!("{name}: {error}");
             json!({ "iterations": null, "status": "solve_error" })
         }
     };
 
     let dir = results_dir();
     fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{}.json", case.name));
+    let path = dir.join(format!("{name}.json"));
     fs::write(path, json.to_string()).unwrap();
 }
 

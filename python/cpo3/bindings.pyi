@@ -5,7 +5,7 @@ import numpy as np
 import numpy.typing as npt
 
 from .settings import LinearSolver, Settings
-from .solver import SolverStatus
+from .solver import Point, SolverStatus
 
 _CscParts: TypeAlias = tuple[
     int, int, npt.NDArray[np.uintp], npt.NDArray[np.uintp], npt.NDArray[np.float64]
@@ -92,6 +92,9 @@ class SolutionInfo:
     def refinement_failures(self) -> int: ...
 
     @property
+    def symbolic_factorizations(self) -> int: ...
+
+    @property
     def factorizations(self) -> int: ...
 
     @property
@@ -112,7 +115,24 @@ class Solution:
     def s(self) -> npt.NDArray[np.float64]: ...
 
     @property
+    def point(self) -> Point: ...
+
+    @property
     def info(self) -> SolutionInfo: ...
+
+
+class _Solver:
+    def __init__(self, problem: _Problem, settings: Settings) -> None: ...
+
+    def update(
+        self,
+        p: _CscParts | None,
+        c: npt.NDArray[np.float64] | None,
+        a: _CscParts | None,
+        b: npt.NDArray[np.float64] | None,
+    ) -> None: ...
+
+    def solve(self, *, warm_start: Point | None = ...) -> Solution: ...
 
 
 def _read_cbf(path: str | PathLike[str]) -> _Problem: ...
@@ -133,10 +153,7 @@ def _solve(
     problem: _Problem,
     settings: Settings,
     *,
-    warm_start: tuple[
-        npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]
-    ]
-    | None = ...,
+    warm_start: Point | None = ...,
 ) -> Solution: ...
 
 

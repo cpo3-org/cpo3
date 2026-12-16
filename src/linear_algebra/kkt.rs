@@ -1,7 +1,9 @@
 //! Matrix-free KKT operators, sparse assembly, and a regularized LDL preconditioner.
 
 use crate::{
-    CscMatrix, MatrixError, Problem, cone::ConeScaling, linear_solvers::LinearSystemError,
+    CscMatrix, MatrixError, Problem,
+    cone::ConeScaling,
+    linear_solvers::{LinearAlgebraStats, LinearSystemError},
 };
 use faer::{
     Conj, MatMut, MatRef, Par, Side,
@@ -249,14 +251,48 @@ pub(crate) struct KktLayout {
     /// between factorizations: each diagonal entry in column order, then the
     /// off-diagonal entries of each [`DualCoupling`] in its storage order.
     pub(crate) variable_positions: Vec<usize>,
+    /// CSC slot of each A coefficient, or usize::MAX for an eliminated row.
+    a_positions: Vec<usize>,
     /// Original diagonal of P, before shifts or Schur-complement updates.
     pub(crate) p_diagonal: Vec<f64>,
     /// Number of expansion rows appended after the constraint rows.
     pub(crate) expansion: usize,
 }
 
+impl KktLayout {
+    /// Refresh P and A in the same storage order as `assemble_kkt_pattern`.
+    pub(crate) fn refresh_coefficients(
+        &mut self,
+        problem: &Problem,
+        mut write: impl FnMut(usize, f64),
+    ) {
+        if let Some(p) = problem.p() {
+            // Each primal column contains the strict upper triangle of P,
+            // followed by its (possibly inserted) diagonal.
+            let mut slot = 0;
+            for col in 0..problem.variable_count() {
+                for at in p.column_pointers()[col]..p.column_pointers()[col + 1] {
+                    if p.row_indices()[at] == col {
+                        self.p_diagonal[col] = p.values()[at];
+                    } else {
+                        write(slot, p.values()[at]);
+                        slot += 1;
+                    }
+                }
+                debug_assert_eq!(slot, self.variable_positions[col]);
+                slot += 1;
+            }
+        }
+        for (&slot, &value) in self.a_positions.iter().zip(problem.a().values()) {
+            if slot != usize::MAX {
+                write(slot, value);
+            }
+        }
+    }
+}
+
 /// Assemble [P, Aᵀ; A, 0] with every constraint row retained.
-pub(crate) fn assemble_unshifted_kkt(problem: &Problem) -> Result<CscMatrix, MatrixError> {
+fn assemble_unshifted_kkt(problem: &Problem) -> Result<CscMatrix, MatrixError> {
     let kept_rows: Vec<_> = (0..problem.constraint_count()).collect();
     let (mut matrix, layout) = assemble_kkt_pattern(problem, &kept_rows, &[])?;
     for (column, value) in layout.p_diagonal.iter().enumerate() {
@@ -288,7 +324,7 @@ pub(crate) fn assemble_kkt_pattern(
     if let Some(p) = problem.p() {
         for column in 0..n {
             for at in p.column_pointers()[column]..p.column_pointers()[column + 1] {
-                if p.row_indices()[at] != column && p.values()[at] != 0.0 {
+                if p.row_indices()[at] != column {
                     pointers[column + 1] += 1;
                 }
             }
@@ -298,9 +334,9 @@ pub(crate) fn assemble_kkt_pattern(
     for (row, &source) in kept_rows.iter().enumerate() {
         reduced_rows[source] = n + row;
     }
-    crate::linear_algebra::visit_entries(problem.a(), |source, _, value| {
+    crate::linear_algebra::visit_entries(problem.a(), |source, _, _| {
         let column = reduced_rows[source];
-        if column != usize::MAX && value != 0.0 {
+        if column != usize::MAX {
             pointers[column + 1] += 1;
         }
     });
@@ -340,7 +376,7 @@ pub(crate) fn assemble_kkt_pattern(
                 let value = p.values()[at];
                 if row == column {
                     p_diagonal[column] = value;
-                } else if value != 0.0 {
+                } else {
                     rows[next[column]] = row;
                     values[next[column]] = value;
                     next[column] += 1;
@@ -350,13 +386,17 @@ pub(crate) fn assemble_kkt_pattern(
         rows[next[column]] = column;
         variable_positions[column] = next[column];
     }
+    let mut a_positions = Vec::with_capacity(problem.a().values().len());
     // A is visited in primal-column order, so each column of A^T is sorted.
     crate::linear_algebra::visit_entries(problem.a(), |source, row, value| {
         let column = reduced_rows[source];
-        if column != usize::MAX && value != 0.0 {
+        if column != usize::MAX {
+            a_positions.push(next[column]);
             rows[next[column]] = row;
             values[next[column]] = value;
             next[column] += 1;
+        } else {
+            a_positions.push(usize::MAX);
         }
     });
     // Coupling entries follow A^T (rows < n) and precede each diagonal.
@@ -394,24 +434,57 @@ pub(crate) fn assemble_kkt_pattern(
         matrix,
         KktLayout {
             variable_positions,
+            a_positions,
             p_diagonal,
             expansion,
         },
     ))
 }
 
-/// A fixed inverse of Faer's dynamically regularized LDL factorization.
-/// Both the forward and transpose preconditioner use the same symmetric solve.
-#[derive(Debug)]
-pub(crate) struct KktPreconditioner {
+/// Symbolic LDL analysis and workspace for one equality KKT pattern.
+pub(crate) struct KktAnalysis {
     symbolic: sparse_cholesky::SymbolicCholesky<usize>,
-    values: Vec<f64>,
-    applications: AtomicUsize,
+    signs: Vec<i8>,
+    scratch: MemBuffer,
     parallelism: Par,
+    numeric: Option<NumericFactors>,
 }
 
-impl KktPreconditioner {
-    pub(crate) fn new(
+struct NumericFactors {
+    values: Vec<f64>,
+}
+
+impl KktAnalysis {
+    /// Assemble the equality KKT matrix only when a numeric factorization is needed.
+    pub(crate) fn prepare<'a>(
+        slot: &'a mut Option<Self>,
+        problem: &Problem,
+        threads: usize,
+        stats: &mut LinearAlgebraStats,
+    ) -> Result<KktPreconditioner<'a>, LinearSystemError> {
+        if let Some(Self {
+            symbolic,
+            numeric: Some(numeric),
+            parallelism,
+            ..
+        }) = slot
+        {
+            return Ok(KktPreconditioner::new(symbolic, numeric, *parallelism));
+        }
+        let matrix = assemble_unshifted_kkt(problem)
+            .map_err(|e| LinearSystemError::Factorization(e.to_string()))?;
+        let analysis = match slot {
+            Some(analysis) => analysis,
+            None => {
+                stats.symbolic_factorizations += 1;
+                slot.insert(Self::analyze(&matrix, problem.variable_count(), threads)?)
+            }
+        };
+        stats.factorizations += 1;
+        analysis.factor(&matrix)
+    }
+
+    fn analyze(
         matrix: &CscMatrix,
         primal_size: usize,
         threads: usize,
@@ -428,37 +501,73 @@ impl KktPreconditioner {
             sparse_cholesky::SymbolicCholeskyRaw::Supernodal(_) if threads == 1 => Par::Seq,
             sparse_cholesky::SymbolicCholeskyRaw::Supernodal(_) => Par::rayon(threads),
         };
-        let mut values = vec![0.0; symbolic.len_val()];
         let signs: Vec<i8> = (0..matrix.rows())
             .map(|i| if i < primal_size { 1 } else { -1 })
             .collect();
-        let mut buffer = MemBuffer::try_new(
+        let scratch = MemBuffer::try_new(
             symbolic.factorize_numeric_ldlt_scratch::<f64>(parallelism, Default::default()),
         )
         .map_err(|_| {
             LinearSystemError::Factorization("Faer LDL workspace allocation failed".into())
         })?;
-        symbolic
+        Ok(Self {
+            symbolic,
+            signs,
+            scratch,
+            parallelism,
+            numeric: None,
+        })
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        self.numeric = None;
+    }
+
+    fn factor(&mut self, matrix: &CscMatrix) -> Result<KktPreconditioner<'_>, LinearSystemError> {
+        let mut values = vec![0.0; self.symbolic.len_val()];
+        self.symbolic
             .factorize_numeric_ldlt(
                 &mut values,
                 matrix.as_faer(),
                 Side::Upper,
                 LdltRegularization {
-                    dynamic_regularization_signs: Some(&signs),
+                    dynamic_regularization_signs: Some(&self.signs),
                     dynamic_regularization_epsilon: 1e-12,
                     dynamic_regularization_delta: 1e-8,
                 },
-                parallelism,
-                MemStack::new(&mut buffer),
+                self.parallelism,
+                MemStack::new(&mut self.scratch),
                 Default::default(),
             )
             .map_err(|e| LinearSystemError::Factorization(format!("Faer LDL numeric: {e:?}")))?;
-        Ok(Self {
-            symbolic,
-            values,
-            applications: AtomicUsize::new(0),
+        let numeric = self.numeric.insert(NumericFactors { values });
+        Ok(KktPreconditioner::new(
+            &self.symbolic,
+            numeric,
+            self.parallelism,
+        ))
+    }
+}
+
+/// Borrow a successfully factored symmetric system for one solve.
+#[derive(Debug)]
+pub(crate) struct KktPreconditioner<'a> {
+    ldlt: sparse_cholesky::LdltRef<'a, usize, f64>,
+    parallelism: Par,
+    applications: AtomicUsize,
+}
+
+impl<'a> KktPreconditioner<'a> {
+    fn new(
+        symbolic: &'a sparse_cholesky::SymbolicCholesky<usize>,
+        numeric: &'a NumericFactors,
+        parallelism: Par,
+    ) -> Self {
+        Self {
+            ldlt: sparse_cholesky::LdltRef::new(symbolic, &numeric.values),
             parallelism,
-        })
+            applications: AtomicUsize::new(0),
+        }
     }
 
     /// Apply the fixed inverse to a single right-hand side using caller-owned scratch.
@@ -481,13 +590,13 @@ impl KktPreconditioner {
     }
 }
 
-impl LinOp<f64> for KktPreconditioner {
+impl LinOp<f64> for KktPreconditioner<'_> {
     fn apply_scratch(&self, columns: usize, par: Par) -> StackReq {
-        self.symbolic.solve_in_place_scratch::<f64>(columns, par)
+        self.ldlt.solve_in_place_scratch::<f64>(columns, par)
     }
 
     fn nrows(&self) -> usize {
-        self.symbolic.nrows()
+        self.ldlt.nrows()
     }
 
     fn ncols(&self) -> usize {
@@ -516,7 +625,7 @@ impl LinOp<f64> for KktPreconditioner {
     }
 }
 
-impl BiLinOp<f64> for KktPreconditioner {
+impl BiLinOp<f64> for KktPreconditioner<'_> {
     fn transpose_apply_scratch(&self, columns: usize, par: Par) -> StackReq {
         self.apply_scratch(columns, par)
     }
@@ -542,19 +651,15 @@ impl BiLinOp<f64> for KktPreconditioner {
     }
 }
 
-impl Precond<f64> for KktPreconditioner {
+impl Precond<f64> for KktPreconditioner<'_> {
     fn apply_in_place_scratch(&self, columns: usize, par: Par) -> StackReq {
         self.apply_scratch(columns, par)
     }
 
     fn apply_in_place(&self, rhs: MatMut<'_, f64>, par: Par, stack: &mut MemStack) {
         self.applications.fetch_add(rhs.ncols(), Ordering::Relaxed);
-        sparse_cholesky::LdltRef::new(&self.symbolic, &self.values).solve_in_place_with_conj(
-            Conj::No,
-            rhs,
-            par,
-            stack,
-        );
+        self.ldlt
+            .solve_in_place_with_conj(Conj::No, rhs, par, stack);
     }
 
     fn conj_apply_in_place(&self, rhs: MatMut<'_, f64>, par: Par, stack: &mut MemStack) {
@@ -562,7 +667,7 @@ impl Precond<f64> for KktPreconditioner {
     }
 }
 
-impl BiPrecond<f64> for KktPreconditioner {
+impl BiPrecond<f64> for KktPreconditioner<'_> {
     fn transpose_apply_in_place_scratch(&self, columns: usize, par: Par) -> StackReq {
         self.apply_scratch(columns, par)
     }
@@ -581,6 +686,31 @@ mod tests {
     use super::*;
     use crate::Cone;
     use faer::Mat;
+
+    #[test]
+    fn failed_factorization_retains_only_symbolic_analysis() {
+        let problem = |a| {
+            Problem::new(
+                Some(CscMatrix::identity(1).unwrap()),
+                vec![0.0],
+                crate::linear_algebra::test_matrix(1, 1, vec![a]).unwrap(),
+                vec![2.0],
+                vec![Cone::Zero(1)],
+            )
+            .unwrap()
+        };
+        let mut slot = None;
+        let mut stats = LinearAlgebraStats::default();
+        // The second LDL pivot overflows for this finite coefficient.
+        assert!(KktAnalysis::prepare(&mut slot, &problem(1e200), 1, &mut stats).is_err());
+        assert!(slot.as_ref().unwrap().numeric.is_none());
+
+        let valid = problem(2.0);
+        KktAnalysis::prepare(&mut slot, &valid, 1, &mut stats).unwrap();
+        KktAnalysis::prepare(&mut slot, &valid, 1, &mut stats).unwrap();
+        assert_eq!(stats.symbolic_factorizations, 1);
+        assert_eq!(stats.factorizations, 2);
+    }
 
     #[test]
     fn assembly_retains_selected_rows_and_diagonal_slots() {

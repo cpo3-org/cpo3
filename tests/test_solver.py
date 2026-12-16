@@ -91,7 +91,6 @@ def mixed_qp() -> Case:
 
 @pytest.fixture
 def coupled_qp() -> Case:
-    # Coupled curvature and a general inequality survive presolve.
     return Case(
         cpo3.Problem(
             P=sparse.csc_matrix([[2.0, 1.0], [1.0, 2.0]]),
@@ -180,15 +179,12 @@ def test_numerical_solve(
     cvxopt_init: bool,
 ) -> None:
     case = request.getfixturevalue(name)
-    solution = cpo3.solve(
-        case.problem,
-        settings=cpo3.Settings(
-            presolve=False,
-            threads=0 if linear_solver is cpo3.LinearSolver.ACCELERATE else 1,
-            linear_solver=linear_solver,
-            cvxopt_init=cvxopt_init,
-        ),
+    settings = cpo3.Settings(
+        threads=0 if linear_solver is cpo3.LinearSolver.ACCELERATE else 1,
+        linear_solver=linear_solver,
+        cvxopt_init=cvxopt_init,
     )
+    solution = cpo3.Solver(case.problem, settings=settings).solve()
     assert_solution(case, solution)
     assert solution.info.linear_solver is linear_solver
     assert solution.info.factorizations > 0
@@ -197,23 +193,24 @@ def test_numerical_solve(
     assert solution.info.cvxopt_init_used is cvxopt_init
 
 
-@pytest.mark.parametrize("presolve", [False, True])
+@pytest.mark.parametrize("one_shot", [False, True], ids=["reusable", "one-shot"])
 @pytest.mark.parametrize("eliminate_bounds", [False, True])
 @pytest.mark.parametrize("linear_solver", linear_solvers())
 def test_bound_elimination(
     coupled_qp: Case,
     linear_solver: cpo3.LinearSolver,
-    presolve: bool,
     eliminate_bounds: bool,
+    one_shot: bool,
 ) -> None:
-    solution = cpo3.solve(
-        coupled_qp.problem,
-        settings=cpo3.Settings(
-            presolve=presolve,
-            eliminate_bounds=eliminate_bounds,
-            threads=0 if linear_solver is cpo3.LinearSolver.ACCELERATE else 1,
-            linear_solver=linear_solver,
-        ),
+    settings = cpo3.Settings(
+        eliminate_bounds=eliminate_bounds,
+        threads=0 if linear_solver is cpo3.LinearSolver.ACCELERATE else 1,
+        linear_solver=linear_solver,
+    )
+    solution = (
+        cpo3.solve(coupled_qp.problem, settings=settings)
+        if one_shot
+        else cpo3.Solver(coupled_qp.problem, settings=settings).solve()
     )
     assert_solution(coupled_qp, solution)
     assert solution.info.linear_solver is linear_solver
@@ -222,15 +219,12 @@ def test_bound_elimination(
 
 
 def test_equality_solver_bypasses_initialization(equality_qp: Case) -> None:
-    solution = cpo3.solve(
-        equality_qp.problem,
-        settings=cpo3.Settings(
-            presolve=False,
-            threads=1,
-            linear_solver=cpo3.LinearSolver.PARDISO,
-            cvxopt_init=True,
-        ),
+    settings = cpo3.Settings(
+        threads=1,
+        linear_solver=cpo3.LinearSolver.PARDISO,
+        cvxopt_init=True,
     )
+    solution = cpo3.Solver(equality_qp.problem, settings=settings).solve()
     assert_solution(equality_qp, solution)
     assert solution.info.linear_solver is cpo3.LinearSolver.FAER
     assert solution.info.cvxopt_init_used is None
@@ -246,9 +240,7 @@ def test_presolve_solves_without_factorization(
     request: pytest.FixtureRequest, name: str
 ) -> None:
     case = request.getfixturevalue(name)
-    solution = cpo3.solve(
-        case.problem, settings=cpo3.Settings(presolve=True, threads=1)
-    )
+    solution = cpo3.solve(case.problem, settings=cpo3.Settings(threads=1))
     assert_solution(case, solution)
     assert solution.info.iters == 0
     assert solution.info.factorizations == 0
@@ -267,7 +259,7 @@ def test_equality_chain() -> None:
         b=np.ones(n - 1),
         cones=[cpo3.ZeroCone(n - 1)],
     )
-    solution = cpo3.solve(problem, settings=cpo3.Settings(presolve=False, threads=1))
+    solution = cpo3.Solver(problem, settings=cpo3.Settings(threads=1)).solve()
     assert solution.status is cpo3.SolverStatus.SOLVED
     np.testing.assert_allclose(
         solution.x, (n - 1) / 2 - np.arange(n), rtol=0, atol=1e-6
@@ -286,7 +278,7 @@ def test_initial_optimality_takes_precedence_over_timeout() -> None:
         b=[0.0],
         cones=[cpo3.ZeroCone(1)],
     )
-    s = cpo3.solve(p, settings=cpo3.Settings(presolve=False, threads=1, time_limit=0.0))
+    s = cpo3.Solver(p, settings=cpo3.Settings(threads=1, time_limit=0.0)).solve()
     assert s.status is cpo3.SolverStatus.SOLVED
     assert s.info.iters == 0
     assert s.info.factorizations == 0
@@ -303,41 +295,39 @@ def test_warm_start_screening_and_forcing(linear_solver: cpo3.LinearSolver) -> N
         cones=[cpo3.NonnegativeCone(3)],
     )
     settings = cpo3.Settings(
-        presolve=False,
         threads=0 if linear_solver is cpo3.LinearSolver.ACCELERATE else 1,
         linear_solver=linear_solver,
     )
-    cold = cpo3.solve(p, settings=settings)
+    solver = cpo3.Solver(p, settings=settings)
+    cold = solver.solve()
     assert cold.info.warm_start_used is None
     assert cold.info.cvxopt_init_used is False
-    again = cpo3.solve(p, settings=settings, warm_start=(cold.x, cold.y, cold.s))
+    again = solver.solve(warm_start=cold.point)
     assert again.status is cpo3.SolverStatus.SOLVED
     assert again.info.warm_start_used is True
     assert again.info.cvxopt_init_used is None
 
     junk = (np.array([1e6, -1e6]), np.array([-1, 1e-9, 5e3]), np.array([1e3, -7, 1e-9]))
-    rejected = cpo3.solve(p, settings=settings, warm_start=junk)
+    rejected = solver.solve(warm_start=junk)
     assert rejected.status is cpo3.SolverStatus.SOLVED
     assert rejected.info.warm_start_used is False
     assert rejected.info.cvxopt_init_used is False
 
     forced = cpo3.Settings(
-        presolve=False,
         threads=settings.threads,
         linear_solver=linear_solver,
         force_warm_start=True,
     )
-    used = cpo3.solve(p, settings=forced, warm_start=junk)
+    forced_solver = cpo3.Solver(p, settings=forced)
+    used = forced_solver.solve(warm_start=junk)
     assert used.status is cpo3.SolverStatus.SOLVED
     assert used.info.warm_start_used is True
     assert used.info.cvxopt_init_used is None
-    without_warm = cpo3.solve(p, settings=forced)
+    without_warm = forced_solver.solve()
     assert without_warm.status is cpo3.SolverStatus.SOLVED
     assert without_warm.info.warm_start_used is None
     with pytest.raises(ValueError, match="warm start"):
-        cpo3.solve(
-            p, settings=settings, warm_start=(np.zeros(1), np.zeros(3), np.zeros(3))
-        )
+        solver.solve(warm_start=(np.zeros(1), np.zeros(3), np.zeros(3)))
 
 
 @pytest.mark.parametrize("ruiz_iters", [0, 10])
@@ -354,15 +344,12 @@ def test_3d_soc_linear_program(
         b=[122.0, 0.0, 120.0],
         cones=[cpo3.SecondOrderCone(3)],
     )
-    solution = cpo3.solve(
-        problem,
-        settings=cpo3.Settings(
-            ruiz_iters=ruiz_iters,
-            linear_solver=linear_solver,
-            presolve=False,
-            max_iters=20,
-        ),
+    settings = cpo3.Settings(
+        ruiz_iters=ruiz_iters,
+        linear_solver=linear_solver,
+        max_iters=20,
     )
+    solution = cpo3.Solver(problem, settings=settings).solve()
     assert solution.status == cpo3.SolverStatus.SOLVED
     assert solution.x[0] == pytest.approx(-22.0, abs=1e-6, rel=0)
 
@@ -380,14 +367,11 @@ def test_2d_soc_linear_program(
         b=[300.0, 300.0],
         cones=[cpo3.SecondOrderCone(2)],
     )
-    solution = cpo3.solve(
-        problem,
-        settings=cpo3.Settings(
-            ruiz_iters=ruiz_iters,
-            linear_solver=linear_solver,
-            presolve=False,
-            max_iters=20,
-        ),
+    settings = cpo3.Settings(
+        ruiz_iters=ruiz_iters,
+        linear_solver=linear_solver,
+        max_iters=20,
     )
+    solution = cpo3.Solver(problem, settings=settings).solve()
     assert solution.status == cpo3.SolverStatus.SOLVED
     assert solution.x[0] == pytest.approx(0.0, abs=1e-6, rel=0)

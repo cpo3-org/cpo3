@@ -1,7 +1,7 @@
 //! Recover unscaled points and evaluate stopping measures and infeasibility rays.
 
 use crate::{
-    Problem, Settings, SolverStatus,
+    Point, Problem, Settings, SolverStatus,
     central_path::state::State,
     cone::CompositeCone,
     linear_algebra::{
@@ -10,7 +10,6 @@ use crate::{
     },
     presolve::{self, Presolved},
     ruiz::EquilibratedProblem,
-    solution::Point,
 };
 
 // CPO3's floor when recovering homogeneous iterates and measuring rays.
@@ -459,7 +458,8 @@ fn infinity_norm(vector: &[f64]) -> f64 {
 mod tests {
     use super::*;
     use crate::linear_algebra::matmul;
-    use crate::{Cone, CscMatrix, WarmStart, presolve::PresolveOutcome};
+    use crate::ruiz::Equilibration;
+    use crate::{Cone, CscMatrix, presolve::PresolveOutcome};
 
     fn lp(a: Vec<f64>, rows: usize, b: Vec<f64>, c: Vec<f64>) -> Problem {
         let columns = c.len();
@@ -557,9 +557,9 @@ mod tests {
         };
         assert_eq!(presolved.problem().variable_count(), 2);
         let cone = CompositeCone::new(presolved.problem());
-        let WarmStart { x, y, s } = presolved.reduce_warm_start(
+        let Point { x, y, s } = presolved.reduce_warm_start(
             &cone,
-            &WarmStart {
+            &Point {
                 x: vec![-1e6, 1.0, 0.0],
                 y: vec![-1.0, 1e6 - 2.0 + 1e-4, 0.0, 1e6 - 1.0 + 1e-4],
                 s: vec![0.0, 0.0, 1.0, 0.0],
@@ -569,12 +569,8 @@ mod tests {
             ruiz_iters: 0,
             ..Settings::default()
         };
-        let equilibrated = EquilibratedProblem::new(
-            presolved.problem(),
-            &crate::cone::CompositeCone::new(presolved.problem()),
-            &settings,
-        )
-        .unwrap();
+        let scaling = Equilibration::default();
+        let equilibrated = scaling.view(presolved.problem());
         let state = State::new(x, s, y, 1.0).unwrap();
         let sy = dot(state.s(), state.y());
         let mut reduced = Recovery::new(presolved.problem(), &equilibrated, &cone, None);
@@ -663,12 +659,9 @@ mod tests {
                 ruiz_iters,
                 ..Settings::default()
             };
-            let equilibrated = EquilibratedProblem::new(
-                &problem,
-                &crate::cone::CompositeCone::new(&problem),
-                &settings,
-            )
-            .unwrap();
+            let scaling =
+                Equilibration::new(&problem, &CompositeCone::new(&problem), &settings).unwrap();
+            let equilibrated = scaling.view(&problem);
             let mut workspace = CertificateWorkspace::default();
             for residual in [[-1.0, -2.0], [-3.0, -1.0]] {
                 assert!(
@@ -710,15 +703,8 @@ mod tests {
     #[test]
     fn cpo3_dual_certificate_uses_supplied_slack_and_sum_of_norms() {
         let problem = lp(vec![-1.0], 1, vec![0.0], vec![-1.0]);
-        let equilibrated = EquilibratedProblem::new(
-            &problem,
-            &crate::cone::CompositeCone::new(&problem),
-            &crate::Settings {
-                ruiz_iters: 0,
-                ..crate::Settings::default()
-            },
-        )
-        .unwrap();
+        let scaling = Equilibration::default();
+        let equilibrated = scaling.view(&problem);
         let settings = Settings::default();
         let ray = Ray::new(&problem, &equilibrated, &[1.0], &[0.0], &[2.0]);
         assert!(
@@ -760,15 +746,8 @@ mod tests {
             vec![Cone::Nonnegative(1)],
         )
         .unwrap();
-        let equilibrated = EquilibratedProblem::new(
-            &problem,
-            &crate::cone::CompositeCone::new(&problem),
-            &crate::Settings {
-                ruiz_iters: 0,
-                ..crate::Settings::default()
-            },
-        )
-        .unwrap();
+        let scaling = Equilibration::default();
+        let equilibrated = scaling.view(&problem);
         let state = State::new(vec![0.25], vec![0.5], vec![1.0], 1.0).unwrap();
 
         let cone = CompositeCone::new(&problem);

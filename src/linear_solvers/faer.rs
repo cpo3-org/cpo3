@@ -35,8 +35,8 @@ pub(super) struct FaerFactorization {
     dim: usize,
     pattern: SymbolicSparseColMat<usize>,
     /// Variable-entry slots in the permuted triangle.
-    source: TriangleSource,
-    values: Vec<f64>,
+    pub(super) source: TriangleSource,
+    pub(super) values: Vec<f64>,
     symbolic: sparse_cholesky::SymbolicCholesky<usize>,
     factor_values: Vec<f64>,
     scratch: MemBuffer,
@@ -108,6 +108,11 @@ impl LinearSolverBackend for FaerFactorization {
         let values = factorization.permute_input(&values, variable_positions, signs);
         factorization.values = values;
         Ok(factorization)
+    }
+
+    fn reset_regularization(&mut self) {
+        self.threshold = 0.0;
+        self.factored_threshold = 0.0;
     }
 
     fn factorize(&mut self, entries: &[f64]) -> Result<(), LinearSystemError> {
@@ -316,7 +321,7 @@ impl FaerFactorization {
         }
         self.pattern =
             SymbolicSparseColMat::new_unsorted_checked(self.dim, self.dim, pointers, None, rows);
-        self.source = TriangleSource::new(variable_positions, |position| slots[position]);
+        self.source = TriangleSource::new(variable_positions, Some(slots));
         permuted
     }
 }

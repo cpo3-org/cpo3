@@ -1,23 +1,62 @@
-//! Per-solve setup, presolve outcome handling, and algorithm selection.
+//! Reusable workspace, per-solve setup, and algorithm selection.
 
 use std::time::{Duration, Instant};
 
 use crate::{
-    Problem, Settings, Solution, SolutionInfo, SolveError, SolverStatus, WarmStart,
+    Point, Problem, Settings, Solution, SolutionInfo, SolveError, SolverStatus,
     central_path::{iteration, kkt_solver::KktCache},
     cone::CompositeCone,
+    equality::EqualityCache,
     io::progress::ProgressReporter,
     linear_algebra::matmul,
     presolve::{self, PresolveOutcome, Presolved},
     recovery::{Measures, Recovery},
-    ruiz::EquilibratedProblem,
-    solution::{Point, build_solution},
+    ruiz::{EquilibratedProblem, Equilibration},
+    solution::build_solution,
 };
 
+/// Reusable state for one fixed problem structure.
+pub(crate) struct Workspace {
+    cone: CompositeCone,
+    scaling: Equilibration,
+    kkt: KktCache,
+    equality: EqualityCache,
+}
+
+impl Workspace {
+    pub(crate) fn new(problem: &Problem, settings: &Settings) -> Result<Self, SolveError> {
+        let cone = CompositeCone::new(problem);
+        let scaling = Equilibration::new(problem, &cone, settings)?;
+        Ok(Self {
+            cone,
+            scaling,
+            kkt: KktCache::new(),
+            equality: EqualityCache::default(),
+        })
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        problem: &Problem,
+        settings: &Settings,
+        matrices_changed: bool,
+    ) -> Result<(), SolveError> {
+        // A failed equilibration must leave the current problem and factors usable.
+        let scaling = Equilibration::new(problem, &self.cone, settings)?;
+        if matrices_changed || !self.scaling.same_matrix_scaling(&scaling) {
+            self.kkt.refresh(scaling.view(problem).problem());
+            self.equality.invalidate();
+        }
+        self.scaling = scaling;
+        Ok(())
+    }
+}
+
+/// State for one invocation. Only one-shot solves include preparation in the clock.
 pub(crate) struct Context<'a> {
     pub(crate) problem: &'a Problem,
     pub(crate) settings: &'a Settings,
-    pub(crate) warm_start: Option<&'a WarmStart>,
+    pub(crate) warm_start: Option<&'a Point>,
     pub(crate) started: Instant,
     pub(crate) presolve_time: Duration,
     pub(crate) presolve_summary: Option<(usize, usize)>,
@@ -27,7 +66,7 @@ impl<'a> Context<'a> {
     pub(crate) fn new(
         problem: &'a Problem,
         settings: &'a Settings,
-        warm_start: Option<&'a WarmStart>,
+        warm_start: Option<&'a Point>,
     ) -> Self {
         Self {
             problem,
@@ -39,10 +78,16 @@ impl<'a> Context<'a> {
         }
     }
 
-    pub(crate) fn run(mut self, log: ProgressReporter) -> Result<Solution, SolveError> {
-        if !self.settings.presolve {
-            return self.solve_core(None, log);
-        }
+    pub(crate) fn run(&self, workspace: &mut Workspace) -> Result<Solution, SolveError> {
+        self.solve_core(
+            workspace,
+            None,
+            ProgressReporter::new(self.settings.verbose),
+        )
+    }
+
+    pub(crate) fn run_once(mut self) -> Result<Solution, SolveError> {
+        let log = ProgressReporter::new(self.settings.verbose);
         let presolve_outcome = presolve::presolve(self.problem, self.settings.time_limit)
             .map_err(|error| SolveError::Numerical(error.to_string()))?;
         self.presolve_time = self.started.elapsed();
@@ -52,7 +97,8 @@ impl<'a> Context<'a> {
             PresolveOutcome::DualInfeasible(x) => Ok(self.on_dual_infeasible(x, log)),
             PresolveOutcome::Unchanged => {
                 self.presolve_summary = Some((0, 0));
-                self.solve_core(None, log)
+                let mut workspace = Workspace::new(self.problem, self.settings)?;
+                self.solve_core(&mut workspace, None, log)
             }
             PresolveOutcome::Reduced(r) => self.on_reduced(&r, log),
         }
@@ -94,7 +140,8 @@ impl<'a> Context<'a> {
             presolve_summary: Some((presolved.rows_removed(), presolved.columns_removed())),
             ..*self
         };
-        reduced_ctx.solve_core(Some((self.problem, presolved, &cone)), log)
+        let mut workspace = Workspace::new(presolved.problem(), self.settings)?;
+        reduced_ctx.solve_core(&mut workspace, Some((self.problem, presolved, &cone)), log)
     }
 
     /// Build the solution and report zero solver iterations when presolve determines the result.
@@ -112,6 +159,7 @@ impl<'a> Context<'a> {
         };
         let info = SolutionInfo {
             solve_time: self.started.elapsed(),
+            warm_start_used: self.warm_start.map(|_| false),
             presolve_rows_removed: self.problem.constraint_count(),
             presolve_columns_removed: self.problem.variable_count(),
             ..SolutionInfo::new(self.settings, None, self.presolve_time)
@@ -124,14 +172,15 @@ impl<'a> Context<'a> {
     /// Solve the context's problem as given, without presolve.
     fn solve_core(
         &self,
+        workspace: &mut Workspace,
         original: Option<(&Problem, &Presolved, &CompositeCone)>,
         mut log: ProgressReporter,
     ) -> Result<Solution, SolveError> {
-        let cone = &CompositeCone::new(self.problem);
-        let equilibrated = EquilibratedProblem::new(self.problem, cone, self.settings)?;
+        let cone = &workspace.cone;
+        let equilibrated = workspace.scaling.view(self.problem);
         let mut recovery = Recovery::new(self.problem, &equilibrated, cone, original);
         if cone.barrier_parameter() == 0 {
-            return self.solve_equality_only(&equilibrated, recovery, log);
+            return self.solve_equality_only(&mut workspace.equality, &equilibrated, recovery, log);
         }
         let reduced_warm_start = match (original, self.warm_start) {
             (Some((_, presolved, _)), Some(warm)) => Some(presolved.reduce_warm_start(cone, warm)),
@@ -141,12 +190,12 @@ impl<'a> Context<'a> {
             warm_start: reduced_warm_start.as_ref().or(self.warm_start),
             ..*self
         };
-        let mut kkt_cache = KktCache::new();
+        workspace.kkt.begin_solve();
         let (termination, info) = iteration::solve(
             &ctx,
             cone,
             &equilibrated,
-            &mut kkt_cache,
+            &mut workspace.kkt,
             &mut recovery,
             &mut log,
         )?;
@@ -157,6 +206,7 @@ impl<'a> Context<'a> {
 
     fn solve_equality_only(
         &self,
+        equality: &mut EqualityCache,
         equilibrated: &EquilibratedProblem<'_>,
         mut recovery: Recovery<'_>,
         mut log: ProgressReporter,
@@ -168,15 +218,16 @@ impl<'a> Context<'a> {
         log.header(self.problem, &settings, self.presolve_summary);
         let mut info = SolutionInfo::new(&settings, None, self.presolve_time);
         info.warm_start_used = self.warm_start.map(|_| false);
-        let termination = crate::equality::solve(
-            self.problem,
-            equilibrated,
-            &settings,
-            &mut recovery,
-            self.started,
-            &mut info,
-        )
-        .inspect_err(|error| log.failure(info.iters, &error.to_string()))?;
+        let termination = equality
+            .solve(
+                self.problem,
+                equilibrated,
+                &settings,
+                &mut recovery,
+                self.started,
+                &mut info,
+            )
+            .inspect_err(|error| log.failure(info.iters, &error.to_string()))?;
         let solution = build_solution(termination, recovery, info, self.started);
         log.finish(&solution);
         Ok(solution)
@@ -211,9 +262,8 @@ mod tests {
         ctx.started -= presolve_time;
         ctx.presolve_time = presolve_time;
         ctx.presolve_summary = Some((0, 0));
-        let result = ctx
-            .solve_core(None, ProgressReporter::new(settings.verbose))
-            .unwrap();
+        let mut workspace = Workspace::new(&problem, &settings).unwrap();
+        let result = ctx.run(&mut workspace).unwrap();
         assert_eq!(result.status(), SolverStatus::TimeLimit);
         assert_eq!(result.info().iters, 0);
         assert_eq!(result.info().presolve_time, presolve_time);

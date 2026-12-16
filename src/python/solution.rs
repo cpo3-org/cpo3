@@ -1,7 +1,7 @@
 //! Python result types.
 use crate::{Solution, SolutionInfo};
 use numpy::{IntoPyArray, PyArray1};
-use pyo3::{prelude::*, types::PyAny};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyTuple};
 
 /// Summary information for a completed solve.
 #[pyclass(name = "SolutionInfo", module = "cpo3.bindings", frozen)]
@@ -105,6 +105,11 @@ impl PySolutionInfo {
     }
 
     #[getter]
+    fn symbolic_factorizations(&self) -> usize {
+        self.inner.linear_algebra.symbolic_factorizations
+    }
+
+    #[getter]
     fn factorizations(&self) -> usize {
         self.inner.linear_algebra.factorizations
     }
@@ -145,6 +150,18 @@ impl PySolution {
     #[getter]
     fn s<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.s().to_vec().into_pyarray(py)
+    }
+
+    /// The ``(x, y, s)`` tuple in original coordinates for a warm start.
+    /// Raises ValueError for an infeasibility certificate.
+    #[getter]
+    fn point<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        if self.inner.point().is_none() {
+            return Err(PyValueError::new_err(
+                "an infeasibility certificate has no warm-start point",
+            ));
+        }
+        PyTuple::new(py, [self.x(py), self.y(py), self.s(py)])
     }
 
     #[getter]

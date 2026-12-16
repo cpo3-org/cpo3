@@ -24,7 +24,6 @@ pub(super) fn from_python(values: &Bound<'_, PyAny>) -> PyResult<Settings> {
         max_iters: values.getattr("max_iters")?.extract()?,
         time_limit,
         verbose: values.getattr("verbose")?.extract()?,
-        presolve: values.getattr("presolve")?.extract()?,
 
         tol_feas: values.getattr("tol_feas")?.extract()?,
         tol_gap_abs: values.getattr("tol_gap_abs")?.extract()?,

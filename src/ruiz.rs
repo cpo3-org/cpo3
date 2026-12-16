@@ -1,7 +1,6 @@
-//! One-time equilibration of the homogeneous problem data.
+//! Ruiz equilibration of the homogeneous problem data.
 
 use faer::{Col, ColRef};
-use std::borrow::Cow;
 
 use crate::{CscMatrix, Problem, Settings, SolveError, cone::CompositeCone};
 
@@ -23,20 +22,13 @@ struct Scales {
 /// ```
 /// Identity equilibration stores no factors (`scales: None`).
 pub(crate) struct EquilibratedProblem<'a> {
-    problem: Cow<'a, Problem>,
-    scales: Option<Scales>,
+    problem: &'a Problem,
+    scales: Option<&'a Scales>,
 }
 
-impl<'a> EquilibratedProblem<'a> {
-    fn unscaled(problem: &'a Problem) -> Self {
-        Self {
-            problem: Cow::Borrowed(problem),
-            scales: None,
-        }
-    }
-
+impl EquilibratedProblem<'_> {
     pub(crate) fn problem(&self) -> &Problem {
-        &self.problem
+        self.problem
     }
 
     pub(crate) fn scale_x(&self, values: &[f64]) -> Vec<f64> {
@@ -134,16 +126,20 @@ impl<'a> EquilibratedProblem<'a> {
                 .map(|(&s, &dy)| (s * inverse_tau) / (scales.dt * dy)),
         );
     }
+}
 
-    /// Equilibrate `problem`, keeping each cone block of `cone` invariant
-    /// under the row scaling.
+/// Owned scaled data. Identity scaling borrows the unscaled problem instead.
+#[derive(Default)]
+pub(crate) struct Equilibration(Option<(Problem, Scales)>);
+
+impl Equilibration {
     pub(crate) fn new(
-        problem: &'a Problem,
+        problem: &Problem,
         cone: &CompositeCone,
         settings: &Settings,
     ) -> Result<Self, SolveError> {
         if settings.ruiz_iters == 0 {
-            return Ok(Self::unscaled(problem));
+            return Ok(Self::default());
         }
         let (m, n) = problem.dims();
         let mut dx = vec![1.0_f64; n];
@@ -177,17 +173,37 @@ impl<'a> EquilibratedProblem<'a> {
             ));
         }
         if is_identity(&dx, &dy, dt) {
-            return Ok(Self::unscaled(problem));
+            return Ok(Self::default());
         }
         let p = problem.p().map(|p| scale_matrix(p, &dx, &dx)).transpose()?;
         let a = scale_matrix(problem.a(), &dy, &dx)?;
         let c = scale_vector(problem.c(), &dx, dt)?;
         let b = scale_vector(problem.b(), &dy, dt)?;
         let scaled = Problem::from_validated(p, c, a, b, problem.cones().to_vec());
-        Ok(Self {
-            problem: Cow::Owned(scaled),
-            scales: Some(Scales { dx, dy, dt }),
-        })
+        Ok(Self(Some((scaled, Scales { dx, dy, dt }))))
+    }
+
+    /// Only dx and dy affect the matrices. The homogeneous scale dt
+    /// changes the right hand side and objective vectors alone.
+    pub(crate) fn same_matrix_scaling(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some((_, a)), Some((_, b))) => a.dx == b.dx && a.dy == b.dy,
+            (None, None) => true,
+            (Some((_, s)), None) | (None, Some((_, s))) => is_identity(&s.dx, &s.dy, 1.0),
+        }
+    }
+
+    pub(crate) fn view<'a>(&'a self, original: &'a Problem) -> EquilibratedProblem<'a> {
+        match &self.0 {
+            Some((problem, scales)) => EquilibratedProblem {
+                problem,
+                scales: Some(scales),
+            },
+            None => EquilibratedProblem {
+                problem: original,
+                scales: None,
+            },
+        }
     }
 }
 
