@@ -61,7 +61,7 @@ class SecondOrderCone(Cone):
 
 @dataclass(frozen=True, slots=True)
 class RotatedSecondOrderCone(Cone):
-    """A block (u, v, w) with u, v >= 0 and 2uv >= ||w||²."""
+    """A block (u, v, w) with u, v >= 0 and 2uv >= ‖w‖²."""
 
     dim: int
 

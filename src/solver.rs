@@ -139,7 +139,7 @@ mod tests {
     use super::*;
     use crate::{Cone, CscMatrix, SolverStatus};
     use approx::assert_relative_eq;
-    /// min -sum(x) subject to ||x|| <= 1, with optimum x = 1 / sqrt(dim).
+    /// min -sum(x) subject to ‖x‖ <= 1, with optimum x = 1 / sqrt(dim).
     fn ball(dim: usize) -> Problem {
         let rows = (1..=dim).collect();
         let columns = (0..dim).collect();

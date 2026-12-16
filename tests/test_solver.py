@@ -250,7 +250,7 @@ def test_presolve_solves_without_factorization(
 
 
 def test_equality_chain() -> None:
-    # min ||x||²/2, subject to x_i - x_(i+1) = 1: a centered ramp.
+    # min ‖x‖²/2, subject to x_i - x_(i+1) = 1: a centered ramp.
     n = 100
     problem = cpo3.Problem(
         P=sparse.eye(n, format="csc"),

@@ -16,7 +16,7 @@ pub struct Settings {
     pub verbose: bool,
 
     // Termination and certificates.
-    /// Absolute and relative feasibility tolerance: ||r||_inf < tol_feas *
+    /// Absolute and relative feasibility tolerance: ‖r‖_inf < tol_feas *
     /// (1 + max infinity norm of the terms in the corresponding equation).
     pub tol_feas: f64,
     /// Absolute duality-gap tolerance.
@@ -45,7 +45,7 @@ pub struct Settings {
     /// Initial complementarity beta for the canonical cold start.
     /// Defaults to 1.0, with inequality slacks and multipliers sqrt(beta).
     /// Must be finite and in (0, 1]. Tau is chosen to keep
-    /// ||(x, y, tau)||^2 = nu + 1. Also used after a failed CVXOPT start;
+    /// ‖(x, y, tau)‖^2 = nu + 1. Also used after a failed CVXOPT start;
     /// has no effect on accepted warm/CVXOPT starts or equality-only problems.
     pub initial_mu: f64,
     /// Maximum Ruiz sweeps on the augmented problem data (P, A, b, c).

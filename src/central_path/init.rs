@@ -119,7 +119,7 @@ fn local_score(
 }
 
 /// Factor placing `(x, s, y, 1)` on the embedding sphere
-/// `||(x, y, tau)|| = sqrt(nu + 1)`, as `State::normalize_sphere` does for
+/// `‖(x, y, tau)‖ = sqrt(nu + 1)`, as `State::normalize_sphere` does for
 /// warm starts. The canonical point already
 /// lies on the sphere, so cold starts of either strategy enter the loop at
 /// the same radius.
@@ -160,7 +160,7 @@ fn canonical_state(
 /// the interior margin.
 ///
 /// The shifted duals can be orders of magnitude larger than the sphere
-/// radius `sqrt(nu + 1)` (the CONT family reaches `||y|| ~ 1e5` against a
+/// radius `sqrt(nu + 1)` (the CONT family reaches `‖y‖ ~ 1e5` against a
 /// radius of a few hundred). Project onto the embedding sphere, as for warm
 /// starts, so both cold strategies begin at the same radius.
 fn cvxopt_state(
@@ -322,7 +322,7 @@ mod tests {
     use approx::{assert_abs_diff_eq, assert_relative_eq};
     use std::f64::consts::SQRT_2;
 
-    /// `||(x, y, tau)||`, the embedding sphere radius of a state.
+    /// `‖(x, y, tau)‖`, the embedding sphere radius of a state.
     fn sphere_radius(state: &State) -> f64 {
         stable_norm(
             state
