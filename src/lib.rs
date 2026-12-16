@@ -31,7 +31,7 @@
 //! Check [`Solution::status`] before interpreting the returned vectors.
 //! [`solve`] and [`solve_from`] always run presolve. [`Solver`] skips presolve
 //! and reuses symbolic analysis across fixed-pattern [updates](Update).
-//! Pass a warm start in original coordinates to [`Solver::solve_from`].
+//! Pass a [`Point`] from [`Solution::point`] to [`Solver::solve_from`] for a warm start.
 //!
 //! # Features
 //!
@@ -65,7 +65,6 @@ mod solver;
 #[cfg(feature = "python")]
 mod python;
 
-pub use crate::central_path::init::WarmStart;
 pub use cone::Cone;
 #[cfg(feature = "io")]
 pub use io::{cbf, mps};
@@ -73,7 +72,7 @@ pub use linear_algebra::{CscMatrix, MatrixError};
 pub use linear_solvers::{LinearAlgebraStats, LinearSolver};
 pub use problem::{Problem, ProblemError, Update};
 pub use settings::Settings;
-pub use solution::{Solution, SolutionInfo, SolverStatus};
+pub use solution::{Point, Solution, SolutionInfo, SolverStatus};
 pub use solver::{SolveError, Solver, solve, solve_from};
 
 #[cfg(feature = "python")]

@@ -3,7 +3,7 @@
 use thiserror::Error;
 
 use crate::{
-    Problem, ProblemError, Settings, Solution, Update, WarmStart,
+    Point, Problem, ProblemError, Settings, Solution, Update,
     central_path::{mehrotra::MehrotraError, state::StateError},
     driver::{Context, Workspace},
 };
@@ -45,7 +45,7 @@ impl From<MehrotraError> for SolveError {
 /// let first = solver.solve()?;
 /// assert_eq!(first.info().linear_algebra.symbolic_factorizations, 1);
 /// solver.update(Update { b: Some(vec![1.01]), ..Default::default() })?;
-/// let start = first.warm_start().ok_or("expected a solution point")?;
+/// let start = first.point().ok_or("expected a solution point")?;
 /// let next = solver.solve_from(start)?;
 /// assert_eq!(next.info().warm_start_used, Some(true));
 /// assert_eq!(next.info().linear_algebra.symbolic_factorizations, 0);
@@ -90,7 +90,7 @@ impl Solver {
     }
 
     /// Solve from a warm start in original coordinates.
-    pub fn solve_from(&mut self, warm_start: &WarmStart) -> Result<Solution, SolveError> {
+    pub fn solve_from(&mut self, warm_start: &Point) -> Result<Solution, SolveError> {
         Context::new(&self.problem, &self.settings, Some(warm_start))?.run(&mut self.workspace)
     }
 }
@@ -105,7 +105,7 @@ pub fn solve(problem: &Problem, settings: &Settings) -> Result<Solution, SolveEr
 pub fn solve_from(
     problem: &Problem,
     settings: &Settings,
-    warm_start: &WarmStart,
+    warm_start: &Point,
 ) -> Result<Solution, SolveError> {
     settings.validate()?;
     Context::new(problem, settings, Some(warm_start))?.run_once()

@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    Problem, Settings, Solution, SolutionInfo, SolveError, SolverStatus, WarmStart,
+    Point, Problem, Settings, Solution, SolutionInfo, SolveError, SolverStatus,
     central_path::{iteration, kkt_solver::KktCache},
     cone::CompositeCone,
     equality::EqualityCache,
@@ -12,7 +12,7 @@ use crate::{
     presolve::{self, PresolveOutcome, Presolved},
     recovery::{Measures, Recovery},
     ruiz::{EquilibratedProblem, Equilibration},
-    solution::{Point, build_solution},
+    solution::build_solution,
 };
 
 /// Reusable state for one fixed problem structure.
@@ -56,7 +56,7 @@ impl Workspace {
 pub(crate) struct Context<'a> {
     pub(crate) problem: &'a Problem,
     pub(crate) settings: &'a Settings,
-    pub(crate) warm_start: Option<&'a WarmStart>,
+    pub(crate) warm_start: Option<&'a Point>,
     pub(crate) started: Instant,
     pub(crate) presolve_time: Duration,
     pub(crate) presolve_summary: Option<(usize, usize)>,
@@ -66,10 +66,10 @@ impl<'a> Context<'a> {
     pub(crate) fn new(
         problem: &'a Problem,
         settings: &'a Settings,
-        warm_start: Option<&'a WarmStart>,
+        warm_start: Option<&'a Point>,
     ) -> Result<Self, SolveError> {
         if let Some(warm) = warm_start {
-            warm.validate(problem)?;
+            warm.validate_as_warm_start(problem)?;
         }
         Ok(Self {
             problem,

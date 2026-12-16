@@ -1,7 +1,7 @@
 //! Recover unscaled points and evaluate stopping measures and infeasibility rays.
 
 use crate::{
-    Problem, Settings, SolverStatus,
+    Point, Problem, Settings, SolverStatus,
     central_path::state::State,
     cone::CompositeCone,
     linear_algebra::{
@@ -10,7 +10,6 @@ use crate::{
     },
     presolve::{self, Presolved},
     ruiz::EquilibratedProblem,
-    solution::Point,
 };
 
 // CPO3's floor when recovering homogeneous iterates and measuring rays.
@@ -367,11 +366,7 @@ impl<'a> Recovery<'a> {
             }),
             products: Products::default(),
             norms: DataNorms::new(original.map_or(problem, |(problem, _, _)| problem)),
-            point: Point {
-                x: Vec::new(),
-                y: Vec::new(),
-                s: Vec::new(),
-            },
+            point: Point::default(),
             metrics: ConvergenceMetrics {
                 ktratio: 0.0,
                 measures: Measures::nan(),
@@ -464,7 +459,7 @@ mod tests {
     use super::*;
     use crate::linear_algebra::matmul;
     use crate::ruiz::Equilibration;
-    use crate::{Cone, CscMatrix, WarmStart, presolve::PresolveOutcome};
+    use crate::{Cone, CscMatrix, presolve::PresolveOutcome};
 
     fn lp(a: Vec<f64>, rows: usize, b: Vec<f64>, c: Vec<f64>) -> Problem {
         let columns = c.len();
@@ -562,9 +557,9 @@ mod tests {
         };
         assert_eq!(presolved.problem().variable_count(), 2);
         let cone = CompositeCone::new(presolved.problem());
-        let WarmStart { x, y, s } = presolved.reduce_warm_start(
+        let Point { x, y, s } = presolved.reduce_warm_start(
             &cone,
-            &WarmStart {
+            &Point {
                 x: vec![-1e6, 1.0, 0.0],
                 y: vec![-1.0, 1e6 - 2.0 + 1e-4, 0.0, 1e6 - 1.0 + 1e-4],
                 s: vec![0.0, 0.0, 1.0, 0.0],

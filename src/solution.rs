@@ -114,8 +114,14 @@ impl SolutionInfo {
     }
 }
 
-// A result and a warm start share the same original-coordinate vectors.
-pub(crate) use crate::WarmStart as Point;
+/// Primal variables, dual variables, and slacks in problem coordinates.
+/// Both [`crate::solve_from`] and [`crate::Solver::solve_from`] accept a point as a warm start.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Point {
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    pub s: Vec<f64>,
+}
 
 impl Point {
     pub(crate) fn primal_infeasibility_certificate(problem: &Problem, y: Vec<f64>) -> Self {
@@ -163,8 +169,8 @@ impl Solution {
         self.status
     }
 
-    /// Borrow the final iterate in original coordinates, or `None` for an infeasibility certificate.
-    pub fn warm_start(&self) -> Option<&crate::WarmStart> {
+    /// Borrow the returned point in original coordinates, or `None` for an infeasibility certificate.
+    pub fn point(&self) -> Option<&Point> {
         match self.status {
             SolverStatus::PrimalInfeasible | SolverStatus::DualInfeasible => None,
             _ => Some(&self.point),

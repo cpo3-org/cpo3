@@ -7,23 +7,15 @@ use super::{
 };
 
 use crate::{
-    Problem, Settings, SolveError,
+    Point, Problem, Settings, SolveError,
     cone::{CompositeCone, ConeScaling, ConeSide},
     linear_algebra::{dot, matmul, matrix_transpose_mul, stable_norm},
     linear_solvers::KktSettings,
     ruiz::EquilibratedProblem,
 };
 
-/// A caller-supplied starting point in original units.
-#[derive(Clone, Debug, PartialEq)]
-pub struct WarmStart {
-    pub x: Vec<f64>,
-    pub y: Vec<f64>,
-    pub s: Vec<f64>,
-}
-
-impl WarmStart {
-    pub(crate) fn validate(&self, problem: &Problem) -> Result<(), SolveError> {
+impl Point {
+    pub(crate) fn validate_as_warm_start(&self, problem: &Problem) -> Result<(), SolveError> {
         if self.x.len() != problem.variable_count()
             || self.y.len() != problem.constraint_count()
             || self.s.len() != problem.constraint_count()
@@ -76,7 +68,7 @@ const INTERIOR_MARGIN: f64 = 1.0;
 fn warm_state(
     cone: &CompositeCone,
     equilibrated: &EquilibratedProblem<'_>,
-    warm: &WarmStart,
+    warm: &Point,
 ) -> Option<(State, f64)> {
     let problem = equilibrated.problem();
     let x = equilibrated.scale_x(&warm.x);
@@ -311,7 +303,7 @@ fn cold_state(
 pub(crate) fn initial_state(
     cone: &CompositeCone,
     equilibrated: &EquilibratedProblem<'_>,
-    warm: Option<&WarmStart>,
+    warm: Option<&Point>,
     settings: &Settings,
     kkt: &KktSettings,
     cache: &mut KktCache,
@@ -569,7 +561,7 @@ mod tests {
             let scaling = crate::ruiz::Equilibration::default();
             let equilibrated = scaling.view(&problem);
             let cone = CompositeCone::new(&problem);
-            let warm = WarmStart {
+            let warm = Point {
                 x: vec![0.0],
                 y: vec![0.0],
                 s: vec![0.0],
@@ -625,7 +617,7 @@ mod tests {
         .unwrap();
         let equilibrated = scaling.view(&problem);
         let cone = CompositeCone::new(&problem);
-        let warm = WarmStart {
+        let warm = Point {
             x: vec![0.0],
             y: vec![-3.0, -2.0, 0.0, 4.0, 7.0],
             s: vec![-1.0, 9.0, 2.0, 0.0, 8.0],
