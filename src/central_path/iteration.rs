@@ -67,7 +67,7 @@ fn solve_with(
     };
     let mut iteration = 0;
     let diagnostics = StepDiagnostics::new(cone, &state, None);
-    let metrics = recovery.update(&state, diagnostics.sy);
+    let metrics = recovery.update(&state, diagnostics.sy)?;
     let mut last_score = metrics.stopping_score(settings);
     let mut best = BestIterate::new(&state, diagnostics.sy, last_score);
 
@@ -109,7 +109,7 @@ fn solve_with(
             iteration += 1;
 
             let diagnostics = StepDiagnostics::new(cone, &state, Some(step.parameters));
-            let metrics = recovery.update(&state, diagnostics.sy);
+            let metrics = recovery.update(&state, diagnostics.sy)?;
             log.iteration(metrics.iteration_record(iteration, started.elapsed(), diagnostics));
 
             if let Some(termination) =
@@ -130,7 +130,7 @@ fn solve_with(
         )
     ) && best.score < last_score
     {
-        recovery.update(&best.state, best.sy);
+        recovery.update(&best.state, best.sy)?;
         log.best_iterate(best.iteration);
     }
 

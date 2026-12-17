@@ -3,8 +3,12 @@
 #[cfg(feature = "io")]
 pub mod cbf;
 #[cfg(feature = "io")]
+mod conic;
+#[cfg(feature = "io")]
 pub mod mps;
 pub(crate) mod progress;
+#[cfg(feature = "io")]
+pub mod sdpa;
 
 #[cfg(feature = "io")]
 fn open(path: &std::path::Path) -> std::io::Result<Box<dyn std::io::BufRead>> {

@@ -249,7 +249,7 @@ mod tests {
     fn nesterov_todd_scaling_satisfies_both_identities() {
         for (s, y) in pairs() {
             let cone = LorentzCone::ordinary(s.len());
-            let (diagonal, data) = scaling_for(cone, &s, &y);
+            let (diagonal, data) = scaling_for(&cone, &s, &y);
             let block = BlockScaling {
                 diagonal: &diagonal,
                 data: &data,
@@ -303,7 +303,7 @@ mod tests {
     fn correction_matches_the_jordan_algebra_definition() {
         for (s, y) in pairs() {
             let cone = LorentzCone::ordinary(s.len());
-            let (diagonal, data) = scaling_for(cone, &s, &y);
+            let (diagonal, data) = scaling_for(&cone, &s, &y);
             let block = BlockScaling {
                 diagonal: &diagonal,
                 data: &data,

@@ -130,7 +130,7 @@ impl PyProblem {
         self.inner
             .cones()
             .iter()
-            .map(|cone| (cone.name(), cone.vector_dim()))
+            .map(|cone| (cone.name(), cone.parameter()))
             .collect()
     }
 }
@@ -158,6 +158,7 @@ fn parse_cone(name: &str, dim: usize) -> PyResult<Cone> {
         "nonnegative" => Ok(Cone::Nonnegative(dim)),
         "second_order" => Ok(Cone::SecondOrder(dim)),
         "rotated_second_order" => Ok(Cone::RotatedSecondOrder(dim)),
+        "positive_semidefinite" => Ok(Cone::PositiveSemidefinite(dim)),
         _ => Err(PyValueError::new_err(format!("unknown cone type {name:?}"))),
     }
 }
@@ -275,7 +276,18 @@ impl PySolver {
 #[cfg(feature = "io")]
 #[pyfunction(name = "_read_cbf")]
 fn read_cbf_py(py: Python<'_>, path: PathBuf) -> PyResult<PyProblem> {
-    match py.detach(move || crate::cbf::read(path)) {
+    wrap_read(py.detach(move || crate::cbf::read(path)))
+}
+
+#[cfg(feature = "io")]
+#[pyfunction(name = "_read_sdpa")]
+fn read_sdpa_py(py: Python<'_>, path: PathBuf) -> PyResult<PyProblem> {
+    wrap_read(py.detach(move || crate::sdpa::read(path)))
+}
+
+#[cfg(feature = "io")]
+fn wrap_read(result: std::io::Result<Problem>) -> PyResult<PyProblem> {
+    match result {
         Ok(inner) => Ok(PyProblem { inner }),
         Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
             Err(PyValueError::new_err(err.to_string()))
@@ -310,6 +322,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     {
         module.add_function(wrap_pyfunction!(read_cbf_py, module)?)?;
         module.add_function(wrap_pyfunction!(read_mps_py, module)?)?;
+        module.add_function(wrap_pyfunction!(read_sdpa_py, module)?)?;
     }
     Ok(())
 }

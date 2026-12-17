@@ -5,6 +5,7 @@ use thiserror::Error;
 use crate::{
     Point, Problem, ProblemError, Settings, Solution, Update,
     central_path::{mehrotra::MehrotraError, state::StateError},
+    cone::CompositeConeError,
     driver::{Context, Workspace},
 };
 
@@ -18,6 +19,12 @@ pub enum SolveError {
     InvalidSetting(&'static str),
     #[error("numerical solver failure: {0}")]
     Numerical(String),
+}
+
+impl From<CompositeConeError> for SolveError {
+    fn from(error: CompositeConeError) -> Self {
+        Self::Numerical(error.to_string())
+    }
 }
 
 impl From<StateError> for SolveError {
@@ -151,6 +158,63 @@ mod tests {
             vec![Cone::SecondOrder(dim + 1)],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn small_sdp_recovers_the_primal_and_dual_optima() {
+        use std::f64::consts::SQRT_2;
+
+        // min t subject to S = [[t, 1], [1, 2]] ⪰ 0. The Schur complement
+        // gives t* = 1/2. Stationarity fixes Y₀₀ = 1, and S Y = 0 fixes the rest.
+        let problem = Problem::new(
+            None,
+            vec![1.0],
+            CscMatrix::from_triplets(3, 1, vec![0], vec![0], vec![-1.0]).unwrap(),
+            vec![0.0, SQRT_2, 2.0],
+            vec![Cone::PositiveSemidefinite(2)],
+        )
+        .unwrap();
+        for linear_solver in [
+            crate::LinearSolver::Faer,
+            crate::LinearSolver::Accelerate,
+            crate::LinearSolver::Cholmod,
+            crate::LinearSolver::Pardiso,
+        ]
+        .into_iter()
+        .filter(|s| s.is_available())
+        {
+            for presolve in [false, true] {
+                let settings = Settings {
+                    linear_solver,
+                    ..Settings::default()
+                };
+                let sol = if presolve {
+                    solve(&problem, &settings).unwrap()
+                } else {
+                    Solver::new(problem.clone(), settings)
+                        .unwrap()
+                        .solve()
+                        .unwrap()
+                };
+                let info = sol.info();
+                assert_eq!(
+                    sol.status(),
+                    SolverStatus::Solved,
+                    "{linear_solver:?}, presolve={presolve}"
+                );
+                if !presolve {
+                    assert!(info.linear_algebra.factorizations > 0);
+                }
+                assert!((sol.x()[0] - 0.5).abs() < 1e-7);
+                assert!((info.pobj - 0.5).abs() < 1e-7 && (info.dobj - 0.5).abs() < 1e-7);
+                for (s, expected) in sol.s().iter().zip([0.5, SQRT_2, 2.0]) {
+                    assert!((s - expected).abs() < 1e-7);
+                }
+                for (y, expected) in sol.y().iter().zip([1.0, -0.5 * SQRT_2, 0.25]) {
+                    assert!((y - expected).abs() < 1e-4);
+                }
+            }
+        }
     }
 
     #[test]

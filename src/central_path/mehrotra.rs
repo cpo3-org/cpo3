@@ -41,8 +41,7 @@ impl MehrotraError {
         match self {
             Self::Resolvent(error) => error.is_numerical(),
             Self::State(error) => error.is_breakdown(),
-            Self::CompositeCone(error) => error.is_breakdown(),
-            Self::InvalidDualityMeasure(_) => true,
+            Self::CompositeCone(_) | Self::InvalidDualityMeasure(_) => true,
         }
     }
 }
@@ -225,6 +224,7 @@ mod tests {
             MehrotraError::State(StateError::NonPositiveTau),
             MehrotraError::State(StateError::NonInteriorPoint { variable: "s" }),
             MehrotraError::CompositeCone(CompositeConeError::NonFiniteInput { argument: "s" }),
+            MehrotraError::CompositeCone(CompositeConeError::PsdGeometry("scaling SVD failed")),
             MehrotraError::InvalidDualityMeasure(f64::NAN),
         ] {
             assert!(error.is_breakdown(), "{error:?}");
@@ -237,11 +237,6 @@ mod tests {
             }),
             MehrotraError::State(StateError::IncorrectLength {
                 variable: "x",
-                expected: 1,
-                actual: 2,
-            }),
-            MehrotraError::CompositeCone(CompositeConeError::LengthMismatch {
-                argument: "s",
                 expected: 1,
                 actual: 2,
             }),

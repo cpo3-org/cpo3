@@ -7,7 +7,7 @@ from .problem import Problem
 
 
 def read_cbf(path: str | PathLike[str]) -> Problem:
-    """Read a plain or gzip-compressed continuous LP or SOCP in CBF format."""
+    """Read a plain or gzip-compressed continuous LP, SOCP, or SDP in CBF format."""
     return Problem.wrap(bindings._read_cbf(path))
 
 
@@ -19,3 +19,8 @@ def read_mps(path: str | PathLike[str], *, first_named_set: bool = False) -> Pro
     """
 
     return Problem.wrap(bindings._read_mps(path, first_named_set=first_named_set))
+
+
+def read_sdpa(path: str | PathLike[str]) -> Problem:
+    """Read a plain or gzip-compressed sparse SDPA (.dat-s) file."""
+    return Problem.wrap(bindings._read_sdpa(path))

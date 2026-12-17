@@ -92,7 +92,7 @@ impl<'a> Context<'a> {
             .map_err(|error| SolveError::Numerical(error.to_string()))?;
         self.presolve_time = self.started.elapsed();
         match presolve_outcome {
-            PresolveOutcome::Solved(x, y) => Ok(self.on_solved(x, y, log)),
+            PresolveOutcome::Solved(x, y) => self.on_solved(x, y, log),
             PresolveOutcome::PrimalInfeasible(y) => Ok(self.on_primal_infeasible(y, log)),
             PresolveOutcome::DualInfeasible(x) => Ok(self.on_dual_infeasible(x, log)),
             PresolveOutcome::Unchanged => {
@@ -104,12 +104,17 @@ impl<'a> Context<'a> {
         }
     }
 
-    fn on_solved(&self, x: Vec<f64>, y: Vec<f64>, log: ProgressReporter) -> Solution {
+    fn on_solved(
+        &self,
+        x: Vec<f64>,
+        y: Vec<f64>,
+        log: ProgressReporter,
+    ) -> Result<Solution, SolveError> {
         let ax = matmul(self.problem.a(), &x);
         let mut s = Vec::new();
         let cone = CompositeCone::new(self.problem);
-        cone.reconstruct_slack(self.problem.b(), &ax, &mut s);
-        self.solution_from_presolve(SolverStatus::Solved, Point { x, y, s }, log)
+        cone.reconstruct_slack(self.problem.b(), &ax, &mut s)?;
+        Ok(self.solution_from_presolve(SolverStatus::Solved, Point { x, y, s }, log))
     }
 
     fn on_primal_infeasible(&self, y: Vec<f64>, log: ProgressReporter) -> Solution {
@@ -131,7 +136,7 @@ impl<'a> Context<'a> {
         if presolved.problem().variable_count() == 0 {
             let (x, y) = presolved.expand_point(&[], &[]);
             let ax = matmul(self.problem.a(), &x);
-            let s = presolved.expand_s_from_ax(self.problem, &cone, &[], &ax);
+            let s = presolved.expand_s_from_ax(self.problem, &cone, &[], &ax)?;
             return Ok(self.solution_from_presolve(SolverStatus::Solved, Point { x, y, s }, log));
         }
 
@@ -183,7 +188,7 @@ impl<'a> Context<'a> {
             return self.solve_equality_only(&mut workspace.equality, &equilibrated, recovery, log);
         }
         let reduced_warm_start = match (original, self.warm_start) {
-            (Some((_, presolved, _)), Some(warm)) => Some(presolved.reduce_warm_start(cone, warm)),
+            (Some((_, presolved, _)), Some(warm)) => Some(presolved.reduce_warm_start(cone, warm)?),
             _ => None,
         };
         let ctx = Context {

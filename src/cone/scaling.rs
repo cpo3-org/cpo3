@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::{BlockScaling, CompositeCone, CompositeConeError};
+use super::{BlockScaling, CompositeCone, CompositeConeError, ConeKernel};
 
 /// The scaling `H`, with `H y = s` and `H s^{-1} = y^{-1}`, of every cone
 /// block at one interior iterate.
@@ -20,50 +20,43 @@ pub(crate) struct ConeScaling<'a> {
 }
 
 impl<'a> ConeScaling<'a> {
+    fn allocate(cone: &'a CompositeCone) -> Self {
+        let (data_len, coupled) = cone.scaling_storage();
+        Self {
+            cone,
+            diagonal: vec![0.0; cone.dim()],
+            data: vec![0.0; data_len],
+            coupled,
+        }
+    }
+
     /// Compute the scaling at an interior pair `(s, y)`.
     pub(super) fn new(
         cone: &'a CompositeCone,
         s: &[f64],
         y: &[f64],
     ) -> Result<Self, CompositeConeError> {
-        cone.ensure_length("s", s)?;
-        cone.ensure_length("y", y)?;
-        debug_assert!(cone.is_primal_interior(s).unwrap_or(false));
-        debug_assert!(cone.is_dual_interior(y).unwrap_or(false));
-        Ok(Self::build(cone, |kernel, rows, diagonal, data| {
-            kernel.update_scaling(&s[rows.clone()], &y[rows], diagonal, data);
-        }))
+        debug_assert!(cone.is_primal_interior(s));
+        debug_assert!(cone.is_dual_interior(y));
+        let mut scaling = Self::allocate(cone);
+        for (rows, data, kernel) in cone.scaling_blocks() {
+            kernel.update_scaling(
+                &s[rows.clone()],
+                &y[rows.clone()],
+                &mut scaling.diagonal[rows],
+                &mut scaling.data[data],
+            )?;
+        }
+        Ok(scaling)
     }
 
-    /// Computes H for H e = e, where e is the jordan identity of the composite cone.
+    /// Compute the scaling at the Jordan identity of the product cone.
     pub(super) fn identity(cone: &'a CompositeCone) -> Self {
-        Self::build(cone, |kernel, _, diagonal, data| {
-            kernel.identity_scaling(diagonal, data);
-        })
-    }
-
-    fn build(
-        cone: &'a CompositeCone,
-        mut write: impl FnMut(&dyn super::ConeKernel, Range<usize>, &mut [f64], &mut [f64]),
-    ) -> Self {
-        let mut diagonal = vec![0.0; cone.dim()];
-        let mut data = vec![0.0; cone.scaling_len()];
-        let mut coupled = false;
-        for (rows, block_data, kernel) in cone.scaling_blocks() {
-            coupled |= kernel.scaling_shape().is_coupled();
-            write(
-                kernel,
-                rows.clone(),
-                &mut diagonal[rows],
-                &mut data[block_data],
-            );
+        let mut scaling = Self::allocate(cone);
+        for (rows, data, kernel) in cone.scaling_blocks() {
+            kernel.identity_scaling(&mut scaling.diagonal[rows], &mut scaling.data[data]);
         }
-        Self {
-            cone,
-            diagonal,
-            data,
-            coupled,
-        }
+        scaling
     }
 
     pub(crate) fn cone(&self) -> &'a CompositeCone {
@@ -192,15 +185,13 @@ impl<'a> ConeScaling<'a> {
                 }
                 continue;
             }
-            product.resize(rows.len(), 0.0);
-            kernel.mul_scaling(
+            kernel.accumulate_shifted_quadratic_form(
                 self.block(rows.clone(), block_data),
-                &v[rows.clone()],
+                shift,
+                &v[rows],
+                &mut sum,
                 &mut product,
             );
-            for (offset, i) in rows.enumerate() {
-                sum += shift.mul_add(v[i], product[offset]) * v[i];
-            }
         }
         sum
     }
@@ -223,8 +214,13 @@ impl<'a> ConeScaling<'a> {
             out.fill(0.0);
             return;
         }
-        for (rows, _, kernel) in self.cone.scaling_blocks() {
-            kernel.centering_target(&y[rows.clone()], mu, &mut out[rows]);
+        for (rows, data, kernel) in self.cone.scaling_blocks() {
+            kernel.centering_target(
+                self.block(rows.clone(), data),
+                &y[rows.clone()],
+                mu,
+                &mut out[rows],
+            );
         }
     }
 

@@ -31,8 +31,8 @@ impl ConeKernel for ZeroCone {
         diagonal.fill(0.0);
     }
 
-    fn margin(&self, _v: &[f64]) -> f64 {
-        f64::INFINITY
+    fn margin(&self, _v: &[f64]) -> Result<f64, CompositeConeError> {
+        Ok(f64::INFINITY)
     }
 
     fn unit_shift(&self, v: &mut [f64], _alpha: f64, side: ConeSide) {
@@ -41,21 +41,42 @@ impl ConeKernel for ZeroCone {
         }
     }
 
-    fn reconstruct_slack(&self, _b: &[f64], _ax: &[f64], out: &mut [f64]) {
+    fn reconstruct_slack(
+        &self,
+        _b: &[f64],
+        _ax: &[f64],
+        out: &mut [f64],
+    ) -> Result<(), CompositeConeError> {
         out.fill(0.0);
+        Ok(())
     }
 
-    fn project_dual(&self, _y: &mut [f64]) {}
+    fn project_dual(&self, _y: &mut [f64]) -> Result<(), CompositeConeError> {
+        Ok(())
+    }
 
-    fn floor_interior(&self, s: &mut [f64], _y: &mut [f64], _floor: f64) {
+    fn floor_interior(
+        &self,
+        s: &mut [f64],
+        _y: &mut [f64],
+        _floor: f64,
+    ) -> Result<(), CompositeConeError> {
         s.fill(0.0);
+        Ok(())
     }
 
-    fn update_scaling(&self, _s: &[f64], _y: &[f64], diagonal: &mut [f64], _data: &mut [f64]) {
+    fn update_scaling(
+        &self,
+        _s: &[f64],
+        _y: &[f64],
+        diagonal: &mut [f64],
+        _data: &mut [f64],
+    ) -> Result<(), CompositeConeError> {
         diagonal.fill(0.0);
+        Ok(())
     }
 
-    fn centering_target(&self, _y: &[f64], _mu: f64, out: &mut [f64]) {
+    fn centering_target(&self, _scaling: BlockScaling<'_>, _y: &[f64], _mu: f64, out: &mut [f64]) {
         out.fill(0.0);
     }
 

@@ -5,14 +5,16 @@ mod composite;
 mod kernel;
 mod lorentz;
 mod nonnegative;
+mod positive_semidefinite;
 mod scaling;
 mod zero;
 
 pub(crate) use composite::{CompositeCone, CompositeConeError};
-use kernel::{BlockScaling, ConeKernel};
+use kernel::{BlockScaling, ConeKernel, Kernel};
 pub(crate) use kernel::{ConeSide, ScalingShape, StepFractions};
 use lorentz::LorentzCone;
 use nonnegative::NonnegativeCone;
+use positive_semidefinite::PositiveSemidefiniteCone;
 pub(crate) use scaling::ConeScaling;
 use zero::ZeroCone;
 
@@ -30,6 +32,9 @@ pub enum Cone {
     SecondOrder(usize),
     /// A rotated second-order cone `(u, v, w)` with `u, v >= 0` and `2uv >= ‖w‖²`.
     RotatedSecondOrder(usize),
+    /// A positive-semidefinite cone of the given matrix order. Pack the upper
+    /// triangle by columns, multiplying off-diagonal entries by `sqrt(2)`.
+    PositiveSemidefinite(usize),
 }
 
 impl Cone {
@@ -37,10 +42,19 @@ impl Cone {
     #[must_use]
     pub fn vector_dim(&self) -> usize {
         match *self {
-            Self::Zero(dim)
-            | Self::Nonnegative(dim)
-            | Self::SecondOrder(dim)
-            | Self::RotatedSecondOrder(dim) => dim,
+            Self::PositiveSemidefinite(order) => order.strict_mul(order.strict_add(1)) / 2,
+            _ => self.parameter(),
+        }
+    }
+
+    /// Matrix order for PSD cones, vector dimension for all other cones.
+    pub(crate) fn parameter(&self) -> usize {
+        match *self {
+            Self::Zero(n)
+            | Self::Nonnegative(n)
+            | Self::SecondOrder(n)
+            | Self::RotatedSecondOrder(n)
+            | Self::PositiveSemidefinite(n) => n,
         }
     }
 
@@ -51,6 +65,7 @@ impl Cone {
             Self::Nonnegative(_) => "nonnegative",
             Self::SecondOrder(_) => "second_order",
             Self::RotatedSecondOrder(_) => "rotated_second_order",
+            Self::PositiveSemidefinite(_) => "positive_semidefinite",
         }
     }
 }
