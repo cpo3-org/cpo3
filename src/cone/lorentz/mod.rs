@@ -30,26 +30,23 @@ pub(super) struct LorentzCone {
 impl LorentzCone {
     const DENSE_MAX_DIM: usize = 4;
 
-    pub(super) fn ordinary(dim: usize) -> &'static Self {
+    pub(super) fn ordinary(dim: usize) -> Self {
         debug_assert!(dim >= 2);
-        &Self {
+        Self {
             coordinates: Coordinates::Ordinary,
             layout: Layout::Expanded,
         }
     }
 
-    pub(super) fn rotated(dim: usize) -> &'static Self {
+    pub(super) fn rotated(dim: usize) -> Self {
         debug_assert!(dim >= 3);
-        if dim <= Self::DENSE_MAX_DIM {
-            &Self {
-                coordinates: Coordinates::Rotated,
-                layout: Layout::Dense,
-            }
-        } else {
-            &Self {
-                coordinates: Coordinates::Rotated,
-                layout: Layout::Expanded,
-            }
+        Self {
+            coordinates: Coordinates::Rotated,
+            layout: if dim <= Self::DENSE_MAX_DIM {
+                Layout::Dense
+            } else {
+                Layout::Expanded
+            },
         }
     }
 

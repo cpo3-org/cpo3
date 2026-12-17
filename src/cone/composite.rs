@@ -17,18 +17,21 @@ pub(crate) enum CompositeConeError {
     PsdGeometry(&'static str),
 }
 
-// PSD kernels carry the matrix order. All other kernels can be shared.
 #[derive(Debug)]
 enum Kernel {
-    Shared(&'static dyn ConeKernel),
-    Psd(PositiveSemidefiniteCone),
+    Zero(ZeroCone),
+    Nonnegative(NonnegativeCone),
+    Lorentz(LorentzCone),
+    PositiveSemidefinite(PositiveSemidefiniteCone),
 }
 
 impl Kernel {
     fn as_kernel(&self) -> &dyn ConeKernel {
         match self {
-            Self::Shared(kernel) => *kernel,
-            Self::Psd(kernel) => kernel,
+            Self::Zero(kernel) => kernel,
+            Self::Nonnegative(kernel) => kernel,
+            Self::Lorentz(kernel) => kernel,
+            Self::PositiveSemidefinite(kernel) => kernel,
         }
     }
 }
@@ -63,12 +66,12 @@ impl CompositeCone {
             let dim = cone.vector_dim();
             let end = offset.strict_add(dim);
             let kernel = match *cone {
-                Cone::Zero(_) => Kernel::Shared(&ZeroCone),
-                Cone::Nonnegative(_) => Kernel::Shared(&NonnegativeCone),
-                Cone::SecondOrder(_) => Kernel::Shared(LorentzCone::ordinary(dim)),
-                Cone::RotatedSecondOrder(_) => Kernel::Shared(LorentzCone::rotated(dim)),
+                Cone::Zero(_) => Kernel::Zero(ZeroCone),
+                Cone::Nonnegative(_) => Kernel::Nonnegative(NonnegativeCone),
+                Cone::SecondOrder(_) => Kernel::Lorentz(LorentzCone::ordinary(dim)),
+                Cone::RotatedSecondOrder(_) => Kernel::Lorentz(LorentzCone::rotated(dim)),
                 Cone::PositiveSemidefinite(order) => {
-                    Kernel::Psd(PositiveSemidefiniteCone::new(order))
+                    Kernel::PositiveSemidefinite(PositiveSemidefiniteCone::new(order))
                 }
             };
             barrier_parameter =

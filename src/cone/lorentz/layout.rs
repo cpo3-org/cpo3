@@ -239,7 +239,7 @@ mod tests {
         // For opposite tails ±t, H₀₁ = t² / (2 - t²), even when 2uv rounds to 1.
         let t = 1e-10;
         let cone = LorentzCone::rotated(3);
-        let (diagonal, data) = scaling_for(cone, &[1., 1., t], &[1., 1., -t]);
+        let (diagonal, data) = scaling_for(&cone, &[1., 1., t], &[1., 1., -t]);
         let block = BlockScaling {
             diagonal: &diagonal,
             data: &data,
