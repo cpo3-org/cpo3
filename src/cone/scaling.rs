@@ -36,10 +36,8 @@ impl<'a> ConeScaling<'a> {
         s: &[f64],
         y: &[f64],
     ) -> Result<Self, CompositeConeError> {
-        cone.ensure_length("s", s)?;
-        cone.ensure_length("y", y)?;
-        debug_assert!(cone.is_primal_interior(s).unwrap_or(false));
-        debug_assert!(cone.is_dual_interior(y).unwrap_or(false));
+        debug_assert!(cone.is_primal_interior(s));
+        debug_assert!(cone.is_dual_interior(y));
         let mut scaling = Self::allocate(cone);
         for (rows, data, kernel) in cone.scaling_blocks() {
             kernel.update_scaling(
@@ -234,8 +232,8 @@ impl<'a> ConeScaling<'a> {
         ds: &[f64],
         dy: &[f64],
     ) -> Result<f64, CompositeConeError> {
-        self.cone.ensure_length("ds", ds)?;
-        self.cone.ensure_length("dy", dy)?;
+        debug_assert_eq!(ds.len(), self.cone.dim());
+        debug_assert_eq!(dy.len(), self.cone.dim());
         let mut alpha = 1.0_f64;
         for (rows, data, kernel) in self.cone.scaling_blocks() {
             alpha = alpha.min(kernel.affine_step_length(

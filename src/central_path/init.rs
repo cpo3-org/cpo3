@@ -140,7 +140,7 @@ fn canonical_state(
     beta: f64,
 ) -> Result<State, StateError> {
     let mut point = vec![0.0; cone.dim()];
-    cone.canonical_identity(&mut point)?;
+    cone.canonical_identity(&mut point);
     for value in &mut point {
         *value *= beta.sqrt();
     }

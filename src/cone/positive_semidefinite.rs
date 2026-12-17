@@ -49,9 +49,9 @@ impl PositiveSemidefiniteCone {
         Self { order }
     }
 
-    fn unpack(&self, v: &[f64], argument: &'static str) -> Result<Mat<f64>, CompositeConeError> {
+    fn unpack_finite(&self, v: &[f64]) -> Result<Mat<f64>, CompositeConeError> {
         if !v.iter().all(|x| x.is_finite()) {
-            return Err(CompositeConeError::NonFiniteInput { argument });
+            return Err(CompositeConeError::NonFiniteInput { argument: "v" });
         }
         Ok(self.unpack_matrix(v))
     }
@@ -87,7 +87,7 @@ impl PositiveSemidefiniteCone {
     }
 
     fn is_interior(&self, v: &[f64]) -> bool {
-        self.unpack(v, "v")
+        self.unpack_finite(v)
             .is_ok_and(|x| x.llt(Side::Lower).is_ok())
     }
 
@@ -102,7 +102,7 @@ impl PositiveSemidefiniteCone {
 
     /// Frobenius projection onto the closed cone, Q max(Λ, 0) Qᵀ.
     fn project(&self, v: &mut [f64]) -> Result<(), CompositeConeError> {
-        let x = self.unpack(v, "v")?;
+        let x = self.unpack_finite(v)?;
         let eigen = x.self_adjoint_eigen(Side::Lower).map_err(|_| EIGEN_ERROR)?;
         let lambda = eigen.S().column_vector();
         if !lambda.is_all_finite() {
@@ -126,7 +126,7 @@ impl PositiveSemidefiniteCone {
 
     /// Shift by a multiple of I if the smallest eigenvalue is below the floor.
     fn floor_eigenvalues(&self, v: &mut [f64], floor: f64) -> Result<(), CompositeConeError> {
-        let mut shifted = self.unpack(v, "v")?;
+        let mut shifted = self.unpack_finite(v)?;
         for j in 0..self.order {
             shifted[(j, j)] -= floor;
         }
@@ -219,7 +219,7 @@ impl ConeKernel for PositiveSemidefiniteCone {
 
     /// The largest t for which X - tI is positive semidefinite.
     fn margin(&self, v: &[f64]) -> Result<f64, CompositeConeError> {
-        let x = self.unpack(v, "v")?;
+        let x = self.unpack_matrix(v);
         let minimum = smallest_eigenvalue(x.as_ref())?;
         // Each diagonal is a Rayleigh quotient and bounds λ_min from above.
         Ok((0..self.order).fold(minimum, |bound, i| bound.min(x[(i, i)])))
@@ -228,7 +228,7 @@ impl ConeKernel for PositiveSemidefiniteCone {
     /// Largest α in [0, 1] with X + α ΔX positive semidefinite, starting at X ≻ 0.
     fn step_length(&self, v: &[f64], dv: &[f64]) -> Result<f64, CompositeConeError> {
         let x = self.unpack_matrix(v);
-        let mut direction = self.unpack(dv, "dv")?;
+        let mut direction = self.unpack_matrix(dv);
         let chol = x.llt(Side::Lower).map_err(|_| {
             CompositeConeError::PsdGeometry("step must start at a positive-definite matrix")
         })?;
@@ -239,9 +239,6 @@ impl ConeKernel for PositiveSemidefiniteCone {
         let l = chol.L();
         l.solve_lower_triangular_in_place(direction.as_mut());
         l.solve_lower_triangular_in_place(direction.transpose_mut());
-        if !direction.is_all_finite() {
-            return Err(EIGEN_ERROR);
-        }
         let min = smallest_eigenvalue(direction.as_ref())?;
         Ok(if min < -1.0 {
             limit.min(-1.0 / min)
@@ -258,8 +255,9 @@ impl ConeKernel for PositiveSemidefiniteCone {
         ds: &[f64],
         dy: &[f64],
     ) -> Result<f64, CompositeConeError> {
-        if !ds.iter().chain(dy).all(|v| v.is_finite()) {
-            return Err(CompositeConeError::NonFiniteInput { argument: "dv" });
+        // Only ΔY enters the eigensolve, so check ΔS separately.
+        if !ds.iter().all(|v| v.is_finite()) {
+            return Err(CompositeConeError::NonFiniteInput { argument: "ds" });
         }
         // In NT coordinates ΔS̄ = −Λ − ΔȲ. With D = Λ⁻¹ᐟ² ΔȲ Λ⁻¹ᐟ²,
         // both I + αD and I − α(I + D) must be positive semidefinite.
@@ -267,9 +265,6 @@ impl ConeKernel for PositiveSemidefiniteCone {
         let inv_sqrt = Col::from_fn(self.order, |i| nt.lambda[i].sqrt().recip());
         let t = nt.r * inv_sqrt.as_diagonal();
         let d = t.transpose() * self.unpack_matrix(dy) * t;
-        if !d.is_all_finite() {
-            return Err(EIGEN_ERROR);
-        }
         let (min, max) = eigenvalue_bounds(d.as_ref())?;
         let alpha = 1.0 / 1.0_f64.max(-min).max(1.0 + max);
         Ok(alpha
@@ -491,8 +486,11 @@ fn smallest_eigenvalue(x: MatRef<'_, f64>) -> Result<f64, CompositeConeError> {
     Ok(eigenvalue_bounds(x)?.0)
 }
 
-/// The caller supplies a finite lower triangle.
 fn eigenvalue_bounds(x: MatRef<'_, f64>) -> Result<(f64, f64), CompositeConeError> {
+    // Scaling a finite step direction can overflow before the eigensolve.
+    if !x.is_all_finite() {
+        return Err(EIGEN_ERROR);
+    }
     let values = x
         .self_adjoint_eigenvalues(Side::Lower)
         .map_err(|_| EIGEN_ERROR)?;
@@ -518,7 +516,7 @@ mod tests {
         cone.pack(s.as_ref(), &mut packed_s);
         cone.pack(y.as_ref(), &mut packed_y);
         assert_eq!(packed_s, [1., 2. * SQRT_2, 5., -4. * SQRT_2, SQRT_2, 6.]);
-        assert_eq!(cone.unpack(&packed_s, "s").unwrap(), s);
+        assert_eq!(cone.unpack_matrix(&packed_s), s);
         let trace = (&s * &y).diagonal().column_vector().iter().sum::<f64>();
         assert!((crate::linear_algebra::dot(&packed_s, &packed_y) - trace).abs() < 1e-14);
     }
@@ -551,6 +549,7 @@ mod tests {
         let cone = PositiveSemidefiniteCone::new(3);
         let margin = cone.margin(&[4., -SQRT_2, 5., 0., 0., 3.]).unwrap();
         assert!(margin <= 3.);
+        assert!(cone.margin(&[4., f64::NAN, 5., 0., 0., 3.]).is_err());
     }
 
     #[test]
@@ -646,6 +645,10 @@ mod tests {
             let alpha = scaling.affine_step_length(&s, &y, &ds, &dy).unwrap();
             assert!((alpha - primal.min(dual)).abs() < 1e-13);
         }
+        let invalid = [0., f64::INFINITY, 0.];
+        for (ds, dy) in [(invalid, [0.; 3]), ([0.; 3], invalid)] {
+            assert!(scaling.affine_step_length(&s, &y, &ds, &dy).is_err());
+        }
     }
 
     #[test]
@@ -676,11 +679,11 @@ mod tests {
 
         let mut out = [0.; 6];
         cone.apply_h(nt.r.as_ref(), &packed_y, &mut out);
-        assert!((cone.unpack(&out, "out").unwrap() - &s).norm_max() < 1e-12);
+        assert!((cone.unpack_matrix(&out) - &s).norm_max() < 1e-12);
         let direction = [0., 0., -1., SQRT_2, 0., 0.];
-        let x = cone.unpack(&direction, "direction").unwrap();
+        let x = cone.unpack_matrix(&direction);
         cone.apply_h(nt.r.as_ref(), &direction, &mut out);
-        assert!((cone.unpack(&out, "out").unwrap() - &g * x * &g).norm_max() < 1e-12);
+        assert!((cone.unpack_matrix(&out) - &g * x * &g).norm_max() < 1e-12);
     }
 
     #[test]

@@ -37,8 +37,8 @@ impl StateError {
             Self::NonFiniteState
             | Self::NonPositiveTau
             | Self::NonInteriorPoint { .. }
-            | Self::NonFiniteResult => true,
-            Self::CompositeCone(error) => error.is_breakdown(),
+            | Self::NonFiniteResult
+            | Self::CompositeCone(_) => true,
             Self::IncorrectLength { .. } => false,
         }
     }
@@ -225,10 +225,10 @@ impl State {
                 actual: self.y().len(),
             });
         }
-        if !cone.is_primal_interior(&self.s)? {
+        if !cone.is_primal_interior(&self.s) {
             return Err(StateError::NonInteriorPoint { variable: "s" });
         }
-        if !cone.is_dual_interior(self.y())? {
+        if !cone.is_dual_interior(self.y()) {
             return Err(StateError::NonInteriorPoint { variable: "y" });
         }
         Ok(())

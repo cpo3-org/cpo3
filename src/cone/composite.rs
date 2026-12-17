@@ -11,23 +11,10 @@ use crate::{Problem, linear_algebra::DualCoupling};
 /// Failures while evaluating the product cone.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub(crate) enum CompositeConeError {
-    #[error("{argument} has length {actual}, but cone geometry requires {expected}")]
-    LengthMismatch {
-        argument: &'static str,
-        expected: usize,
-        actual: usize,
-    },
     #[error("{argument} contains a non-finite value")]
     NonFiniteInput { argument: &'static str },
     #[error("PSD cone geometry failed: {0}")]
     PsdGeometry(&'static str),
-}
-
-impl CompositeConeError {
-    /// Whether a numerical error invalidated the iterate.
-    pub(crate) fn is_breakdown(&self) -> bool {
-        matches!(self, Self::NonFiniteInput { .. } | Self::PsdGeometry(_))
-    }
 }
 
 // PSD kernels carry the matrix order. All other kernels can be shared.
@@ -131,20 +118,18 @@ impl CompositeCone {
     /// Test membership in the relative interior of the primal product cone:
     /// every block in the relative interior of its own cone, so equality
     /// rows must be exactly zero.
-    pub(crate) fn is_primal_interior(&self, s: &[f64]) -> Result<bool, CompositeConeError> {
-        self.ensure_length("s", s)?;
-        Ok(self
-            .kernels()
-            .all(|(range, kernel)| kernel.is_primal_interior(&s[range])))
+    pub(crate) fn is_primal_interior(&self, s: &[f64]) -> bool {
+        debug_assert_eq!(s.len(), self.dim);
+        self.kernels()
+            .all(|(range, kernel)| kernel.is_primal_interior(&s[range]))
     }
 
     /// Write the unit point `e` of the product cone.
-    pub(crate) fn canonical_identity(&self, out: &mut [f64]) -> Result<(), CompositeConeError> {
-        self.ensure_length("out", out)?;
+    pub(crate) fn canonical_identity(&self, out: &mut [f64]) {
+        debug_assert_eq!(out.len(), self.dim);
         for (range, kernel) in self.kernels() {
             kernel.unit_point(&mut out[range]);
         }
-        Ok(())
     }
 
     /// The CVXOPT-style start's scaling: the identity on cone rows and zero
@@ -167,11 +152,10 @@ impl CompositeCone {
     /// Test membership in the interior of the dual product cone: every block
     /// in the interior of its own dual cone, so equality rows only need to be
     /// finite.
-    pub(crate) fn is_dual_interior(&self, y: &[f64]) -> Result<bool, CompositeConeError> {
-        self.ensure_length("y", y)?;
-        Ok(self
-            .kernels()
-            .all(|(range, kernel)| kernel.is_dual_interior(&y[range])))
+    pub(crate) fn is_dual_interior(&self, y: &[f64]) -> bool {
+        debug_assert_eq!(y.len(), self.dim);
+        self.kernels()
+            .all(|(range, kernel)| kernel.is_dual_interior(&y[range]))
     }
 
     /// Reconstruct slack from a precomputed `Ax`: project `b - Ax` onto the
@@ -287,8 +271,8 @@ impl CompositeCone {
         dv: &[f64],
         step_fractions: StepFractions,
     ) -> Result<f64, CompositeConeError> {
-        debug_assert!(self.is_dual_interior(v).unwrap_or(false));
-        self.ensure_length("dv", dv)?;
+        debug_assert!(self.is_dual_interior(v));
+        debug_assert_eq!(dv.len(), self.dim);
         let mut alpha: f64 = 1.0;
         for (range, kernel) in self.kernels() {
             let boundary = kernel.step_length(&v[range.clone()], &dv[range])?;
@@ -304,7 +288,7 @@ impl CompositeCone {
         v: &[f64],
         target: &[f64],
     ) -> Result<f64, CompositeConeError> {
-        self.ensure_length("dv", target)?;
+        debug_assert_eq!(target.len(), self.dim);
         let dv = target
             .iter()
             .zip(v)
@@ -325,21 +309,6 @@ impl CompositeCone {
         for (range, kernel) in self.kernels() {
             kernel.accumulate_local_score(&y[range.clone()], mu, &mut residual[range], sum);
         }
-    }
-
-    pub(super) fn ensure_length(
-        &self,
-        argument: &'static str,
-        vector: &[f64],
-    ) -> Result<(), CompositeConeError> {
-        if vector.len() != self.dim {
-            return Err(CompositeConeError::LengthMismatch {
-                argument,
-                expected: self.dim,
-                actual: vector.len(),
-            });
-        }
-        Ok(())
     }
 }
 
@@ -442,32 +411,17 @@ mod tests {
         assert_eq!(cone.barrier_parameter(), 4);
 
         let mut point = vec![f64::NAN; 7];
-        cone.canonical_identity(&mut point).unwrap();
+        cone.canonical_identity(&mut point);
         assert_eq!(point, vec![0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0]);
-        assert!(
-            cone.is_primal_interior(&[0.0, 0.0, 1.0, 2.0, 3.0, 0.0, 4.0])
-                .unwrap()
-        );
-        assert!(
-            !cone
-                .is_primal_interior(&[1.0, 0.0, 1.0, 2.0, 3.0, 0.0, 4.0])
-                .unwrap()
-        );
+        assert!(cone.is_primal_interior(&[0.0, 0.0, 1.0, 2.0, 3.0, 0.0, 4.0]));
+        assert!(!cone.is_primal_interior(&[1.0, 0.0, 1.0, 2.0, 3.0, 0.0, 4.0]));
     }
 
     #[test]
     fn reports_invalid_vectors() {
         let cone = crate::cone::test_cone(vec![Cone::Nonnegative(2)]);
-        assert_eq!(
-            cone.is_primal_interior(&[1.0]),
-            Err(CompositeConeError::LengthMismatch {
-                argument: "s",
-                expected: 2,
-                actual: 1
-            })
-        );
-        assert!(!cone.is_primal_interior(&[1.0, 0.0]).unwrap());
-        assert!(!cone.is_dual_interior(&[1.0, 0.0]).unwrap());
+        assert!(!cone.is_primal_interior(&[1.0, 0.0]));
+        assert!(!cone.is_dual_interior(&[1.0, 0.0]));
         assert_eq!(
             cone.step_to_boundary_toward(&[1.0, 1.0], &[1.0, f64::NAN]),
             Err(CompositeConeError::NonFiniteInput { argument: "dv" })
@@ -528,9 +482,9 @@ mod tests {
     #[test]
     fn dual_interior_ignores_zero_rows() {
         let cone = crate::cone::test_cone(vec![Cone::Zero(1), Cone::Nonnegative(2)]);
-        assert!(cone.is_dual_interior(&[-7.0, 1.0, 2.0]).unwrap());
-        assert!(!cone.is_dual_interior(&[0.0, 1.0, 0.0]).unwrap());
-        assert!(!cone.is_dual_interior(&[0.0, f64::NAN, 1.0]).unwrap());
+        assert!(cone.is_dual_interior(&[-7.0, 1.0, 2.0]));
+        assert!(!cone.is_dual_interior(&[0.0, 1.0, 0.0]));
+        assert!(!cone.is_dual_interior(&[0.0, f64::NAN, 1.0]));
     }
 
     #[test]
