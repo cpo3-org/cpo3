@@ -10,7 +10,7 @@ mod scaling;
 mod zero;
 
 pub(crate) use composite::{CompositeCone, CompositeConeError};
-use kernel::{BlockScaling, ConeKernel};
+use kernel::{BlockScaling, ConeKernel, Kernel};
 pub(crate) use kernel::{ConeSide, ScalingShape, StepFractions};
 use lorentz::LorentzCone;
 use nonnegative::NonnegativeCone;

@@ -3,7 +3,7 @@ use std::ops::Range;
 use thiserror::Error;
 
 use super::{
-    Cone, ConeKernel, ConeScaling, ConeSide, INTERIOR_FLOOR, LorentzCone, NonnegativeCone,
+    Cone, ConeKernel, ConeScaling, ConeSide, INTERIOR_FLOOR, Kernel, LorentzCone, NonnegativeCone,
     PositiveSemidefiniteCone, ScalingShape, StepFractions, ZeroCone,
 };
 use crate::{Problem, linear_algebra::DualCoupling};
@@ -15,25 +15,6 @@ pub(crate) enum CompositeConeError {
     NonFiniteInput { argument: &'static str },
     #[error("PSD cone geometry failed: {0}")]
     PsdGeometry(&'static str),
-}
-
-#[derive(Debug)]
-enum Kernel {
-    Zero(ZeroCone),
-    Nonnegative(NonnegativeCone),
-    Lorentz(LorentzCone),
-    PositiveSemidefinite(PositiveSemidefiniteCone),
-}
-
-impl Kernel {
-    fn as_kernel(&self) -> &dyn ConeKernel {
-        match self {
-            Self::Zero(kernel) => kernel,
-            Self::Nonnegative(kernel) => kernel,
-            Self::Lorentz(kernel) => kernel,
-            Self::PositiveSemidefinite(kernel) => kernel,
-        }
-    }
 }
 
 /// One cone block and the consecutive rows it occupies.
@@ -74,8 +55,7 @@ impl CompositeCone {
                     Kernel::PositiveSemidefinite(PositiveSemidefiniteCone::new(order))
                 }
             };
-            barrier_parameter =
-                barrier_parameter.strict_add(kernel.as_kernel().barrier_parameter(dim));
+            barrier_parameter = barrier_parameter.strict_add(kernel.barrier_parameter(dim));
             blocks.push(Block {
                 range: offset..end,
                 kernel,
@@ -90,10 +70,10 @@ impl CompositeCone {
         }
     }
 
-    fn kernels(&self) -> impl Iterator<Item = (Range<usize>, &dyn ConeKernel)> {
+    fn kernels(&self) -> impl Iterator<Item = (Range<usize>, &Kernel)> {
         self.blocks
             .iter()
-            .map(|block| (block.range.clone(), block.kernel.as_kernel()))
+            .map(|block| (block.range.clone(), &block.kernel))
     }
 
     pub(crate) fn dim(&self) -> usize {
@@ -259,7 +239,7 @@ impl CompositeCone {
     /// Each block's rows, the range of its scaling data, and its kernel.
     pub(super) fn scaling_blocks(
         &self,
-    ) -> impl Iterator<Item = (Range<usize>, Range<usize>, &dyn ConeKernel)> {
+    ) -> impl Iterator<Item = (Range<usize>, Range<usize>, &Kernel)> {
         self.kernels().scan(0, |offset, (rows, kernel)| {
             let start = *offset;
             *offset += kernel.scaling_len(rows.len());

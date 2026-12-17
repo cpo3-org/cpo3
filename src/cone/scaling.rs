@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::{BlockScaling, CompositeCone, CompositeConeError};
+use super::{BlockScaling, CompositeCone, CompositeConeError, ConeKernel};
 
 /// The scaling `H`, with `H y = s` and `H s^{-1} = y^{-1}`, of every cone
 /// block at one interior iterate.
