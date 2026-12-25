@@ -144,6 +144,15 @@ pub(crate) fn presolve(
     // Global reduction searches must amortize their setup and matrix scans.
     // Keep small models on the existing inexpensive presolve path.
     let extended_lp = linear && original.variable_count() >= 1_000;
+    let polyhedral = original
+        .cones()
+        .iter()
+        .all(|cone| matches!(cone, Cone::Zero(_) | Cone::Nonnegative(_)));
+    let lorentz = !polyhedral
+        && !original
+            .cones()
+            .iter()
+            .any(|cone| matches!(cone, Cone::PositiveSemidefinite(_)));
     let mut settings = native::Settings {
         time_limit: time_limit
             .unwrap_or(Duration::from_secs(60))
@@ -153,6 +162,11 @@ pub(crate) fn presolve(
             implied_free_equalities: extended_lp,
             bound_shift: false,
             lp_folding: extended_lp,
+            repeated_paths: polyhedral,
+            covering_columns: polyhedral && extended_lp,
+            soc_redundancy: lorentz,
+            quadratic_residuals: lorentz,
+            redundant_inequalities: lorentz,
             ..native::settings::Rules::default()
         },
         ..native::Settings::default()
