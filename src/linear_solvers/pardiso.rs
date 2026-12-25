@@ -11,6 +11,10 @@ use super::{
     library_error,
 };
 use crate::CscMatrix;
+use ::faer::{
+    dyn_stack::{MemBuffer, MemStack},
+    sparse::linalg::amd,
+};
 
 type Pardiso = unsafe extern "C" fn(
     *mut *mut c_void,
@@ -103,10 +107,38 @@ pub(super) fn available() -> bool {
     mkl().is_ok()
 }
 
+fn amd_ordering(matrix: &CscMatrix) -> Result<Vec<i64>, LinearSystemError> {
+    let n = matrix.rows();
+    let mut order = vec![0_usize; n];
+    let mut inverse = vec![0_usize; n];
+    let mut scratch = MemBuffer::try_new(amd::order_scratch::<usize>(n, matrix.values().len()))
+        .map_err(|_| LinearSystemError::Factorization("could not allocate AMD workspace".into()))?;
+    amd::order(
+        &mut order,
+        &mut inverse,
+        matrix.as_faer().symbolic(),
+        amd::Control {
+            aggressive: false,
+            ..Default::default()
+        },
+        MemStack::new(&mut scratch),
+    )
+    .map_err(|e| LinearSystemError::Factorization(format!("AMD ordering failed: {e:?}")))?;
+    Ok(order.into_iter().map(|j| j as i64).collect())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Regularization {
+    None,
+    Negative,
+    Both,
+}
+
 pub(super) struct PardisoFactorization {
+    permutation: Vec<i64>,
     expected_positive: i64,
     coupled: bool,
-    regularized: bool,
+    regularization: Regularization,
     mkl: &'static Mkl,
     handle: [*mut c_void; 64],
     iparm: [i64; 64],
@@ -136,6 +168,7 @@ impl LinearSolverBackend for PardisoFactorization {
             .map_err(|_| LinearSystemError::Unavailable("PARDISO threads must fit i32".into()))?;
         let n = matrix.rows();
         debug_assert_eq!(signs.len(), n);
+        let permutation = amd_ordering(&matrix)?;
         // PARDISO expects upper CSR, the transpose of our upper CSC. Include
         // every diagonal slot, even a structural zero, as required by MKL.
         let mut pointers = vec![0_i64; n + 1];
@@ -186,16 +219,9 @@ impl LinearSolverBackend for PardisoFactorization {
         let source = TriangleSource::new(variable_positions, Some(slots));
         let mut iparm = [0; 64];
         iparm[0] = 1; // Explicit controls.
-        // KKT updates list all diagonals before any cone couplings.
-        // Minimum degree works well on the local SOC blocks. Keep METIS for
-        // diagonal updates, where minimum degree can greatly increase fill.
-        let coupled = variable_positions.len() > n;
-        iparm[1] = if coupled { 0 } else { 2 };
+        iparm[4] = 1; // Use our zero-based AMD permutation.
         iparm[7] = 0; // cpo3 performs and counts iterative refinement.
         iparm[9] = 13; // Relative pivot perturbation of 1e-13.
-        if coupled {
-            iparm[17] = -1; // Request the symbolic factor nonzero count.
-        }
         iparm[20] = 3; // Bunch-Kaufman, without automatic refinement after perturbed pivots.
         iparm[26] = 1; // Check CSR during analysis.
         iparm[34] = 1; // Zero-based indices.
@@ -203,8 +229,10 @@ impl LinearSolverBackend for PardisoFactorization {
         // across diagonal updates, and Ruiz already scales the problem.
         let mut factor = Self {
             expected_positive: signs.iter().filter(|&&sign| sign > 0).count() as i64,
-            coupled,
-            regularized: false,
+            permutation,
+            // KKT updates list all diagonals before any cone couplings.
+            coupled: variable_positions.len() > n,
+            regularization: Regularization::None,
             mkl,
             handle: [std::ptr::null_mut(); 64],
             iparm,
@@ -217,35 +245,23 @@ impl LinearSolverBackend for PardisoFactorization {
             threads,
         };
         factor.call(11, 1, &mut 0.0, &mut 0.0)?;
-        // On mesh-like graphs, minimum degree can produce large separators.
-        // Use METIS if predicted factor storage exceeds five times the input
-        // triangle (an empirical cutoff). Only redo symbolic analysis at setup.
-        if coupled && factor.iparm[17] > 5 * nnz as i64 {
-            factor.call(-1, 1, &mut 0.0, &mut 0.0)?;
-            factor.handle = [std::ptr::null_mut(); 64];
-            factor.iparm = iparm;
-            factor.iparm[1] = 2;
-            factor.call(11, 1, &mut 0.0, &mut 0.0)?;
-        }
         Ok(factor)
     }
 
     fn reset_regularization(&mut self) {
-        self.regularized = false;
+        self.regularization = Regularization::None;
         self.iparm[9] = 13;
     }
 
     fn factorize(&mut self, entries: &[f64]) -> Result<(), LinearSystemError> {
         self.source.gather(entries, &mut self.values);
-        if self.regularized {
+        if self.regularization != Regularization::None {
             // Each upper CSR row starts with its diagonal. Only the factor
             // changes, so refinement still targets the original KKT system.
-            // Preserve the primal shift for diagonal cone scaling. Coupled
-            // blocks can lose accuracy on either side of the KKT system.
             let floor = f64::EPSILON.sqrt();
             for &slot in &self.pointers[..self.n as usize] {
                 let x = &mut self.values[slot as usize];
-                if *x < 0.0 || (self.coupled && *x > 0.0) {
+                if *x < 0.0 || (self.regularization == Regularization::Both && *x > 0.0) {
                     *x = x.abs().max(floor).copysign(*x);
                 }
             }
@@ -254,10 +270,10 @@ impl LinearSolverBackend for PardisoFactorization {
     }
 
     fn observe_refinement(&mut self, report: &RefinementReport) -> RefinementAction {
-        // A pivot perturbation or unexpected inertia alone need not spoil
-        // the solve. Retry only if refinement also failed to converge.
+        // Stalled refinement can still return an accurate iterate. Retry
+        // only when the corrections diverge and MKL reports suspect pivots.
         if report.iterations > 0
-            && report.status != RefinementStatus::Converged
+            && report.status == RefinementStatus::Diverged
             && (self.iparm[13] > 0 || self.iparm[21] != self.expected_positive)
             && self.enable_regularization()
         {
@@ -281,13 +297,20 @@ impl PardisoFactorization {
     }
 
     fn enable_regularization(&mut self) -> bool {
-        if self.regularized || self.values.len() == self.dim() {
+        // Protect both sides for coupled blocks or unexpected inertia.
+        // Otherwise preserve the original positive diagonal.
+        let next = if self.coupled || self.iparm[21] != self.expected_positive {
+            Regularization::Both
+        } else {
+            Regularization::Negative
+        };
+        if self.regularization >= next || self.values.len() == self.dim() {
             return false;
         }
         // Switch once to a relative pivot threshold near sqrt(machine epsilon).
         // PARDISO takes the negative base-10 exponent.
         self.iparm[9] = 8;
-        self.regularized = true;
+        self.regularization = next;
         true
     }
 
@@ -315,7 +338,7 @@ impl PardisoFactorization {
                 self.values.as_ptr(),
                 self.pointers.as_ptr(),
                 self.indices.as_ptr(),
-                std::ptr::null_mut(),
+                self.permutation.as_mut_ptr(),
                 &columns,
                 self.iparm.as_mut_ptr(),
                 &0,
@@ -361,7 +384,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retry_requires_failed_refinement_and_suspect_pivots() {
+    fn retry_requires_divergence_and_suspect_pivots() {
         if !available() {
             return;
         }
@@ -396,6 +419,8 @@ mod tests {
             report.status = RefinementStatus::Converged;
             assert_eq!(factor.observe_refinement(&report), RefinementAction::Accept);
             report.status = RefinementStatus::Stalled;
+            assert_eq!(factor.observe_refinement(&report), RefinementAction::Accept);
+            report.status = RefinementStatus::Diverged;
             assert_eq!(
                 factor.observe_refinement(&report),
                 RefinementAction::Refactor
@@ -404,6 +429,21 @@ mod tests {
             factor.factorize(entries).unwrap();
             assert_eq!(factor.iparm[9], 8);
             assert_eq!(factor.values, [expected, 1.0, -floor]);
+
+            if expected == tiny {
+                // A later inertia mismatch can require two-sided protection.
+                factor.iparm[21] = 0;
+                assert_eq!(
+                    factor.observe_refinement(&report),
+                    RefinementAction::Refactor
+                );
+                factor.factorize(entries).unwrap();
+                assert_eq!(factor.values, [floor, 1.0, -floor]);
+            }
+            factor.reset_regularization();
+            factor.factorize(entries).unwrap();
+            assert_eq!(factor.iparm[9], 13);
+            assert_eq!(factor.values, [tiny, 1.0, -tiny]);
         }
     }
 }
