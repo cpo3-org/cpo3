@@ -40,6 +40,7 @@ pub(super) fn from_python(values: &Bound<'_, PyAny>) -> PyResult<Settings> {
 
         linear_solver,
         threads: values.getattr("threads")?.extract()?,
+        chordal_decomposition: values.getattr("chordal_decomposition")?.extract()?,
         eliminate_bounds: values.getattr("eliminate_bounds")?.extract()?,
         refine_iters: values.getattr("refine_iters")?.extract()?,
         refine_tol: values.getattr("refine_tol")?.extract()?,

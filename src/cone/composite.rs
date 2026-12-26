@@ -84,11 +84,10 @@ impl CompositeCone {
         self.barrier_parameter
     }
 
-    /// Make cumulative Ruiz row scales admissible for every block, e.g. one
-    /// common scale per second-order cone. Separable blocks are unchanged.
-    pub(crate) fn rectify_row_scaling(&self, scales: &mut [f64]) {
+    /// Use one Ruiz norm per coupled block. Separable rows keep their own norms.
+    pub(crate) fn rectify_row_norms(&self, norms: &mut [f64]) {
         for (range, kernel) in self.kernels() {
-            kernel.rectify_row_scaling(&mut scales[range]);
+            kernel.rectify_row_norms(&mut norms[range]);
         }
     }
 

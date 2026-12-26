@@ -125,7 +125,7 @@ def test_cost_updates_change_the_active_bound() -> None:
         b=[1, 5, 3, 0],
         cones=[cpo3.ZeroCone(2), cpo3.NonnegativeCone(2)],
     )
-    solver = cpo3.Solver(p)
+    solver = cpo3.Solver(p, settings=cpo3.Settings(tol_feas=1e-9))
     for cost, x2 in [(-10, 1), (-3, 0.5), (1, 0)]:
         c = np.array([1, 2, cost])
         solver.update(c=c)
@@ -305,8 +305,8 @@ def test_failed_equilibration_leaves_previous_problem_ready() -> None:
     settings = cpo3.Settings(ruiz_iters=1)
     solver = cpo3.Solver(p, settings=settings)
     first = solver.solve()
-    # The shared SOC row scale makes the second scaled entry exceed f64::MAX.
-    a = sparse.diags([1e-320, 1e308])
+    # The SOC row scale and second column scale each reach 1e160 and overflow when multiplied.
+    a = sparse.diags([1e-320, 1e-320])
     invalid = cpo3.Problem(P=None, c=p.c, A=a, b=[0, 0], cones=p.cones)
     with pytest.raises(RuntimeError, match="non-finite scaled matrix"):
         cpo3.Solver(invalid, settings=settings)

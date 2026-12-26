@@ -283,8 +283,8 @@ impl ConeKernel for LorentzCone {
         self.layout.shape()
     }
 
-    fn rectify_row_scaling(&self, scales: &mut [f64]) {
-        super::kernel::uniform_row_scaling(scales);
+    fn rectify_row_norms(&self, norms: &mut [f64]) {
+        super::kernel::use_largest_row_norm(norms);
     }
 
     fn is_primal_interior(&self, s: &[f64]) -> bool {

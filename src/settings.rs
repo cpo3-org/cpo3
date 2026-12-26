@@ -65,6 +65,8 @@ pub struct Settings {
     pub threads: usize,
     /// Eliminate singleton nonnegative-cone rows from the KKT factorization.
     pub eliminate_bounds: bool,
+    /// Split sparse positive semidefinite constraints into smaller clique cones.
+    pub chordal_decomposition: bool,
     /// Additional correction solves per KKT solve; zero returns the initial solve without refinement.
     /// Equality-only problems use eq_refine_iters instead.
     pub refine_iters: usize,
@@ -108,12 +110,13 @@ impl Default for Settings {
             force_warm_start: false,
             cvxopt_init: false,
             initial_mu: 1.0,
-            ruiz_iters: 2,
+            ruiz_iters: 5,
             ruiz_tol: 1e-2,
 
             linear_solver: LinearSolver::Faer,
             threads: 0,
             eliminate_bounds: true,
+            chordal_decomposition: true,
             refine_iters: 30,
             refine_tol: 1e-7,
 

@@ -112,12 +112,10 @@ fn solve_with(
             let metrics = recovery.update(&state, diagnostics.sy)?;
             log.iteration(metrics.iteration_record(iteration, started.elapsed(), diagnostics));
 
-            if let Some(termination) =
-                metrics.termination_after_step(problem, equilibrated, &state, settings)
-            {
+            last_score = metrics.stopping_score(settings);
+            if let Some(termination) = recovery.termination_after_step(&state, settings)? {
                 break termination;
             }
-            last_score = metrics.stopping_score(settings);
             best.consider(&state, diagnostics.sy, last_score, iteration);
         }
     };
@@ -399,7 +397,7 @@ mod tests {
                 (calls > good).then(|| after(calls, first))
             },
         )?;
-        Ok(build_solution(termination, recovery, info, ctx.started))
+        build_solution(termination, recovery, info, ctx.started)
     }
 
     fn back_to(state: &State) -> Result<Step, MehrotraError> {

@@ -30,6 +30,10 @@ pub enum ProblemError {
     /// Updating this matrix would require a new solver.
     #[error("{0} must have the same sparsity pattern as the original matrix")]
     PatternMismatch(&'static str),
+    #[error(
+        "b is incompatible with the existing chordal decomposition. Construct a new Solver to change the PSD sparsity pattern"
+    )]
+    IncompatibleChordalUpdate,
 }
 
 /// Replacement data in original coordinates. Omitted fields stay unchanged.

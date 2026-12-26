@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    LinearSolver, Problem, Settings,
+    LinearSolver, Problem, Settings, SolveError,
     central_path::init,
     linear_algebra::matmul,
     linear_solvers::LinearAlgebraStats,
@@ -200,14 +200,14 @@ pub(crate) fn build_solution(
     recovery: Recovery<'_>,
     info: SolutionInfo,
     started: Instant,
-) -> Solution {
+) -> Result<Solution, SolveError> {
     let original = recovery.presolve_mapping();
     let (rows_removed, columns_removed) = original.map_or((0, 0), |(_, presolved)| {
         (presolved.rows_removed(), presolved.columns_removed())
     });
     let (status, point, measures) = match termination {
         Termination::Point(status) => {
-            let (point, measures) = recovery.into_point_and_measures();
+            let (point, measures) = recovery.into_point_and_measures()?;
             (status, point, measures)
         }
         Termination::Certificate(certificate) => {
@@ -221,7 +221,7 @@ pub(crate) fn build_solution(
         presolve_columns_removed: columns_removed,
         ..info
     };
-    Solution::new(status, point, measures, info)
+    Ok(Solution::new(status, point, measures, info))
 }
 
 /// Normalize in solve coordinates before expanding a reduced certificate.

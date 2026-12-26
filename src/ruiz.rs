@@ -160,8 +160,8 @@ impl Equilibration {
             }
 
             update_scales(&mut dx, &max_x);
+            cone.rectify_row_norms(max_y.try_as_col_major_mut().unwrap().as_slice_mut());
             update_scales(&mut dy, &max_y);
-            cone.rectify_row_scaling(&mut dy);
             if max_t > 0.0 {
                 dt /= max_t.sqrt();
             }

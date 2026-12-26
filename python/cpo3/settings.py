@@ -66,7 +66,7 @@ class Settings:
         Initial complementarity for the canonical spherical starting point.
         Must be in (0, 1]. Has no effect on accepted warm or CVXOPT-style starts
         or on equality-only problems.
-    ruiz_iters : int, default=2
+    ruiz_iters : int, default=5
         Maximum number of Ruiz equilibration passes on the augmented problem
         data (P, A, b, c). Zero disables equilibration.
     ruiz_tol : float, default=1e-2
@@ -85,6 +85,8 @@ class Settings:
         Accelerate supports only zero because its sparse solver exposes no
         per-solve thread cap. PARDISO uses MKL's thread-local limit.
         CHOLMOD caps its OpenMP work; simplicial LDL factorization is sequential.
+    chordal_decomposition : bool, default=True
+        Split sparse positive semidefinite constraints into smaller clique cones.
     eliminate_bounds : bool, default=True
         Eliminate nonnegative-cone constraint rows with a single nonzero
         coefficient from the KKT factorization by folding their contributions
@@ -135,12 +137,13 @@ class Settings:
     force_warm_start: bool = False
     cvxopt_init: bool = False
     initial_mu: float = 1.0
-    ruiz_iters: int = 2
+    ruiz_iters: int = 5
     ruiz_tol: float = 1e-2
 
     linear_solver: LinearSolver = LinearSolver.FAER
     threads: int = 0
     eliminate_bounds: bool = True
+    chordal_decomposition: bool = True
     refine_iters: int = 30
     refine_tol: float = 1e-7
 

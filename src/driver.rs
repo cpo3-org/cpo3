@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use crate::{
     Point, Problem, Settings, Solution, SolutionInfo, SolveError, SolverStatus,
     central_path::{iteration, kkt_solver::KktCache},
+    chordal::Decomposition,
     cone::CompositeCone,
     equality::EqualityCache,
     io::progress::ProgressReporter,
@@ -17,6 +18,7 @@ use crate::{
 
 /// Reusable state for one fixed problem structure.
 pub(crate) struct Workspace {
+    chordal: Option<Decomposition>,
     cone: CompositeCone,
     scaling: Equilibration,
     kkt: KktCache,
@@ -25,9 +27,16 @@ pub(crate) struct Workspace {
 
 impl Workspace {
     pub(crate) fn new(problem: &Problem, settings: &Settings) -> Result<Self, SolveError> {
+        let chordal = if settings.chordal_decomposition {
+            Decomposition::new(problem)
+        } else {
+            None
+        };
+        let problem = chordal.as_ref().map_or(problem, |d| &d.problem);
         let cone = CompositeCone::new(problem);
         let scaling = Equilibration::new(problem, &cone, settings)?;
         Ok(Self {
+            chordal,
             cone,
             scaling,
             kkt: KktCache::new(),
@@ -41,11 +50,20 @@ impl Workspace {
         settings: &Settings,
         matrices_changed: bool,
     ) -> Result<(), SolveError> {
+        let staged = self
+            .chordal
+            .as_ref()
+            .map(|d| d.updated(problem, matrices_changed))
+            .transpose()?;
+        let problem = staged.as_ref().unwrap_or(problem);
         // A failed equilibration must leave the current problem and factors usable.
         let scaling = Equilibration::new(problem, &self.cone, settings)?;
         if matrices_changed || !self.scaling.same_matrix_scaling(&scaling) {
             self.kkt.refresh(scaling.view(problem).problem());
             self.equality.invalidate();
+        }
+        if let (Some(d), Some(next)) = (&mut self.chordal, staged) {
+            d.problem = next;
         }
         self.scaling = scaling;
         Ok(())
@@ -182,17 +200,29 @@ impl<'a> Context<'a> {
         mut log: ProgressReporter,
     ) -> Result<Solution, SolveError> {
         let cone = &workspace.cone;
-        let equilibrated = workspace.scaling.view(self.problem);
+        let chordal = workspace.chordal.as_ref();
+        let problem = chordal.map_or(self.problem, |d| &d.problem);
+        let equilibrated = workspace.scaling.view(problem);
         let mut recovery = Recovery::new(self.problem, &equilibrated, cone, original);
+        recovery.chordal = chordal;
         if cone.barrier_parameter() == 0 {
             return self.solve_equality_only(&mut workspace.equality, &equilibrated, recovery, log);
         }
         let reduced_warm_start = match (original, self.warm_start) {
-            (Some((_, presolved, _)), Some(warm)) => Some(presolved.reduce_warm_start(cone, warm)?),
+            (Some((_, presolved, _)), Some(warm)) => {
+                let before_split = chordal.map(|_| CompositeCone::new(self.problem));
+                Some(presolved.reduce_warm_start(before_split.as_ref().unwrap_or(cone), warm)?)
+            }
             _ => None,
         };
+        let warm = reduced_warm_start.as_ref().or(self.warm_start);
+        let split_warm = chordal
+            .zip(warm)
+            .map(|(d, w)| d.warm_start(w))
+            .transpose()?;
         let ctx = Context {
-            warm_start: reduced_warm_start.as_ref().or(self.warm_start),
+            problem,
+            warm_start: split_warm.as_ref().or(warm),
             ..*self
         };
         workspace.kkt.begin_solve();
@@ -204,7 +234,7 @@ impl<'a> Context<'a> {
             &mut recovery,
             &mut log,
         )?;
-        let solution = build_solution(termination, recovery, info, self.started);
+        let solution = build_solution(termination, recovery, info, self.started)?;
         log.finish(&solution);
         Ok(solution)
     }
@@ -233,7 +263,7 @@ impl<'a> Context<'a> {
                 &mut info,
             )
             .inspect_err(|error| log.failure(info.iters, &error.to_string()))?;
-        let solution = build_solution(termination, recovery, info, self.started);
+        let solution = build_solution(termination, recovery, info, self.started)?;
         log.finish(&solution);
         Ok(solution)
     }

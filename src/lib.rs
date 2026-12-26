@@ -47,6 +47,7 @@
 //! for installation and runtime discovery. Equality-only problems use Faer.
 
 mod central_path;
+mod chordal;
 mod cone;
 mod driver;
 mod equality;

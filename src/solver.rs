@@ -78,6 +78,8 @@ impl Solver {
     }
 
     /// Replace data in original coordinates and recompute Ruiz scaling.
+    /// Construct a new solver if a new nonzero in b falls outside the
+    /// chordal extension of a decomposed PSD block.
     /// If preparation fails, the previous data and workspace remain usable.
     pub fn update(&mut self, update: Update) -> Result<(), SolveError> {
         let matrices_changed = update.p.is_some() || update.a.is_some();
