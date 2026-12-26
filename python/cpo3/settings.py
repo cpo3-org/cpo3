@@ -66,7 +66,7 @@ class Settings:
         Initial complementarity for the canonical spherical starting point.
         Must be in (0, 1]. Has no effect on accepted warm or CVXOPT-style starts
         or on equality-only problems.
-    ruiz_iters : int, default=2
+    ruiz_iters : int, default=5
         Maximum number of Ruiz equilibration passes on the augmented problem
         data (P, A, b, c). Zero disables equilibration.
     ruiz_tol : float, default=1e-2
@@ -137,7 +137,7 @@ class Settings:
     force_warm_start: bool = False
     cvxopt_init: bool = False
     initial_mu: float = 1.0
-    ruiz_iters: int = 2
+    ruiz_iters: int = 5
     ruiz_tol: float = 1e-2
 
     linear_solver: LinearSolver = LinearSolver.FAER

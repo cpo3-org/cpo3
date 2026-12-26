@@ -110,7 +110,7 @@ impl Default for Settings {
             force_warm_start: false,
             cvxopt_init: false,
             initial_mu: 1.0,
-            ruiz_iters: 2,
+            ruiz_iters: 5,
             ruiz_tol: 1e-2,
 
             linear_solver: LinearSolver::Faer,

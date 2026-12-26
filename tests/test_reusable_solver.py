@@ -125,7 +125,7 @@ def test_cost_updates_change_the_active_bound() -> None:
         b=[1, 5, 3, 0],
         cones=[cpo3.ZeroCone(2), cpo3.NonnegativeCone(2)],
     )
-    solver = cpo3.Solver(p)
+    solver = cpo3.Solver(p, settings=cpo3.Settings(tol_feas=1e-9))
     for cost, x2 in [(-10, 1), (-3, 0.5), (1, 0)]:
         c = np.array([1, 2, cost])
         solver.update(c=c)
