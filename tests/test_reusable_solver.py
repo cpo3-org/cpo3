@@ -305,8 +305,8 @@ def test_failed_equilibration_leaves_previous_problem_ready() -> None:
     settings = cpo3.Settings(ruiz_iters=1)
     solver = cpo3.Solver(p, settings=settings)
     first = solver.solve()
-    # The shared SOC row scale makes the second scaled entry exceed f64::MAX.
-    a = sparse.diags([1e-320, 1e308])
+    # The SOC row scale and second column scale each reach 1e160 and overflow when multiplied.
+    a = sparse.diags([1e-320, 1e-320])
     invalid = cpo3.Problem(P=None, c=p.c, A=a, b=[0, 0], cones=p.cones)
     with pytest.raises(RuntimeError, match="non-finite scaled matrix"):
         cpo3.Solver(invalid, settings=settings)

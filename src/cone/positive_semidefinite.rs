@@ -196,8 +196,8 @@ impl ConeKernel for PositiveSemidefiniteCone {
         self.order
     }
 
-    fn rectify_row_scaling(&self, scales: &mut [f64]) {
-        super::kernel::uniform_row_scaling(scales);
+    fn rectify_row_norms(&self, norms: &mut [f64]) {
+        super::kernel::use_largest_row_norm(norms);
     }
 
     fn unit_point(&self, v: &mut [f64]) {
@@ -556,9 +556,9 @@ mod tests {
         assert_eq!(v[3], SQRT_2);
         cone.floor_eigenvalues(&mut v, 0.25).unwrap();
         assert!((cone.margin(&v).unwrap() - 0.25).abs() < 1e-14);
-        let mut scales = [1., 2., 3., 4., 5., 6.];
-        cone.rectify_row_scaling(&mut scales);
-        assert_eq!(scales, [3.5; 6]);
+        let mut norms = [1., 2., 3., 4., 5., 6.];
+        cone.rectify_row_norms(&mut norms);
+        assert_eq!(norms, [6.0; 6]);
     }
 
     #[test]

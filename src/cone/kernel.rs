@@ -4,10 +4,10 @@
 
 use super::{CompositeConeError, LorentzCone, NonnegativeCone, PositiveSemidefiniteCone, ZeroCone};
 
-/// A common positive multiplier preserves every cone block under Ruiz row scaling.
-pub(super) fn uniform_row_scaling(scales: &mut [f64]) {
-    let mean = scales.iter().sum::<f64>() / scales.len() as f64;
-    scales.fill(mean);
+/// Use the infinity norm of the block before computing the Ruiz multiplier.
+pub(super) fn use_largest_row_norm(norms: &mut [f64]) {
+    let largest = norms.iter().copied().fold(0.0, f64::max);
+    norms.fill(largest);
 }
 
 /// Fractions of the step to each block's boundary that an iteration takes.
@@ -98,10 +98,8 @@ pub(super) trait ConeKernel: std::fmt::Debug + Sync {
     /// Structure of this block's scaling in the KKT system.
     fn scaling_shape(&self) -> ScalingShape;
 
-    /// Make one Ruiz pass's cumulative row scales of this block admissible:
-    /// the cone must be invariant under the row scaling. Separable cones
-    /// accept any positive scales.
-    fn rectify_row_scaling(&self, _scales: &mut [f64]) {}
+    /// Coupled cones need the same Ruiz multiplier on every row.
+    fn rectify_row_norms(&self, _norms: &mut [f64]) {}
 
     /// Whether `s` lies in the relative interior of the primal cone.
     fn is_primal_interior(&self, s: &[f64]) -> bool;
@@ -262,12 +260,12 @@ impl ConeKernel for Kernel {
         }
     }
 
-    fn rectify_row_scaling(&self, scales: &mut [f64]) {
+    fn rectify_row_norms(&self, norms: &mut [f64]) {
         match self {
-            Self::Zero(k) => k.rectify_row_scaling(scales),
-            Self::Nonnegative(k) => k.rectify_row_scaling(scales),
-            Self::Lorentz(k) => k.rectify_row_scaling(scales),
-            Self::PositiveSemidefinite(k) => k.rectify_row_scaling(scales),
+            Self::Zero(k) => k.rectify_row_norms(norms),
+            Self::Nonnegative(k) => k.rectify_row_norms(norms),
+            Self::Lorentz(k) => k.rectify_row_norms(norms),
+            Self::PositiveSemidefinite(k) => k.rectify_row_norms(norms),
         }
     }
 
