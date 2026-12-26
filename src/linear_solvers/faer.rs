@@ -119,14 +119,14 @@ impl LinearSolverBackend for FaerFactorization {
         self.source.gather(entries, &mut self.values);
         let matrix = SparseColMatRef::new(self.pattern.as_ref(), &self.values);
         let stack = MemStack::new(&mut self.scratch);
-        // KKT updates store the diagonal first. Large varying off-diagonals
-        // can lose a small pivot to cancellation even with a small residual.
-        // Once a floor is active, let factorization and refinement drive escalation.
+        // KKT updates store the diagonal first. At 1/ε the spacing between
+        // adjacent floats reaches one. Below that scale, let factorization
+        // and refinement decide whether to regularize.
         if self.threshold == 0.0
             && entries
                 .iter()
                 .skip(self.dim)
-                .any(|v| v.abs() >= strong_threshold().recip())
+                .any(|v| v.abs() >= f64::EPSILON.recip())
         {
             self.threshold = strong_threshold();
         }
