@@ -121,7 +121,8 @@ impl LinearSolverBackend for FaerFactorization {
         let stack = MemStack::new(&mut self.scratch);
         // KKT updates store the diagonal first. Large varying off-diagonals
         // can lose a small pivot to cancellation even with a small residual.
-        if self.threshold < strong_threshold()
+        // Once a floor is active, let factorization and refinement drive escalation.
+        if self.threshold == 0.0
             && entries
                 .iter()
                 .skip(self.dim)
