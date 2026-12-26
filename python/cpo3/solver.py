@@ -73,6 +73,9 @@ class Solver:
 
         None leaves a field unchanged. Supply the full symmetric P. Both
         matrices must keep their sparsity patterns, including stored zeros.
+        If a new nonzero in b falls outside the chordal extension of a
+        decomposed PSD block, construct a new Solver.
+
         Invalid data raises ValueError. Numerical failures during preparation
         raise RuntimeError. A failed update leaves the previous problem intact.
         """

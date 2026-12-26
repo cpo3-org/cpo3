@@ -85,6 +85,8 @@ class Settings:
         Accelerate supports only zero because its sparse solver exposes no
         per-solve thread cap. PARDISO uses MKL's thread-local limit.
         CHOLMOD caps its OpenMP work; simplicial LDL factorization is sequential.
+    chordal_decomposition : bool, default=True
+        Split sparse positive semidefinite constraints into smaller clique cones.
     eliminate_bounds : bool, default=True
         Eliminate nonnegative-cone constraint rows with a single nonzero
         coefficient from the KKT factorization by folding their contributions
@@ -141,6 +143,7 @@ class Settings:
     linear_solver: LinearSolver = LinearSolver.FAER
     threads: int = 0
     eliminate_bounds: bool = True
+    chordal_decomposition: bool = True
     refine_iters: int = 30
     refine_tol: float = 1e-7
 

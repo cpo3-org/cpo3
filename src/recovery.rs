@@ -3,6 +3,7 @@
 use crate::{
     Point, Problem, Settings, SolverStatus,
     central_path::state::State,
+    chordal::Decomposition,
     cone::{CompositeCone, CompositeConeError},
     linear_algebra::{
         dot, matmul_into, matrix_products_into, matrix_transpose_mul, matrix_transpose_mul_into,
@@ -175,19 +176,6 @@ impl ConvergenceMetrics {
         self.stopping_score(settings) < 1.0
     }
 
-    pub(crate) fn termination_after_step(
-        &self,
-        problem: &Problem,
-        equilibrated: &EquilibratedProblem<'_>,
-        state: &State,
-        settings: &Settings,
-    ) -> Option<Termination> {
-        let certificate = (self.ktratio > settings.certificate_ktratio)
-            .then(|| Ray::new(problem, equilibrated, state.x(), state.y(), state.s()))
-            .and_then(|ray| ray.into_certificate(problem, settings, self.ktratio));
-        self.termination(settings, certificate)
-    }
-
     /// Preserve certificate-first precedence if approximate tests overlap.
     fn termination(
         &self,
@@ -327,6 +315,7 @@ impl CertificateWorkspace {
 
 /// Fixed recovery context and reusable buffers for one solve.
 pub(crate) struct Recovery<'a> {
+    pub(crate) chordal: Option<&'a Decomposition>,
     problem: &'a Problem,
     equilibrated: &'a EquilibratedProblem<'a>,
     nu: usize,
@@ -357,6 +346,7 @@ impl<'a> Recovery<'a> {
             problem,
             equilibrated,
             nu: cone.barrier_parameter(),
+            chordal: None,
             presolve: original.map(|(problem, presolved, cone)| PresolveRecovery {
                 problem,
                 presolved,
@@ -406,6 +396,14 @@ impl<'a> Recovery<'a> {
         self.equilibrated
             .unscale_s_into(s, inverse_tau, &mut point.s);
 
+        if let Some(d) = self.chordal {
+            d.recover(&mut point.x, &mut point.y, &mut point.s);
+            // Presolve substitutions can use entries outside the extension.
+            // Otherwise the stopping tests only need the specified entries.
+            if self.presolve.is_some() {
+                d.complete_dual(&mut point.y)?;
+            }
+        }
         let (problem, x, y, s) = match &mut self.presolve {
             Some(presolve) => {
                 let (x, y) = presolve.presolved.expand_point_into(
@@ -440,17 +438,49 @@ impl<'a> Recovery<'a> {
         Ok(&self.metrics)
     }
 
+    pub(crate) fn termination_after_step(
+        &self,
+        state: &State,
+        settings: &Settings,
+    ) -> Result<Option<Termination>, CompositeConeError> {
+        let ktratio = self.metrics.ktratio;
+        let certificate = if ktratio > settings.certificate_ktratio {
+            // Test rays in the same coordinates that presolve will receive.
+            let mut ray = Ray::new(
+                self.chordal.map_or(self.problem, |d| &d.problem),
+                self.equilibrated,
+                state.x(),
+                state.y(),
+                state.s(),
+            );
+            if let Some(d) = self.chordal {
+                d.recover(&mut ray.x, &mut ray.y, &mut ray.s);
+                d.complete_dual(&mut ray.y)?;
+                ray.bty = dot(self.problem.b(), &ray.y);
+                ray.ctx = dot(self.problem.c(), &ray.x);
+            }
+            ray.into_certificate(self.problem, settings, ktratio)
+        } else {
+            None
+        };
+        Ok(self.metrics.termination(settings, certificate))
+    }
+
     pub(crate) fn presolve_mapping(&self) -> Option<(&Problem, &Presolved)> {
         self.presolve.as_ref().map(|p| (p.problem, p.presolved))
     }
 
     /// Return the original-coordinate point and the measures computed for it.
-    pub(crate) fn into_point_and_measures(mut self) -> (Point, Measures) {
+    pub(crate) fn into_point_and_measures(
+        mut self,
+    ) -> Result<(Point, Measures), CompositeConeError> {
         if let Some(presolve) = self.presolve {
             (self.point.x, self.point.y) = presolve.workspace.into_recovered_xy();
             self.point.s = presolve.slack;
+        } else if let Some(d) = self.chordal {
+            d.complete_dual(&mut self.point.y)?;
         }
-        (self.point, self.metrics.measures)
+        Ok((self.point, self.metrics.measures))
     }
 }
 
@@ -594,7 +624,7 @@ mod tests {
             assert!(!metrics.is_solved(&settings));
             assert!(metrics.measures.dres / metrics.measures.dual_scale > 1e-6);
         }
-        let (point, _) = recovery.into_point_and_measures();
+        let (point, _) = recovery.into_point_and_measures().unwrap();
         let (x, y) = presolved.expand_point(state.x(), state.y());
         let ax = matmul(problem.a(), &x);
         let s = presolved
@@ -763,7 +793,7 @@ mod tests {
         let metrics = recovery.update(&state, dot(state.s(), state.y())).unwrap();
         // The equality-derived slack would be b - A x = 0.75.
         assert_eq!(metrics.measures.pres, 0.25);
-        let (point, _) = recovery.into_point_and_measures();
+        let (point, _) = recovery.into_point_and_measures().unwrap();
         assert_eq!(point.s, [0.5]);
     }
 }
